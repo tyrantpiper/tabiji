@@ -83,21 +83,24 @@ def _isolate_agents_live_research_network(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolate_web_search_and_gas_caches():
-    """Reset module-level caches, route state, flight pricing, and GAS dead caches between tests."""
+    """Reset module-level caches, route state, flight pricing, Overpass cooldown, and GAS dead caches between tests."""
     from services.web_search_engine import __reset_web_search_cache_for_testing
     from services.link_resolver import __reset_link_resolver_caches_for_testing
     from services.flight_pricing_service import __reset_flight_pricing_for_testing
+    from services.poi_service import __reset_overpass_state_for_testing
     from routers.route import __reset_route_state_for_testing
     from services import geocode_service
 
     __reset_web_search_cache_for_testing()
     __reset_link_resolver_caches_for_testing()
     __reset_flight_pricing_for_testing()
+    __reset_overpass_state_for_testing()
     __reset_route_state_for_testing()
     geocode_service._DEAD_URL_CACHE.clear()
     yield
     __reset_web_search_cache_for_testing()
     __reset_link_resolver_caches_for_testing()
     __reset_flight_pricing_for_testing()
+    __reset_overpass_state_for_testing()
     __reset_route_state_for_testing()
     geocode_service._DEAD_URL_CACHE.clear()

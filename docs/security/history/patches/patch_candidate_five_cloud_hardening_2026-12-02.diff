@@ -1,0 +1,523 @@
+diff --git a/.github/workflows/deploy-backend.yml b/.github/workflows/deploy-backend.yml
+index 3df824d..8b3e211 100644
+--- a/.github/workflows/deploy-backend.yml
++++ b/.github/workflows/deploy-backend.yml
+@@ -41,4 +41,6 @@ jobs:
+             --timeout 300s \
+             --max-instances 10 \
+             --min-instances 0 \
++            --cpu-boost \
++            --startup-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=12 \
+             --project antigravity-prod-2026
+diff --git a/.gitignore b/.gitignore
+index 78d2e6c..aa85085 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -37,6 +37,7 @@ build/
+ dist/
+ .vercel/
+ supabase/.temp/
++frontend/public/sw.js.map
+ *.tsbuildinfo
+ *.pem
+ 
+@@ -77,6 +78,7 @@ docs/security/**/findings_*.json
+ gcp-sa-key.json
+ 
+ # Scratch, Diff & Backup files
++docs/migrations/backups/
+ scratch/
+ scratch_*.txt
+ *.diff
+diff --git a/backend/main.py b/backend/main.py
+index 407bb56..c952328 100644
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -413,8 +413,25 @@ ALLOWED_HOSTS = [
+     "testserver"
+ ]
+ 
++
++class HealthExemptTrustedHostMiddleware(TrustedHostMiddleware):
++    """Allow Cloud Run internal HTTP Startup/Liveness probes on exact GET/HEAD /health
++    while enforcing strict ALLOWED_HOSTS verification on every other route, method, root_path, and protocol."""
++
++    async def __call__(self, scope, receive, send) -> None:
++        if (
++            scope.get("type") == "http"
++            and not scope.get("root_path")
++            and scope.get("path") == "/health"
++            and scope.get("method") in ("GET", "HEAD")
++        ):
++            await self.app(scope, receive, send)
++            return
++        await super().__call__(scope, receive, send)
++
++
+ app.add_middleware(
+-    TrustedHostMiddleware,
++    HealthExemptTrustedHostMiddleware,
+     allowed_hosts=ALLOWED_HOSTS
+ )
+ 
+diff --git a/backend/models/base.py b/backend/models/base.py
+index ab3e187..c15fd72 100644
+--- a/backend/models/base.py
++++ b/backend/models/base.py
+@@ -339,13 +339,13 @@ class CreateItemRequest(BaseModel):
+ class ReorderItemRequest(BaseModel):
+     """單一項目的排序更新"""
+     item_id: str
+-    sort_order: int
++    sort_order: int = Field(..., ge=-2147483648, le=2147483647)
+     time_slot: Optional[str] = None
+ 
+ 
+ class ReorderRequest(BaseModel):
+     """批次排序更新請求"""
+-    items: List[ReorderItemRequest] = Field(default_factory=list)
++    items: List[ReorderItemRequest] = Field(default_factory=list, max_length=500)
+     adjust_times: bool = False
+ 
+ 
+diff --git a/backend/routers/trips.py b/backend/routers/trips.py
+index d2c18b3..6d11c44 100644
+--- a/backend/routers/trips.py
++++ b/backend/routers/trips.py
+@@ -13,6 +13,7 @@ Note: This is a large router containing 17 endpoints.
+ import os
+ import re
+ import math
++import time
+ import uuid
+ import random
+ import string
+@@ -330,7 +331,7 @@ def _extract_pg_error_code(exc: Exception) -> str:
+         if isinstance(arg_code, str) and arg_code.strip():
+             return arg_code.strip().upper()
+     msg = str(exc)
+-    for known in ("PGRST202", "55P03", "40P01", "57014", "22P02", "22023"):
++    for known in ("PGRST202", "55P03", "40P01", "57014", "22P02", "22023", "22003"):
+         if known in msg:
+             return known
+     return ""
+@@ -2736,6 +2737,89 @@ async def create_item(
+         raise HTTPException(status_code=500, detail="新增行程項目失敗，請稍後重試")
+ 
+ 
++def _execute_reorder_items_atomic_rpc(
++    supabase: Any,
++    *,
++    trip_id: str,
++    user_id: str,
++    merged_items: List[dict],
++    adjust_times: bool,
++) -> Optional[set[str]]:
++    """Synchronously invoke `reorder_itinerary_items_atomic` inside FastAPI's sync worker threadpool.
++
++    Returns:
++        Lowercased set of updated item UUID strings on atomic RPC success.
++        None ONLY when atomic RPC is disabled/unavailable (kill-switch, legacy mock,
++        non-UUID fixture IDs, stub RPC lacking `updated_ids`, or PGRST202).
++    """
++    if not _can_use_atomic_rpc(supabase):
++        return None
++    clean_tid = str(trip_id or "").strip()
++    if not UUID_V4_REGEX.fullmatch(clean_tid):
++        return None
++    if not all(UUID_V4_REGEX.fullmatch(str(it.get("item_id") or "").strip()) for it in merged_items):
++        return None
++
++    params = {
++        "p_itinerary_id": clean_tid,
++        "p_user_id": str(user_id),
++        "p_items": merged_items,
++        "p_adjust_times": bool(adjust_times),
++    }
++
++    res = None
++    max_attempts = 2
++    for attempt in range(max_attempts):
++        try:
++            res = supabase.rpc("reorder_itinerary_items_atomic", params).execute()
++            break
++        except Exception as exc:
++            pg_code = _extract_pg_error_code(exc)
++            if pg_code == "PGRST202" or "Could not find the function" in str(exc):
++                print("⚠️ [AtomicRPC] reorder_itinerary_items_atomic unavailable (PGRST202); falling back to Python loop")
++                return None
++            if pg_code in ("55P03", "40P01"):
++                if attempt + 1 < max_attempts:
++                    time.sleep(random.uniform(0.06, 0.16))
++                    continue
++                raise HTTPException(
++                    status_code=409,
++                    detail="行程正由旅伴同步編輯中，請稍候重試",
++                )
++            if pg_code in ("22023", "22003"):
++                raise HTTPException(status_code=400, detail="無效的排序請求參數")
++            raise
++
++    raw_data = getattr(res, "data", None)
++    if isinstance(raw_data, list):
++        payload = raw_data[0] if raw_data and isinstance(raw_data[0], dict) else None
++    elif isinstance(raw_data, dict):
++        payload = raw_data
++    else:
++        payload = None
++
++    if not isinstance(payload, dict):
++        return None
++
++    status = str(payload.get("status") or "").strip().lower()
++    if status == "forbidden":
++        raise HTTPException(status_code=403, detail="您沒有權限排序此行程")
++    if status == "forbidden_private":
++        raise HTTPException(status_code=403, detail="您沒有權限排序他人的私密行程項目")
++    if status == "cross_itinerary":
++        raise HTTPException(status_code=400, detail="禁止跨行程批次排序")
++    if status == "not_found":
++        raise HTTPException(status_code=404, detail="部分行程項目不存在")
++    if status == "ok":
++        updated_ids = payload.get("updated_ids")
++        if not isinstance(updated_ids, list):
++            # Compatibility with lightweight FakeSupabase test stubs returning {"status": "ok"} without updated_ids
++            return None
++        return {str(uid).strip().lower() for uid in updated_ids if uid is not None}
++
++    raise RuntimeError(f"Unknown atomic RPC status from reorder_itinerary_items_atomic: {status}")
++
++
+ # 🆕 批次排序更新 API (Moved up to avoid conflict with {item_id})
+ @router.patch("/items/reorder")
+ def reorder_items(
+@@ -2773,15 +2857,43 @@ def reorder_items(
+                 if any(not _is_day_item_visible_to_user(row, user_id, is_owner) for row in db_items):
+                     raise HTTPException(status_code=403, detail="您沒有權限排序他人的私密行程項目")
+ 
++            # Python last-wins merge: per item_id, retain final sort_order and final non-empty time_slot
++            merged_by_id: dict[str, dict[str, Any]] = {}
+             for item in request.items:
+-                data = {"sort_order": item.sort_order}
+-                
+-                # 如果選擇自動調整時間
+-                if request.adjust_times and item.time_slot:
+-                    data["time_slot"] = item.time_slot
+-                
+-                res = supabase.table("itinerary_items").update(data).eq("id", item.item_id).eq("itinerary_id", tid).execute()
+-                results.append({"id": item.item_id, "updated": bool(res.data)})
++                entry = merged_by_id.get(item.item_id)
++                if entry is None:
++                    entry = {"item_id": item.item_id, "sort_order": item.sort_order, "time_slot": None}
++                    merged_by_id[item.item_id] = entry
++                else:
++                    entry["sort_order"] = item.sort_order
++                if item.time_slot is not None and str(item.time_slot).strip():
++                    entry["time_slot"] = str(item.time_slot).strip()
++
++            merged_items = list(merged_by_id.values())
++            updated_id_set = _execute_reorder_items_atomic_rpc(
++                supabase,
++                trip_id=tid,
++                user_id=user_id,
++                merged_items=merged_items,
++                adjust_times=request.adjust_times,
++            )
++
++            if updated_id_set is not None:
++                results = [
++                    {"id": item.item_id, "updated": str(item.item_id).strip().lower() in updated_id_set}
++                    for item in request.items
++                ]
++            else:
++                for item in request.items:
++                    data = {"sort_order": item.sort_order}
++                    
++                    # 如果選擇自動調整時間（與 Atomic RPC 對齊：忽略純空白 time_slot 並去除前後空白）
++                    clean_time_slot = str(item.time_slot).strip() if item.time_slot is not None else ""
++                    if request.adjust_times and clean_time_slot:
++                        data["time_slot"] = clean_time_slot
++                    
++                    res = supabase.table("itinerary_items").update(data).eq("id", item.item_id).eq("itinerary_id", tid).execute()
++                    results.append({"id": item.item_id, "updated": bool(res.data)})
+         
+         print(f"✅ 排序更新完成: {len(results)} 項目")
+         return {"status": "success", "results": results}
+diff --git a/backend/services/poi_service.py b/backend/services/poi_service.py
+index 1ad0824..da76072 100644
+--- a/backend/services/poi_service.py
++++ b/backend/services/poi_service.py
+@@ -14,7 +14,9 @@ from urllib.parse import quote, urlparse, urlunparse, unquote
+ from datetime import datetime
+ import time
+ import logging
+-from utils.url_safety import is_safe_url
++from utils.url_safety import is_safe_url, is_safe_url_async
++
++_ORIG_IS_SAFE_URL = is_safe_url
+ 
+ TABIJI_USER_AGENT = "TabijiTravelPWA/1.0 (https://www.tabijiapp.com; contact@tabijiapp.com)"
+ 
+@@ -137,10 +139,33 @@ NEARBY_POI_CACHE_TTL_SEC = 300.0
+ NEARBY_POI_CACHE_MAX_ENTRIES = 256
+ NEARBY_POI_CACHE: Dict[Tuple[float, float, str, int], Tuple[float, List[Dict]]] = {}
+ 
++# 🛡️ Overpass 瞬態逾時／429／5xx 連續失敗熔斷冷卻（連續 2 次後冷卻 120s；期滿僅放行單次半開探測）
++OVERPASS_FAILURE_THRESHOLD = 2
++OVERPASS_COOLDOWN_SEC = 120.0
++_overpass_consecutive_failures: int = 0
++_overpass_cooldown_until: float = 0.0
++_overpass_probe_in_flight: bool = False
++
++
++def __reset_overpass_state_for_testing() -> None:
++    """Explicit test reset hook for module-level Overpass cooldown circuit breaker state."""
++    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_probe_in_flight
++    _overpass_consecutive_failures = 0
++    _overpass_cooldown_until = 0.0
++    _overpass_probe_in_flight = False
++
++
++def _record_overpass_transient_failure() -> None:
++    global _overpass_consecutive_failures, _overpass_cooldown_until
++    _overpass_consecutive_failures += 1
++    if _overpass_consecutive_failures >= OVERPASS_FAILURE_THRESHOLD:
++        _overpass_cooldown_until = time.monotonic() + OVERPASS_COOLDOWN_SEC
++
+ 
+ def __resetNearbyPoiCacheForTesting() -> None:
+-    """Explicit test reset hook for module-level nearby POI cache."""
++    """Explicit test reset hook for module-level nearby POI cache and Overpass cooldown state."""
+     NEARBY_POI_CACHE.clear()
++    __reset_overpass_state_for_testing()
+ 
+ 
+ # POI 類別映射: 前端類別 -> Overpass 查詢標籤
+@@ -274,10 +299,16 @@ async def search_overpass(
+     Returns:
+         POI 列表
+     """
++    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_probe_in_flight
++
+     overpass_tag = CATEGORY_OVERPASS_MAP.get(category)
+     if not overpass_tag:
+         return []
+-    
++
++    now = time.monotonic()
++    if now < _overpass_cooldown_until or _overpass_probe_in_flight:
++        return []
++
+     ql_timeout = max(1, int(round(timeout)))
+     # Overpass QL 查詢語法
+     query = f"""
+@@ -287,14 +318,30 @@ async def search_overpass(
+     );
+     out center 25 qt;
+     """
+-    
+-    # [SAFETY] SSRF Protection
+-    if not is_safe_url(OVERPASS_API):
+-        logger.warning(f"Blocked unsafe Overpass request: {OVERPASS_API}")
++
++    # [SAFETY] SSRF Protection: non-blocking DNS bulkhead in production; preserve monkeypatch compatibility in tests
++    url_is_safe = (
++        await is_safe_url_async(OVERPASS_API)
++        if is_safe_url is _ORIG_IS_SAFE_URL
++        else bool(is_safe_url(OVERPASS_API))
++    )
++    if not url_is_safe:
++        logger.warning("Blocked unsafe Overpass request: %s", OVERPASS_API)
+         return []
+ 
++    # Re-check after await to guarantee a single half-open probe under concurrent calls
++    now = time.monotonic()
++    if now < _overpass_cooldown_until or _overpass_probe_in_flight:
++        return []
++
++    acquired_probe = False
++    probe_succeeded = False
++    if _overpass_consecutive_failures >= OVERPASS_FAILURE_THRESHOLD:
++        _overpass_probe_in_flight = True
++        acquired_probe = True
++
+     headers = {
+-        "User-Agent": "TabidachiTravelApp/1.0 (contact@tabidachi.app)",
++        "User-Agent": TABIJI_USER_AGENT,
+         "Accept": "application/json"
+     }
+ 
+@@ -307,7 +354,22 @@ async def search_overpass(
+             )
+             response.raise_for_status()
+             data = response.json()
+-            
++
++            if not isinstance(data, dict) or (
++                not data.get("elements")
++                and "runtime error" in str(data.get("remark") or "").lower()
++            ):
++                logger.warning(
++                    "Overpass API error (RuntimeRemark): %r",
++                    data.get("remark") if isinstance(data, dict) else type(data).__name__,
++                )
++                _record_overpass_transient_failure()
++                return []
++
++            _overpass_consecutive_failures = 0
++            _overpass_cooldown_until = 0.0
++            probe_succeeded = True
++
+             pois = []
+             for element in data.get("elements", []):
+                 # 取得座標（node 直接有，way/relation 用 center）
+@@ -342,10 +404,28 @@ async def search_overpass(
+             # 按距離排序
+             pois.sort(key=lambda x: x["distance"])
+             return pois[:20]  # 最多回傳 20 個
+-            
++
++    except httpx.HTTPStatusError as e:
++        logger.warning("Overpass API error (%s): %r", type(e).__name__, e)
++        status_code = getattr(getattr(e, "response", None), "status_code", 0) or 0
++        if status_code == 429 or status_code >= 500:
++            _record_overpass_transient_failure()
++        return []
++    except (httpx.TimeoutException, httpx.RequestError, ValueError) as e:
++        logger.warning("Overpass API error (%s): %r", type(e).__name__, e)
++        _record_overpass_transient_failure()
++        return []
+     except Exception as e:
+-        print(f"Overpass API error: {e}")
++        logger.warning("Overpass API error (%s): %r", type(e).__name__, e)
+         return []
++    finally:
++        if acquired_probe:
++            if not probe_succeeded:
++                _overpass_cooldown_until = max(
++                    _overpass_cooldown_until,
++                    time.monotonic() + OVERPASS_COOLDOWN_SEC,
++                )
++            _overpass_probe_in_flight = False
+ 
+ 
+ async def search_opentripmap(
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index 8168c1e..da2a249 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -83,21 +83,24 @@ def _isolate_agents_live_research_network(monkeypatch):
+ 
+ @pytest.fixture(autouse=True)
+ def _isolate_web_search_and_gas_caches():
+-    """Reset module-level caches, route state, flight pricing, and GAS dead caches between tests."""
++    """Reset module-level caches, route state, flight pricing, Overpass cooldown, and GAS dead caches between tests."""
+     from services.web_search_engine import __reset_web_search_cache_for_testing
+     from services.link_resolver import __reset_link_resolver_caches_for_testing
+     from services.flight_pricing_service import __reset_flight_pricing_for_testing
++    from services.poi_service import __reset_overpass_state_for_testing
+     from routers.route import __reset_route_state_for_testing
+     from services import geocode_service
+ 
+     __reset_web_search_cache_for_testing()
+     __reset_link_resolver_caches_for_testing()
+     __reset_flight_pricing_for_testing()
++    __reset_overpass_state_for_testing()
+     __reset_route_state_for_testing()
+     geocode_service._DEAD_URL_CACHE.clear()
+     yield
+     __reset_web_search_cache_for_testing()
+     __reset_link_resolver_caches_for_testing()
+     __reset_flight_pricing_for_testing()
++    __reset_overpass_state_for_testing()
+     __reset_route_state_for_testing()
+     geocode_service._DEAD_URL_CACHE.clear()
+diff --git a/frontend/__tests__/sw-security-hygiene-sentinel.test.ts b/frontend/__tests__/sw-security-hygiene-sentinel.test.ts
+index 9dcfc08..e696fae 100644
+--- a/frontend/__tests__/sw-security-hygiene-sentinel.test.ts
++++ b/frontend/__tests__/sw-security-hygiene-sentinel.test.ts
+@@ -252,7 +252,7 @@ describe("🛡️ Security Sentinel: Service Worker Routing, Cache Isolation & T
+     });
+   });
+ 
+-  describe("Gate 5: Compiled public/sw.js Integrity & Non-Self-Precache", () => {
++  describe("Gate 5: Compiled public/sw.js Integrity, No SourceMap Exposure & Non-Self-Precache", () => {
+     it("excludes /sw.js and /sw.js.map from self.__SW_MANIFEST and matches current sw.ts behavior", () => {
+       const swBuilt = fs.readFileSync(path.join(frontendDir, "public", "sw.js"), "utf-8");
+       const arrEnd = swBuilt.indexOf("];");
+@@ -269,6 +269,21 @@ describe("🛡️ Security Sentinel: Service Worker Routing, Cache Isolation & T
+       expect(swBuilt).toContain("tabiji.invalid");
+       expect(fs.existsSync(path.join(repoRoot, ".gitignore"))).toBe(true);
+     });
++
++    it("strips sourceMappingURL from public/sw.js, removes public/sw.js.map, and guards build-sw.mjs & .gitignore", () => {
++      const swBuilt = fs.readFileSync(path.join(frontendDir, "public", "sw.js"), "utf-8");
++      expect(swBuilt).not.toMatch(/sourceMappingURL/i);
++      expect(fs.existsSync(path.join(frontendDir, "public", "sw.js.map"))).toBe(false);
++
++      const buildSwSrc = fs.readFileSync(path.join(frontendDir, "scripts", "build-sw.mjs"), "utf-8");
++      expect(buildSwSrc).toContain("sourcemap: false");
++      expect(buildSwSrc).toContain("if (!res.ok)");
++      expect(buildSwSrc).toContain('.endsWith(".map")');
++      expect(buildSwSrc).toContain("sourceMappingURL");
++
++      const gitignore = fs.readFileSync(path.join(repoRoot, ".gitignore"), "utf-8");
++      expect(gitignore).toContain("frontend/public/sw.js.map");
++    });
+   });
+ });
+ 
+diff --git a/frontend/scripts/build-sw.mjs b/frontend/scripts/build-sw.mjs
+index ed10091..5230226 100644
+--- a/frontend/scripts/build-sw.mjs
++++ b/frontend/scripts/build-sw.mjs
+@@ -1,4 +1,4 @@
+-import { mkdir, writeFile, cp } from "node:fs/promises";
++import { mkdir, writeFile, cp, rm } from "node:fs/promises";
+ import { existsSync } from "node:fs";
+ import path from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -38,24 +38,41 @@ const { generateStaticParams, GET } = createSerwistRoute({
+       "process.env.NODE_ENV": '"production"',
+     },
+     minify: true,
++    sourcemap: false,
+   },
+ });
+ 
+ const outDir = path.join(frontendDir, "public");
++const vercelStaticDir = path.join(frontendDir, ".vercel", "output", "static");
+ await mkdir(outDir, { recursive: true });
+ 
++// 🛡️ 安全衛生：清除任何殘留之 Service Worker Source Map，避免暴露原始碼結構
++await rm(path.join(outDir, "sw.js.map"), { force: true });
++if (existsSync(vercelStaticDir)) {
++  await rm(path.join(vercelStaticDir, "sw.js.map"), { force: true });
++}
++
+ const params = await generateStaticParams();
+ for (const { path: filePath } of params) {
++  if (filePath.endsWith(".map")) {
++    console.log(`[build-sw] 🛡️ Skipped source map asset: ${filePath}`);
++    continue;
++  }
++
+   const res = await GET(new Request(`http://localhost/${filePath}`), {
+     params: Promise.resolve({ path: filePath }),
+   });
+-  const content = await res.text();
++  if (!res.ok) {
++    throw new Error(`[build-sw] Failed to build ${filePath}: HTTP ${res.status}`);
++  }
++
++  const rawContent = await res.text();
++  const content = rawContent.replace(/\r?\n?\/\/[#@]\s*sourceMappingURL=[^\r\n]*/g, "");
+   const targetPath = path.join(outDir, filePath);
+   await writeFile(targetPath, content, "utf-8");
+   console.log(`[build-sw] ✅ Generated static asset: ${targetPath} (${(content.length / 1024).toFixed(2)} KiB)`);
+ 
+   // 🛡️ 關鍵補足：若在 Vercel 雲端構建環境，同步輸出至 .vercel/output/static
+-  const vercelStaticDir = path.join(frontendDir, ".vercel", "output", "static");
+   if (existsSync(vercelStaticDir)) {
+     try {
+       await cp(targetPath, path.join(vercelStaticDir, filePath));

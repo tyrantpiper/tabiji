@@ -13,6 +13,7 @@ Note: This is a large router containing 17 endpoints.
 import os
 import re
 import math
+import time
 import uuid
 import random
 import string
@@ -330,7 +331,7 @@ def _extract_pg_error_code(exc: Exception) -> str:
         if isinstance(arg_code, str) and arg_code.strip():
             return arg_code.strip().upper()
     msg = str(exc)
-    for known in ("PGRST202", "55P03", "40P01", "57014", "22P02", "22023"):
+    for known in ("PGRST202", "55P03", "40P01", "57014", "22P02", "22023", "22003"):
         if known in msg:
             return known
     return ""
@@ -2736,6 +2737,89 @@ async def create_item(
         raise HTTPException(status_code=500, detail="新增行程項目失敗，請稍後重試")
 
 
+def _execute_reorder_items_atomic_rpc(
+    supabase: Any,
+    *,
+    trip_id: str,
+    user_id: str,
+    merged_items: List[dict],
+    adjust_times: bool,
+) -> Optional[set[str]]:
+    """Synchronously invoke `reorder_itinerary_items_atomic` inside FastAPI's sync worker threadpool.
+
+    Returns:
+        Lowercased set of updated item UUID strings on atomic RPC success.
+        None ONLY when atomic RPC is disabled/unavailable (kill-switch, legacy mock,
+        non-UUID fixture IDs, stub RPC lacking `updated_ids`, or PGRST202).
+    """
+    if not _can_use_atomic_rpc(supabase):
+        return None
+    clean_tid = str(trip_id or "").strip()
+    if not UUID_V4_REGEX.fullmatch(clean_tid):
+        return None
+    if not all(UUID_V4_REGEX.fullmatch(str(it.get("item_id") or "").strip()) for it in merged_items):
+        return None
+
+    params = {
+        "p_itinerary_id": clean_tid,
+        "p_user_id": str(user_id),
+        "p_items": merged_items,
+        "p_adjust_times": bool(adjust_times),
+    }
+
+    res = None
+    max_attempts = 2
+    for attempt in range(max_attempts):
+        try:
+            res = supabase.rpc("reorder_itinerary_items_atomic", params).execute()
+            break
+        except Exception as exc:
+            pg_code = _extract_pg_error_code(exc)
+            if pg_code == "PGRST202" or "Could not find the function" in str(exc):
+                print("⚠️ [AtomicRPC] reorder_itinerary_items_atomic unavailable (PGRST202); falling back to Python loop")
+                return None
+            if pg_code in ("55P03", "40P01"):
+                if attempt + 1 < max_attempts:
+                    time.sleep(random.uniform(0.06, 0.16))
+                    continue
+                raise HTTPException(
+                    status_code=409,
+                    detail="行程正由旅伴同步編輯中，請稍候重試",
+                )
+            if pg_code in ("22023", "22003"):
+                raise HTTPException(status_code=400, detail="無效的排序請求參數")
+            raise
+
+    raw_data = getattr(res, "data", None)
+    if isinstance(raw_data, list):
+        payload = raw_data[0] if raw_data and isinstance(raw_data[0], dict) else None
+    elif isinstance(raw_data, dict):
+        payload = raw_data
+    else:
+        payload = None
+
+    if not isinstance(payload, dict):
+        return None
+
+    status = str(payload.get("status") or "").strip().lower()
+    if status == "forbidden":
+        raise HTTPException(status_code=403, detail="您沒有權限排序此行程")
+    if status == "forbidden_private":
+        raise HTTPException(status_code=403, detail="您沒有權限排序他人的私密行程項目")
+    if status == "cross_itinerary":
+        raise HTTPException(status_code=400, detail="禁止跨行程批次排序")
+    if status == "not_found":
+        raise HTTPException(status_code=404, detail="部分行程項目不存在")
+    if status == "ok":
+        updated_ids = payload.get("updated_ids")
+        if not isinstance(updated_ids, list):
+            # Compatibility with lightweight FakeSupabase test stubs returning {"status": "ok"} without updated_ids
+            return None
+        return {str(uid).strip().lower() for uid in updated_ids if uid is not None}
+
+    raise RuntimeError(f"Unknown atomic RPC status from reorder_itinerary_items_atomic: {status}")
+
+
 # 🆕 批次排序更新 API (Moved up to avoid conflict with {item_id})
 @router.patch("/items/reorder")
 def reorder_items(
@@ -2773,15 +2857,43 @@ def reorder_items(
                 if any(not _is_day_item_visible_to_user(row, user_id, is_owner) for row in db_items):
                     raise HTTPException(status_code=403, detail="您沒有權限排序他人的私密行程項目")
 
+            # Python last-wins merge: per item_id, retain final sort_order and final non-empty time_slot
+            merged_by_id: dict[str, dict[str, Any]] = {}
             for item in request.items:
-                data = {"sort_order": item.sort_order}
-                
-                # 如果選擇自動調整時間
-                if request.adjust_times and item.time_slot:
-                    data["time_slot"] = item.time_slot
-                
-                res = supabase.table("itinerary_items").update(data).eq("id", item.item_id).eq("itinerary_id", tid).execute()
-                results.append({"id": item.item_id, "updated": bool(res.data)})
+                entry = merged_by_id.get(item.item_id)
+                if entry is None:
+                    entry = {"item_id": item.item_id, "sort_order": item.sort_order, "time_slot": None}
+                    merged_by_id[item.item_id] = entry
+                else:
+                    entry["sort_order"] = item.sort_order
+                if item.time_slot is not None and str(item.time_slot).strip():
+                    entry["time_slot"] = str(item.time_slot).strip()
+
+            merged_items = list(merged_by_id.values())
+            updated_id_set = _execute_reorder_items_atomic_rpc(
+                supabase,
+                trip_id=tid,
+                user_id=user_id,
+                merged_items=merged_items,
+                adjust_times=request.adjust_times,
+            )
+
+            if updated_id_set is not None:
+                results = [
+                    {"id": item.item_id, "updated": str(item.item_id).strip().lower() in updated_id_set}
+                    for item in request.items
+                ]
+            else:
+                for item in request.items:
+                    data = {"sort_order": item.sort_order}
+                    
+                    # 如果選擇自動調整時間（與 Atomic RPC 對齊：忽略純空白 time_slot 並去除前後空白）
+                    clean_time_slot = str(item.time_slot).strip() if item.time_slot is not None else ""
+                    if request.adjust_times and clean_time_slot:
+                        data["time_slot"] = clean_time_slot
+                    
+                    res = supabase.table("itinerary_items").update(data).eq("id", item.item_id).eq("itinerary_id", tid).execute()
+                    results.append({"id": item.item_id, "updated": bool(res.data)})
         
         print(f"✅ 排序更新完成: {len(results)} 項目")
         return {"status": "success", "results": results}

@@ -252,7 +252,7 @@ describe("🛡️ Security Sentinel: Service Worker Routing, Cache Isolation & T
     });
   });
 
-  describe("Gate 5: Compiled public/sw.js Integrity & Non-Self-Precache", () => {
+  describe("Gate 5: Compiled public/sw.js Integrity, No SourceMap Exposure & Non-Self-Precache", () => {
     it("excludes /sw.js and /sw.js.map from self.__SW_MANIFEST and matches current sw.ts behavior", () => {
       const swBuilt = fs.readFileSync(path.join(frontendDir, "public", "sw.js"), "utf-8");
       const arrEnd = swBuilt.indexOf("];");
@@ -268,6 +268,21 @@ describe("🛡️ Security Sentinel: Service Worker Routing, Cache Isolation & T
       expect(swBuilt).toContain("trips-api-cache");
       expect(swBuilt).toContain("tabiji.invalid");
       expect(fs.existsSync(path.join(repoRoot, ".gitignore"))).toBe(true);
+    });
+
+    it("strips sourceMappingURL from public/sw.js, removes public/sw.js.map, and guards build-sw.mjs & .gitignore", () => {
+      const swBuilt = fs.readFileSync(path.join(frontendDir, "public", "sw.js"), "utf-8");
+      expect(swBuilt).not.toMatch(/sourceMappingURL/i);
+      expect(fs.existsSync(path.join(frontendDir, "public", "sw.js.map"))).toBe(false);
+
+      const buildSwSrc = fs.readFileSync(path.join(frontendDir, "scripts", "build-sw.mjs"), "utf-8");
+      expect(buildSwSrc).toContain("sourcemap: false");
+      expect(buildSwSrc).toContain("if (!res.ok)");
+      expect(buildSwSrc).toContain('.endsWith(".map")');
+      expect(buildSwSrc).toContain("sourceMappingURL");
+
+      const gitignore = fs.readFileSync(path.join(repoRoot, ".gitignore"), "utf-8");
+      expect(gitignore).toContain("frontend/public/sw.js.map");
     });
   });
 });

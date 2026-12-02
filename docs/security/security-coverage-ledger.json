@@ -1,12 +1,12 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-11-27T14:35:00Z",
+  "last_audit_date": "2026-12-02T04:50:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 476,
-    "audited_targets": 476,
+    "total_targets": 482,
+    "audited_targets": 482,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 236,
+    "remediated_vulnerabilities": 242,
     "dismissed_hypotheses": 187
   },
   "targets": [
@@ -6125,6 +6125,95 @@
       "validator_details": "Verified by Pre-Execution Worktree Spiking Red->Green PoC (8/8 backend + 4/4 frontend RED_RC=1 -> GREEN_RC=0) and Security Sentinel runner.py --mode fast (10/10 DISMISSED): Static inspection confirms that the online branch of useOfflineMutation properly injects the Authorization Bearer token via Headers when activeToken is retrieved and not already set. It handles token expiration through a bounded single 401 retry via ensureValidSession(true), and protects against circular auth loops across both initial session check and 401 retry using !url.includes('/api/auth/'). The proposed robustness and security issue does not exist in the snippet.",
       "remediated_at": "2026-11-25T03:52:00Z",
       "resolution": "docs/security/history/patches/patch_candidate_atomic_trip_content_rpc_2026-11-25.diff"
+    },
+    {
+      "id": "supabase/migrations/20261202_five_cloud_perf_index_trigger_and_reorder_rpc.sql:trigger_noop_and_atomic_reorder_rpc",
+      "target_type": "supabase_sql_migration",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "trigger_scalar_22023_and_stringified_jsonb_leak",
+        "reorder_toctou_and_40p01_deadlock",
+        "security_definer_dac_privilege_escalation"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-02_five_cloud_hardening.md",
+      "validator_details": "Added 3 proven B-Tree indexes, dropped 3 zero-hit duplicate indexes and zombie FK itineraries_user_id_fkey; hardened webhook_cleanup_cloudinary() atop live 20261126 Vault-HMAC + Mapillary + GIN spots ref-count with itineraries DELETE/UPDATE guard, itinerary_items 5-field no-op guard (skipping early exit on stringified JSONB and using scalar-safe CASE jsonb_array_length), and expenses image_url+details guard; created service_role-only SECURITY DEFINER reorder_itinerary_items_atomic with lock/statement timeouts, <=500 cap, strict UUID/int32/time_slot validation, in-transaction trip_members/owner/private re-verification, last-wins sort_order + last non-empty time_slot CTEs, and ORDER BY id FOR NO KEY UPDATE pre-locking.",
+      "remediated_at": "2026-12-02T04:50:00Z",
+      "resolution": "Enforced in backend/tests/test_five_cloud_perf_and_safety_net_sentinel.py"
+    },
+    {
+      "id": "backend/routers/trips.py:reorder_items_atomic_rpc_and_max_length_500",
+      "target_type": "backend_trips_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "unbounded_batch_reorder_dos",
+        "async_event_loop_blocking_regression",
+        "cross_tenant_and_private_item_bola",
+        "lock_contention_500_masking"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-02_five_cloud_hardening.md",
+      "validator_details": "Verified by Mantis Block G Red->Green PoC and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): added max_length=500 on ReorderRequest.items and 32-bit int bounds on ReorderItemRequest.sort_order, preserved sync def reorder_items and all pre-write BOLA/cross-itinerary/private-item checks, merged duplicate item_ids last-wins in Python before single atomic RPC call, preserved safe fallback on PGRST202 or stub FakeSupabase missing updated_ids with matching whitespace time_slot normalization, mapped 22023/22003 to HTTP 400, and retried 55P03/40P01 once before returning 409.",
+      "remediated_at": "2026-12-02T04:50:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_five_cloud_hardening_2026-12-02.diff"
+    },
+    {
+      "id": "backend/main.py:health_exempt_trusted_host_middleware",
+      "target_type": "backend_asgi_middleware",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "host_header_bypass_trailing_slash_307",
+        "host_header_bypass_non_health_routes_and_websocket"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-02_five_cloud_hardening.md",
+      "validator_details": "Verified by Mantis Block G Red->Green PoC and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): HealthExemptTrustedHostMiddleware strictly bypasses ALLOWED_HOSTS only for scope type=='http', empty root_path, exact path=='/health', and method in ('GET','HEAD'), blocking /health/ 307 redirect, /api/health, /health/deep, POST, websocket, and all API routes with 400; deploy-backend.yml aligned with HTTP /health startup probe and --cpu-boost with zero secret flags.",
+      "remediated_at": "2026-12-02T04:50:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_five_cloud_hardening_2026-12-02.diff"
+    },
+    {
+      "id": "backend/services/poi_service.py:search_overpass_async_dns_and_cooldown",
+      "target_type": "backend_poi_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "event_loop_sync_dns_blocking",
+        "upstream_timeout_amplification_and_probe_stampede",
+        "cross_test_singleton_state_leak"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-02_five_cloud_hardening.md",
+      "validator_details": "Verified by Mantis Block G Red->Green PoC and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): unified UA to TABIJI_USER_AGENT, delegated SSRF DNS check to await is_safe_url_async() when unpatched, replaced blank print() with logger.warning including exception class, added 2-failure 120s cooldown with single in-flight half-open probe on TimeoutException/RequestError/ValueError(JSONDecodeError)/Overpass RuntimeRemark/429/5xx plus guaranteed cooldown renewal on any failed or cancelled half-open probe, and wired __reset_overpass_state_for_testing() into __resetNearbyPoiCacheForTesting() and backend/tests/conftest.py.",
+      "remediated_at": "2026-12-02T04:50:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_five_cloud_hardening_2026-12-02.diff"
+    },
+    {
+      "id": "frontend/scripts/build-sw.mjs:disable_sw_sourcemap_production_exposure",
+      "target_type": "frontend_sw_build_pipeline",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "production_source_map_exposure",
+        "unchecked_sw_build_http_response"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-02_five_cloud_hardening.md",
+      "validator_details": "Verified by Vitest Gate 5 Red->Green PoC and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): disabled esbuild sourcemap, added res.ok assertion, skipped .map outputs, stripped sourceMappingURL comments, purged residual public/sw.js.map and .vercel/output/static/sw.js.map, removed tracked frontend/public/sw.js.map, and added frontend/public/sw.js.map to .gitignore.",
+      "remediated_at": "2026-12-02T04:50:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_five_cloud_hardening_2026-12-02.diff"
+    },
+    {
+      "id": "backend/scripts/cleanup_broken_cloudinary_urls.py:url_level_404_cleanup_safety_net",
+      "target_type": "ops_data_remediation_script",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "mixed_row_live_200_asset_loss",
+        "spoofed_cloudinary_host_ssrf",
+        "cwe22_backup_path_traversal_and_git_leak"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-02_five_cloud_hardening.md",
+      "validator_details": "Verified by Mantis Block G in-memory unit suite: defaults to --dry-run, paginates deterministically with .order('id'), validates exact https://res.cloudinary.com host (AD-271), removes only live HEAD==404 URLs (fail-closed on 200/5xx/429/timeout), preserves valid 200 URLs and prioritizes confirmed 200 promotion over uncertain/blank image_url on mixed rows, enforces hard pre-write assert_zero_live_url_loss, writes atomic redacted backup + Rollback SQL locked inside .gitignore-protected docs/migrations/backups/ with CWE-22 is_relative_to and bare git check-ignore verification, validates CLI flags upfront, and throttles --execute writes in 15+12 batches (0.5s pause).",
+      "remediated_at": "2026-12-02T04:50:00Z",
+      "resolution": "Enforced in backend/tests/test_five_cloud_perf_and_safety_net_sentinel.py"
     }
   ],
   "known_design_intents": {

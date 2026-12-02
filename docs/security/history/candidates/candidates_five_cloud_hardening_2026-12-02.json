@@ -1,0 +1,38 @@
+[
+  {
+    "id": "backend/models/base.py:reorder_request_unbounded_items",
+    "file_path": "backend/models/base.py",
+    "start_line": 339,
+    "end_line": 350,
+    "severity": "medium",
+    "attack_vector": "resource_exhaustion_unbounded_batch",
+    "hypothesis": "ReorderRequest.items has no max_length constraint, permitting oversized reorder payloads (>500 items) that amplify per-row updates and lock duration."
+  },
+  {
+    "id": "backend/routers/trips.py:reorder_items_non_atomic_loop",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 2739,
+    "end_line": 2796,
+    "severity": "high",
+    "attack_vector": "concurrency_and_n_plus_1_batch_update",
+    "hypothesis": "reorder_items updates each itinerary item in a sequential loop instead of a single atomic Postgres RPC with deterministic FOR NO KEY UPDATE locking, in-transaction authorization verification, and bounded batch size."
+  },
+  {
+    "id": "backend/main.py:trusted_host_health_probe_boundary",
+    "file_path": "backend/main.py",
+    "start_line": 402,
+    "end_line": 425,
+    "severity": "medium",
+    "attack_vector": "host_header_probe_compatibility_and_redirect_boundary",
+    "hypothesis": "Plain TrustedHostMiddleware rejects Cloud Run internal startup probes to GET/HEAD /health carrying internal host headers, requiring a strict HealthExemptTrustedHostMiddleware scoped exclusively to HTTP GET/HEAD exact path /health with empty root_path."
+  },
+  {
+    "id": "backend/services/poi_service.py:search_overpass_dns_and_cooldown",
+    "file_path": "backend/services/poi_service.py",
+    "start_line": 257,
+    "end_line": 350,
+    "severity": "medium",
+    "attack_vector": "event_loop_dns_blocking_and_upstream_timeout_amplification",
+    "hypothesis": "search_overpass calls synchronous is_safe_url() on the asyncio event loop, uses legacy User-Agent, prints empty timeout error messages via print(), and lacks a consecutive transient failure cooldown circuit breaker."
+  }
+]

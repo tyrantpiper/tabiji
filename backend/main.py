@@ -413,8 +413,25 @@ ALLOWED_HOSTS = [
     "testserver"
 ]
 
+
+class HealthExemptTrustedHostMiddleware(TrustedHostMiddleware):
+    """Allow Cloud Run internal HTTP Startup/Liveness probes on exact GET/HEAD /health
+    while enforcing strict ALLOWED_HOSTS verification on every other route, method, root_path, and protocol."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope.get("type") == "http"
+            and not scope.get("root_path")
+            and scope.get("path") == "/health"
+            and scope.get("method") in ("GET", "HEAD")
+        ):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 app.add_middleware(
-    TrustedHostMiddleware,
+    HealthExemptTrustedHostMiddleware,
     allowed_hosts=ALLOWED_HOSTS
 )
 

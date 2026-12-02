@@ -41,4 +41,6 @@ jobs:
             --timeout 300s \
             --max-instances 10 \
             --min-instances 0 \
+            --cpu-boost \
+            --startup-probe=httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=2,periodSeconds=5,timeoutSeconds=3,failureThreshold=12 \
             --project antigravity-prod-2026

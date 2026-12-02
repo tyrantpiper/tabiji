@@ -1,4 +1,4 @@
-import { mkdir, writeFile, cp } from "node:fs/promises";
+import { mkdir, writeFile, cp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,24 +38,41 @@ const { generateStaticParams, GET } = createSerwistRoute({
       "process.env.NODE_ENV": '"production"',
     },
     minify: true,
+    sourcemap: false,
   },
 });
 
 const outDir = path.join(frontendDir, "public");
+const vercelStaticDir = path.join(frontendDir, ".vercel", "output", "static");
 await mkdir(outDir, { recursive: true });
+
+// 🛡️ 安全衛生：清除任何殘留之 Service Worker Source Map，避免暴露原始碼結構
+await rm(path.join(outDir, "sw.js.map"), { force: true });
+if (existsSync(vercelStaticDir)) {
+  await rm(path.join(vercelStaticDir, "sw.js.map"), { force: true });
+}
 
 const params = await generateStaticParams();
 for (const { path: filePath } of params) {
+  if (filePath.endsWith(".map")) {
+    console.log(`[build-sw] 🛡️ Skipped source map asset: ${filePath}`);
+    continue;
+  }
+
   const res = await GET(new Request(`http://localhost/${filePath}`), {
     params: Promise.resolve({ path: filePath }),
   });
-  const content = await res.text();
+  if (!res.ok) {
+    throw new Error(`[build-sw] Failed to build ${filePath}: HTTP ${res.status}`);
+  }
+
+  const rawContent = await res.text();
+  const content = rawContent.replace(/\r?\n?\/\/[#@]\s*sourceMappingURL=[^\r\n]*/g, "");
   const targetPath = path.join(outDir, filePath);
   await writeFile(targetPath, content, "utf-8");
   console.log(`[build-sw] ✅ Generated static asset: ${targetPath} (${(content.length / 1024).toFixed(2)} KiB)`);
 
   // 🛡️ 關鍵補足：若在 Vercel 雲端構建環境，同步輸出至 .vercel/output/static
-  const vercelStaticDir = path.join(frontendDir, ".vercel", "output", "static");
   if (existsSync(vercelStaticDir)) {
     try {
       await cp(targetPath, path.join(vercelStaticDir, filePath));

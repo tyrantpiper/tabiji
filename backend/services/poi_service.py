@@ -14,7 +14,9 @@ from urllib.parse import quote, urlparse, urlunparse, unquote
 from datetime import datetime
 import time
 import logging
-from utils.url_safety import is_safe_url
+from utils.url_safety import is_safe_url, is_safe_url_async
+
+_ORIG_IS_SAFE_URL = is_safe_url
 
 TABIJI_USER_AGENT = "TabijiTravelPWA/1.0 (https://www.tabijiapp.com; contact@tabijiapp.com)"
 
@@ -137,10 +139,33 @@ NEARBY_POI_CACHE_TTL_SEC = 300.0
 NEARBY_POI_CACHE_MAX_ENTRIES = 256
 NEARBY_POI_CACHE: Dict[Tuple[float, float, str, int], Tuple[float, List[Dict]]] = {}
 
+# 🛡️ Overpass 瞬態逾時／429／5xx 連續失敗熔斷冷卻（連續 2 次後冷卻 120s；期滿僅放行單次半開探測）
+OVERPASS_FAILURE_THRESHOLD = 2
+OVERPASS_COOLDOWN_SEC = 120.0
+_overpass_consecutive_failures: int = 0
+_overpass_cooldown_until: float = 0.0
+_overpass_probe_in_flight: bool = False
+
+
+def __reset_overpass_state_for_testing() -> None:
+    """Explicit test reset hook for module-level Overpass cooldown circuit breaker state."""
+    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_probe_in_flight
+    _overpass_consecutive_failures = 0
+    _overpass_cooldown_until = 0.0
+    _overpass_probe_in_flight = False
+
+
+def _record_overpass_transient_failure() -> None:
+    global _overpass_consecutive_failures, _overpass_cooldown_until
+    _overpass_consecutive_failures += 1
+    if _overpass_consecutive_failures >= OVERPASS_FAILURE_THRESHOLD:
+        _overpass_cooldown_until = time.monotonic() + OVERPASS_COOLDOWN_SEC
+
 
 def __resetNearbyPoiCacheForTesting() -> None:
-    """Explicit test reset hook for module-level nearby POI cache."""
+    """Explicit test reset hook for module-level nearby POI cache and Overpass cooldown state."""
     NEARBY_POI_CACHE.clear()
+    __reset_overpass_state_for_testing()
 
 
 # POI 類別映射: 前端類別 -> Overpass 查詢標籤
@@ -274,10 +299,16 @@ async def search_overpass(
     Returns:
         POI 列表
     """
+    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_probe_in_flight
+
     overpass_tag = CATEGORY_OVERPASS_MAP.get(category)
     if not overpass_tag:
         return []
-    
+
+    now = time.monotonic()
+    if now < _overpass_cooldown_until or _overpass_probe_in_flight:
+        return []
+
     ql_timeout = max(1, int(round(timeout)))
     # Overpass QL 查詢語法
     query = f"""
@@ -287,14 +318,30 @@ async def search_overpass(
     );
     out center 25 qt;
     """
-    
-    # [SAFETY] SSRF Protection
-    if not is_safe_url(OVERPASS_API):
-        logger.warning(f"Blocked unsafe Overpass request: {OVERPASS_API}")
+
+    # [SAFETY] SSRF Protection: non-blocking DNS bulkhead in production; preserve monkeypatch compatibility in tests
+    url_is_safe = (
+        await is_safe_url_async(OVERPASS_API)
+        if is_safe_url is _ORIG_IS_SAFE_URL
+        else bool(is_safe_url(OVERPASS_API))
+    )
+    if not url_is_safe:
+        logger.warning("Blocked unsafe Overpass request: %s", OVERPASS_API)
         return []
 
+    # Re-check after await to guarantee a single half-open probe under concurrent calls
+    now = time.monotonic()
+    if now < _overpass_cooldown_until or _overpass_probe_in_flight:
+        return []
+
+    acquired_probe = False
+    probe_succeeded = False
+    if _overpass_consecutive_failures >= OVERPASS_FAILURE_THRESHOLD:
+        _overpass_probe_in_flight = True
+        acquired_probe = True
+
     headers = {
-        "User-Agent": "TabidachiTravelApp/1.0 (contact@tabidachi.app)",
+        "User-Agent": TABIJI_USER_AGENT,
         "Accept": "application/json"
     }
 
@@ -307,7 +354,22 @@ async def search_overpass(
             )
             response.raise_for_status()
             data = response.json()
-            
+
+            if not isinstance(data, dict) or (
+                not data.get("elements")
+                and "runtime error" in str(data.get("remark") or "").lower()
+            ):
+                logger.warning(
+                    "Overpass API error (RuntimeRemark): %r",
+                    data.get("remark") if isinstance(data, dict) else type(data).__name__,
+                )
+                _record_overpass_transient_failure()
+                return []
+
+            _overpass_consecutive_failures = 0
+            _overpass_cooldown_until = 0.0
+            probe_succeeded = True
+
             pois = []
             for element in data.get("elements", []):
                 # 取得座標（node 直接有，way/relation 用 center）
@@ -342,10 +404,28 @@ async def search_overpass(
             # 按距離排序
             pois.sort(key=lambda x: x["distance"])
             return pois[:20]  # 最多回傳 20 個
-            
-    except Exception as e:
-        print(f"Overpass API error: {e}")
+
+    except httpx.HTTPStatusError as e:
+        logger.warning("Overpass API error (%s): %r", type(e).__name__, e)
+        status_code = getattr(getattr(e, "response", None), "status_code", 0) or 0
+        if status_code == 429 or status_code >= 500:
+            _record_overpass_transient_failure()
         return []
+    except (httpx.TimeoutException, httpx.RequestError, ValueError) as e:
+        logger.warning("Overpass API error (%s): %r", type(e).__name__, e)
+        _record_overpass_transient_failure()
+        return []
+    except Exception as e:
+        logger.warning("Overpass API error (%s): %r", type(e).__name__, e)
+        return []
+    finally:
+        if acquired_probe:
+            if not probe_succeeded:
+                _overpass_cooldown_until = max(
+                    _overpass_cooldown_until,
+                    time.monotonic() + OVERPASS_COOLDOWN_SEC,
+                )
+            _overpass_probe_in_flight = False
 
 
 async def search_opentripmap(

@@ -339,13 +339,13 @@ class CreateItemRequest(BaseModel):
 class ReorderItemRequest(BaseModel):
     """單一項目的排序更新"""
     item_id: str
-    sort_order: int
+    sort_order: int = Field(..., ge=-2147483648, le=2147483647)
     time_slot: Optional[str] = None
 
 
 class ReorderRequest(BaseModel):
     """批次排序更新請求"""
-    items: List[ReorderItemRequest] = Field(default_factory=list)
+    items: List[ReorderItemRequest] = Field(default_factory=list, max_length=500)
     adjust_times: bool = False
 
 

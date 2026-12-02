@@ -1,0 +1,11 @@
+[
+  {
+    "id": "frontend/scripts/build-sw.mjs:sw_sourcemap_production_exposure",
+    "file_path": "frontend/scripts/build-sw.mjs",
+    "start_line": 24,
+    "end_line": 70,
+    "severity": "medium",
+    "attack_vector": "production_source_map_exposure_and_unchecked_build_status",
+    "hypothesis": "build-sw.mjs does not disable sourcemaps in esbuildOptions, does not check res.ok before writing, emits public/sw.js.map into static output, and retains sourceMappingURL comment in public/sw.js."
+  }
+]

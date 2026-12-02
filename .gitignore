@@ -37,6 +37,7 @@ build/
 dist/
 .vercel/
 supabase/.temp/
+frontend/public/sw.js.map
 *.tsbuildinfo
 *.pem
 
@@ -77,6 +78,7 @@ docs/security/**/findings_*.json
 gcp-sa-key.json
 
 # Scratch, Diff & Backup files
+docs/migrations/backups/
 scratch/
 scratch_*.txt
 *.diff
