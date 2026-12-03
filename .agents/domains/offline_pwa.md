@@ -3,6 +3,8 @@
 > **所屬領域**: Service Worker (Serwist), IndexedDB (idb-keyval), Cache Storage, PWA Standalone
 
 ## 🏛️ 架構決策 (Decisions)
+- **Service Worker 生產零 Source Map 暴露與 4h 邊緣快取驗收守門契約 (AD-276)**: frontend/scripts/build-sw.mjs 必須於 esbuildOptions 顯式設定 sourcemap: false、檢查 if (!res.ok) throw、跳過任何 .map 資產、剝除輸出內容中之 //# sourceMappingURL=... 註解，並於輸出前清除殘留之 public/sw.js.map 與 .vercel/output/static/sw.js.map；frontend/public/sw.js.map 嚴禁納入 Git 版控且須列於 .gitignore，由 sw-security-hygiene-sentinel.test.ts Gate 5 永久鎖死。驗證線上 www/sw.js 更新須考量 Cloudflare 4h (max-age=14400) 快取並比對 cf-cache-status 與 .vercel.app/sw.js。
+
 - **跨頁共用外部封面 <Image unoptimized> 對稱與 SW StaleWhileRevalidate 守則 (AD-242)**: 凡首頁 (TabijiHomeDashboard/TripList) 已以直連 URL + unoptimized 渲染並快取之外部封面圖，次級視圖 (TripSettingsView、TripDialogs) 必須對稱加上 unoptimized，避免產生 /_next/image?url=... 異質請求造成 Vercel 額度雙耗與離線設定頁破圖。同時 sw.ts 之 trip-external-images 應維持 StaleWhileRevalidate，禁止貿然改為 CacheFirst 以免破壞無 CORS 外部圖離線快取或觸發 Safari 7MB Opaque 配額膨脹。
 
 - **官方展示頁（/official/*）隔離 PWA 安裝提示與即時聊天助手**: 官方入口頁面採同源子路徑部署時，必須依 usePathname() 嚴格隔離 PWA 安裝橫幅與即時聊天懸浮鈕，兼顧渲染層與 Effect 層雙重防守。Next.js 16 下使用 usePathname() 的客戶端元件外層必須以 Suspense fallback={null} 包裹以確保靜態編譯合規。
