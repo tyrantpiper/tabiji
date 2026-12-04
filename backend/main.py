@@ -2828,7 +2828,10 @@ async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemin
     except HTTPException:
         raise
     except Exception as e:
-        print(f"🔥 API Key test server error: {e}")
+        safe_exc = str(e or "").replace("\r", " ").replace("\n", " ")
+        if api_key:
+            safe_exc = safe_exc.replace(api_key, "[REDACTED]")
+        logger.error(f"🔥 API Key test server error ({type(e).__name__}): {safe_exc[:240]}")
         raise HTTPException(status_code=500, detail="金鑰測試發生伺服器內部錯誤，請稍後重試")
 
 @app.post("/api/chat/stream")

@@ -210,6 +210,17 @@ async def test_wave2_query_rewrite_schema_and_taxonomy_preserve_landmark_name():
     assert sanitize("teamLab Borderless: Tokyo") == "teamLab Borderless: Tokyo"
     assert sanitize("Big Data Center") == "Big Data Center"
     assert sanitize("「金閣寺」") == "金閣寺"
+    assert sanitize("金閣寺（鹿苑寺）") == "金閣寺（鹿苑寺）"
+    assert sanitize("淺草寺 (Senso-ji)") == "淺草寺 (Senso-ji)"
+    assert sanitize("Universal Studios Japan (USJ)") == "Universal Studios Japan (USJ)"
+    assert sanitize("Tokyo Tower (Main Deck)") == "Tokyo Tower (Main Deck)"
+    assert sanitize("「金閣寺（鹿苑寺）」") == "金閣寺（鹿苑寺）"
+    assert sanitize("'St. Peter's Basilica'") == "St. Peter's Basilica"
+    assert sanitize("St. James'") == "St. James'"
+    assert sanitize("(Tokyo) (Tower)") == "(Tokyo) (Tower)"
+    assert sanitize("金閣寺（鹿苑寺") == ""
+    assert sanitize("Tokyo ) Tower (") == ""
+    assert sanitize("((null)") == ""
     assert sanitize("門") == ""
     assert sanitize("null") == ""
     assert sanitize('" null "') == ""
@@ -651,6 +662,20 @@ def test_wave2_test_key_dual_model_transient_fallback_and_fast_fail():
     assert DUMMY_KEY not in logged
     assert "\n" not in logged
     assert "[REDACTED]" in logged
+
+    # 9. Unexpected non-APIError exception in /api/ai/test-key also redacts API key and flattens newlines
+    async def side_effect_unexpected(model, contents, config):
+        raise RuntimeError(f"Transport crash key={DUMMY_KEY}\nINJECTED_LINE")
+
+    mock_client.aio.models.generate_content = AsyncMock(side_effect=side_effect_unexpected)
+    with patch("main.genai.Client", return_value=mock_client), \
+         patch.object(backend_main.logger, "error") as mock_err:
+        res_500 = client.post("/api/ai/test-key", headers=HEADERS)
+    assert res_500.status_code == 500
+    err_logged = " ".join(str(call.args[0]) for call in mock_err.call_args_list)
+    assert DUMMY_KEY not in err_logged
+    assert "\n" not in err_logged
+    assert "[REDACTED]" in err_logged
 
 
 # ============================================================================

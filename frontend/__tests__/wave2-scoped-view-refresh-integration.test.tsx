@@ -18,6 +18,8 @@ const {
     createdChannels,
     mockFetchLatestRecoveryKey,
     mockReloadTripDetail,
+    mockReloadExpenses,
+    mockGetExchangeRate,
     mockTripMutate,
     mockHaptic,
     mockLanguage,
@@ -25,16 +27,18 @@ const {
     tripState,
 } = vi.hoisted(() => {
     const createdChannels: MockChannelRecord[] = []
-    const tripCache: Record<string, { id: string; title: string; flight_info: Record<string, never>; hotel_info: never[] }> = {
-        'trip-1': { id: 'trip-1', title: 'Tokyo Trip', flight_info: {}, hotel_info: [] },
-        'trip-2': { id: 'trip-2', title: 'Kyoto Trip', flight_info: {}, hotel_info: [] },
+    const tripCache: Record<string, { id: string; title: string; flight_info: Record<string, never>; hotel_info: never[]; members: never[] }> = {
+        'trip-1': { id: 'trip-1', title: 'Tokyo Trip', flight_info: {}, hotel_info: [], members: [] },
+        'trip-2': { id: 'trip-2', title: 'Kyoto Trip', flight_info: {}, hotel_info: [], members: [] },
     }
     return {
         createdChannels,
         mockFetchLatestRecoveryKey: vi.fn().mockResolvedValue(null),
         mockReloadTripDetail: vi.fn().mockResolvedValue(undefined),
+        mockReloadExpenses: vi.fn().mockResolvedValue(undefined),
+        mockGetExchangeRate: vi.fn().mockResolvedValue(0.22),
         mockTripMutate: vi.fn().mockResolvedValue(undefined),
-        mockHaptic: { tap: vi.fn(), success: vi.fn(), error: vi.fn() },
+        mockHaptic: { tap: vi.fn(), success: vi.fn(), error: vi.fn(), selection: vi.fn() },
         mockLanguage: { lang: 'zh', setLanguage: vi.fn(), t: (k: string) => k },
         tripCache,
         tripState: { activeTripId: 'trip-1' as string },
@@ -103,6 +107,12 @@ vi.mock('@/lib/trip-context', () => ({
     }),
 }))
 
+const EMPTY_EXPENSES: never[] = []
+
+vi.mock('react-virtuoso', () => ({
+    Virtuoso: () => null,
+}))
+
 vi.mock('@/lib/hooks', () => ({
     useHaptic: () => mockHaptic,
     useTripDetail: () => ({
@@ -110,6 +120,51 @@ vi.mock('@/lib/hooks', () => ({
         isLoading: false,
         mutate: mockReloadTripDetail,
     }),
+    useExpenses: () => ({
+        expenses: EMPTY_EXPENSES,
+        isLoading: false,
+        mutate: mockReloadExpenses,
+    }),
+}))
+
+vi.mock('@/lib/currency', () => ({
+    getExchangeRate: (...args: unknown[]) => mockGetExchangeRate(...args),
+}))
+
+vi.mock('@/components/tools/GlobalTaxActuary', () => ({
+    GlobalTaxActuary: () => null,
+}))
+
+vi.mock('@/components/expense-chart', () => ({
+    ExpenseChart: () => null,
+    CATEGORY_COLORS: {},
+}))
+
+vi.mock('@/components/expense-dialog', () => ({
+    ExpenseDialog: () => null,
+}))
+
+vi.mock('@/components/ActuaryDialogCard', () => ({
+    ActuaryDialogCard: () => null,
+}))
+
+vi.mock('@/components/ui/SyncStatusBadge', () => ({
+    SyncStatusBadge: () => null,
+}))
+
+vi.mock('@/components/ui/counting-number', () => ({
+    CountingNumber: ({ value }: { value: number }) => React.createElement('span', null, String(value)),
+}))
+
+vi.mock('@/lib/stores/tripStore', () => ({
+    useTargetExpenseId: () => null,
+    useTripStore: (selector: (s: { setTargetExpenseId: () => void }) => unknown) =>
+        selector({ setTargetExpenseId: vi.fn() }),
+}))
+
+vi.mock('@/lib/stores/syncStatusStore', () => ({
+    useSyncStatusStore: (selector?: (s: { pendingCount: number }) => unknown) =>
+        selector ? selector({ pendingCount: 0 }) : { pendingCount: 0 },
 }))
 
 vi.mock('@/components/trip-switcher', () => ({
@@ -130,6 +185,7 @@ vi.mock('@/components/ui/image-upload', () => ({
 
 import { AppClientLayer } from '@/components/app-client-layer'
 import { InfoView } from '@/components/views/info-view'
+import { ToolsView } from '@/components/views/tools-view'
 
 describe('Wave 2 Track C: Real Mounted Component Integration Sentinel', () => {
     beforeEach(() => {
@@ -222,6 +278,82 @@ describe('Wave 2 Track C: Real Mounted Component Integration Sentinel', () => {
         })
         expect(mockReloadTripDetail).toHaveBeenCalledTimes(3)
         expect(mockTripMutate).toHaveBeenCalledTimes(3)
+
+        unmount()
+    })
+
+    it('real ToolsView enforces scoped refresh-active-view, skips session-restored, queues hidden dirty-flag, flushes once on focus, and clears on trip switch', async () => {
+        const { rerender, unmount } = render(<ToolsView isActive={false} />)
+        await act(async () => {
+            await Promise.resolve()
+        })
+        mockReloadExpenses.mockClear()
+        mockTripMutate.mockClear()
+        mockGetExchangeRate.mockClear()
+
+        // 1. Targeted refresh for another tab ("itinerary") must NOT wake or dirty ToolsView
+        await act(async () => {
+            window.dispatchEvent(new CustomEvent('refresh-active-view', { detail: { target: 'itinerary' } }))
+        })
+        expect(mockReloadExpenses).not.toHaveBeenCalled()
+        expect(mockTripMutate).not.toHaveBeenCalled()
+
+        // 2. session-restored must NOT refresh or dirty ToolsView
+        await act(async () => {
+            window.dispatchEvent(new CustomEvent('tabidachi-trigger-refresh', { detail: { source: 'session-restored' } }))
+        })
+        await act(async () => {
+            rerender(<ToolsView isActive={true} />)
+        })
+        expect(mockReloadExpenses).not.toHaveBeenCalled()
+        expect(mockTripMutate).not.toHaveBeenCalled()
+
+        // 3. notification-bell while hidden queues dirty-flag (zero immediate network call), then flushes ONCE on isActive=true
+        await act(async () => {
+            rerender(<ToolsView isActive={false} />)
+        })
+        await act(async () => {
+            window.dispatchEvent(new CustomEvent('tabidachi-trigger-refresh', { detail: { source: 'notification-bell' } }))
+        })
+        expect(mockReloadExpenses).not.toHaveBeenCalled()
+
+        await act(async () => {
+            rerender(<ToolsView isActive={true} />)
+        })
+        expect(mockGetExchangeRate).toHaveBeenCalledTimes(1)
+        expect(mockReloadExpenses).toHaveBeenCalledTimes(1)
+        expect(mockTripMutate).toHaveBeenCalledTimes(1)
+
+        // 4. Targeted refresh for "tools" while hidden queues dirty-flag and flushes ONCE on focus
+        await act(async () => {
+            rerender(<ToolsView isActive={false} />)
+        })
+        await act(async () => {
+            window.dispatchEvent(new CustomEvent('refresh-active-view', { detail: { target: 'tools' } }))
+        })
+        expect(mockReloadExpenses).toHaveBeenCalledTimes(1)
+        await act(async () => {
+            rerender(<ToolsView isActive={true} />)
+        })
+        expect(mockReloadExpenses).toHaveBeenCalledTimes(2)
+        expect(mockTripMutate).toHaveBeenCalledTimes(2)
+
+        // 5. Dirty flag set while hidden is cleared when activeTripId switches before returning to foreground
+        await act(async () => {
+            rerender(<ToolsView isActive={false} />)
+        })
+        await act(async () => {
+            window.dispatchEvent(new CustomEvent('tabidachi-trigger-refresh', { detail: { source: 'notification-bell' } }))
+        })
+        tripState.activeTripId = 'trip-2'
+        await act(async () => {
+            rerender(<ToolsView isActive={false} />)
+        })
+        await act(async () => {
+            rerender(<ToolsView isActive={true} />)
+        })
+        expect(mockReloadExpenses).toHaveBeenCalledTimes(2)
+        expect(mockTripMutate).toHaveBeenCalledTimes(2)
 
         unmount()
     })

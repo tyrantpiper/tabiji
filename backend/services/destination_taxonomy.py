@@ -498,6 +498,52 @@ def _extract_real_history_lines(history: Optional[List[dict]], max_turns: int = 
     return lines[-max_turns:]
 
 
+_LANDMARK_BRACKET_PAIRS: tuple[tuple[str, str], ...] = (
+    ("「", "」"),
+    ("『", "』"),
+    ("【", "】"),
+    ("《", "》"),
+    ("(", ")"),
+    ("（", "）"),
+    ("[", "]"),
+)
+_LANDMARK_QUOTE_CHARS: tuple[str, ...] = ('"', "'", "`")
+
+
+def _wraps_entire_string(text: str, opener: str, closer: str) -> bool:
+    """Return True iff text[0] == opener matches text[-1] == closer across the whole string."""
+    if len(text) < 2 or text[0] != opener or text[-1] != closer:
+        return False
+    depth = 0
+    last_idx = len(text) - 1
+    for idx, ch in enumerate(text):
+        if ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return idx == last_idx
+            if depth < 0:
+                return False
+    return False
+
+
+def _has_balanced_parens(text: str) -> bool:
+    """Ensure ASCII () and fullwidth （） parentheses are properly nested and balanced."""
+    for opener, closer in (("(", ")"), ("（", "）")):
+        depth = 0
+        for ch in text:
+            if ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth < 0:
+                    return False
+        if depth != 0:
+            return False
+    return True
+
+
 def _sanitize_extracted_landmark(raw: Any) -> str:
     """純結構防呆（零詞彙黑名單）：僅接受簡短、單行、非 URL、非問句、無界線逸出之具名地標字串。"""
     if not isinstance(raw, str):
@@ -506,7 +552,24 @@ def _sanitize_extracted_landmark(raw: Any) -> str:
         return ""
     cleaned = re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+", "", raw)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    cleaned = cleaned.strip(" \"'`「」『』【】()（）[]《》")
+    # Peel ONLY balanced/matching outer wrapper quotes or brackets so parenthetical landmarks
+    # (e.g. '金閣寺（鹿苑寺）', '淺草寺 (Senso-ji)', 'Universal Studios Japan (USJ)') are never truncated.
+    while len(cleaned) >= 2:
+        peeled = False
+        for opener, closer in _LANDMARK_BRACKET_PAIRS:
+            if _wraps_entire_string(cleaned, opener, closer):
+                cleaned = cleaned[1:-1].strip()
+                peeled = True
+                break
+        if peeled:
+            continue
+        if cleaned[0] == cleaned[-1] and cleaned[0] in _LANDMARK_QUOTE_CHARS:
+            q = cleaned[0]
+            inner = cleaned[1:-1].strip()
+            if q != "'" or not re.search(r"(?:^|\s)'|'(?:\s|$)", inner):
+                cleaned = inner
+                continue
+        break
     if not cleaned or len(cleaned) < 2 or len(cleaned) > 60:
         return ""
     lowered = cleaned.lower()
@@ -518,6 +581,8 @@ def _sanitize_extracted_landmark(raw: Any) -> str:
         or "\\" in cleaned
         or re.search(r"(?<![a-z0-9_])(?:www\.|(?:javascript|data|vbscript|file):)", lowered)
     ):
+        return ""
+    if not _has_balanced_parens(cleaned):
         return ""
     if any(
         p in cleaned
