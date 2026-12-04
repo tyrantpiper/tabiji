@@ -73,7 +73,7 @@
     "serialize-javascript": "^6.0.2",
     "browserslist": "^4.28.8",
     "fflate": "^0.8.3",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "vite": "^7.3.7",
     "zod": "^4.6.7",
     "eslint-plugin-react-hooks": "7.0.1"
