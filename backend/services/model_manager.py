@@ -802,65 +802,122 @@ _DIAGNOSIS_KEYWORDS_EN = [
 ]
 DIAGNOSIS_KEYWORDS = _DIAGNOSIS_KEYWORDS_ZH + _DIAGNOSIS_KEYWORDS_EN
 
+_DIAGNOSIS_ZH_SCOPED_ONLY = frozenset({
+    "行程建議",
+    "這樣排",
+    "幫我看行程", "幫我看這行程", "幫我看一下行程",
+    "幫我看看行程", "幫我看看這行程",
+    "健檢",
+    "分析這個行程", "分析行程", "評估行程", "評估這個行程", "評估這行程",
+    "行程怎麼樣", "這樣安排怎麼樣", "路線怎麼樣",
+})
+_DIAGNOSIS_ZH_DIRECT_KEYWORDS = [
+    kw for kw in _DIAGNOSIS_KEYWORDS_ZH if kw not in _DIAGNOSIS_ZH_SCOPED_ONLY
+]
+
+_EN_NON_DIAG_TAIL = (
+    r"(?![ \t]{1,4}(?:app|website|site|tool|planner|template|blog|guide|tour|builder|generator|software"
+    r"|prices?|cost|confirmations?|numbers?|receipts?|status|pdfs?|emails?|codes?|references?"
+    r"|tickets?|vouchers?|photos?|pictures?|videos?)\b)"
+)
+
 _DIAGNOSIS_EN_DIRECT_KEYWORDS = [
     kw for kw in _DIAGNOSIS_KEYWORDS_EN if kw not in ("diagnosis", "checkup")
 ]
 _DIAGNOSIS_EN_BOUNDARY_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(kw) for kw in _DIAGNOSIS_EN_DIRECT_KEYWORDS) + r")\b"
-    r"(?![ \t]{1,4}(?:app|website|site|tool|planner|template|blog|guide|tour|builder|generator|software|prices?|cost)\b)",
+    + _EN_NON_DIAG_TAIL,
     re.IGNORECASE,
 )
 _DIAGNOSIS_EN_GENERIC_CHECKUP_RE = re.compile(r"\b(?:diagnosis|checkup)\b", re.IGNORECASE)
 _DIAGNOSIS_EN_MEDICAL_CONTEXT_RE = re.compile(
-    r"\b(?:medical|doctor|hospital|clinic|dental|physical|symptom|symptoms|illness|sick|fever|injury)\b"
-    r"|(?<!itinerary )(?<!schedule )(?<!route )(?<!trip )\bhealth[ \t]{1,4}(?:checkup|diagnosis)\b",
+    r"\b(?:medical|doctor|hospital|clinic|dental|physical|symptom|symptoms|illness|sick|fever|injury"
+    r"|annual|routine|eye|vision|blood|vet|veterinary|pediatric|dermatology|dermatologist"
+    r"|skin|color|colour|covid|flu|cancer|diabetes|allergy|poisoning|certificate"
+    r"|engine|vehicle|computer|network|fault)\b"
+    r"|\bself-diagnosis\b"
+    r"|\bcar[ \t]{1,4}(?:diagnosis|checkup)\b"
+    r"|(?<!itinerary )(?<!schedule )(?<!route )(?<!trip )\b(?:health|general)[ \t]{1,4}(?:checkup|diagnosis)\b",
     re.IGNORECASE,
 )
 
-_ZH_DAY_REF = r"(?:(?<![a-z])day[ \t]{0,4}\d{1,3}(?!\d)|第[ \t]{0,4}(?:\d{1,3}|[一二三四五六七八九十]{1,2})[ \t]{0,4}天)"
+_ZH_DAY_REF = r"(?:(?<![a-z])day[ \t]{0,4}\d{1,3}(?!\d)|第[ \t]{0,4}(?:\d{1,3}|[一二三四五六七八九十]{1,3})[ \t]{0,4}天)"
+_DIAGNOSIS_ZH_GENERIC_CHECKUP_RE = re.compile(
+    r"(?:"
+    r"(?<!醫療)(?<!醫院)(?<!醫生)(?<!醫師)(?<!診所)(?<!門診)(?<!健康)(?<!身體)"
+    r"(?<!中醫)(?<!牙醫)(?<!醫學)(?<!皮膚)(?<!肌膚)(?<!色彩)(?<!骨格)(?<!骨架)"
+    r"(?<!基因)(?<!汽車)(?<!電腦)(?<!網路)(?<!系統)(?<!故障)(?<!自我)"
+    r"診斷(?!書|證明|單|費|結果|報告|紀錄|記錄|中心|推薦|預約|診所|醫院)"
+    r"|"
+    r"(?<!醫療)(?<!醫院)(?<!醫生)(?<!醫師)(?<!診所)(?<!門診)(?<!全身)(?<!身體)"
+    r"(?<!健康)(?<!成人)(?<!勞工)(?<!婚前)(?<!高階)(?<!自費)(?<!定期)(?<!年度)"
+    r"(?<!體檢)(?<!員工)(?<!公費)(?<!癌症)(?<!心臟)(?<!腸胃)(?<!婦科)(?<!牙科)"
+    r"(?<!眼科)(?<!寵物)(?<!做個)(?<!去做)(?<!安排)(?<!預約)(?<!報名)(?<!預訂)(?<!做)"
+    r"健檢(?!中心|醫院|診所|報告|項目|費用|費|套餐|方案|推薦|預約|機構|套組|價格|門診|哪家|哪間|哪裡)"
+    r")"
+)
+_DIAGNOSIS_ZH_NON_TRIP_CONTEXT_RE = re.compile(
+    r"(?:醫療|醫院|醫生|醫師|診所|門診|健保|掛號|看診|感冒|發燒|生病|體檢|健康檢查|抽血|胃鏡|大腸鏡|癌症|哪裡可以做|哪裡可以開|哪裡做|開立)"
+)
+_DIAGNOSIS_ZH_TRIP_SCOPE_RE = re.compile(
+    rf"(?:行程|路線|排法|這樣排|這樣安排|的安排|{_ZH_DAY_REF})",
+    re.IGNORECASE,
+)
+
 _ZH_HAOBUHAO = r"好不好(?![吃玩用看喝找買逛走開拍訂搶停搭坐住睡約])"
 _ZH_END_PUNCT = r"[?.!？！。」~～]{0,4}"
 _EN_SENTENCE_END = r"(?:[ \t]{0,4}(?:[?!]|\.(?!\d))|$)"
 _EN_DAY_TAIL = (
     r"day[ \t]{0,4}\d{1,3}(?!\d)"
-    rf"(?:[ \t]{{1,4}}(?:itinerary|schedule)\b|(?:[ \t]{{0,4}},?[ \t]{{0,4}}please)?{_EN_SENTENCE_END})"
+    rf"(?:[ \t]{{1,4}}(?:itinerary|schedule)\b{_EN_NON_DIAG_TAIL}|(?:[ \t]{{0,4}},?[ \t]{{0,4}}please)?{_EN_SENTENCE_END})"
 )
 _EN_SCOPED_ITINERARY = (
-    r"(?:(?!(?:flights?|airlines?|trains?|bus(?:es)?|rail|ferry|hotels?|bookings?|tickets?|reservations?|confirmations?|boarding)\b)"
+    r"(?:(?!(?:flights?|airlines?|airfare|trains?|shinkansen|bus(?:es)?|rail|ferr(?:y|ies)|cruises?|shuttles?"
+    r"|hotels?|hostels?|motels?|resorts?|airbnb|rentals?|bookings?|e-tickets?|etickets?|tickets?"
+    r"|reservations?|confirmations?|boarding)\b)"
     r"[a-z0-9&-]{1,20}[ \t]{1,4}){0,4}itinerary\b"
-    r"(?![ \t]{1,4}(?:app|website|site|tool|planner|template|blog|guide|tour|builder|generator|software|prices?|cost)\b)"
+    + _EN_NON_DIAG_TAIL
 )
 
-_ZH_NON_DIAG_TAIL = r"(?![ \t]{0,4}(?:幾點|多少錢|價格|票價|費用|怎麼買|怎麼訂|怎麼走|怎麼去|在哪裡|集合|出發))"
+_ZH_ZENMEYANG_TAIL = r"(?![ \t]{0,4}(?:買|訂|購|報名|預約|去|走|搭|坐|找|省錢))"
+_ZH_NON_DIAG_TAIL = (
+    r"(?![ \t]{0,4}(?:的[ \t]{0,2})?"
+    r"(?:幾點|多少錢|價格|票價|費用|預算|怎麼買|怎麼訂|怎麼走|怎麼去|在哪裡|集合|出發|地址|時刻表|時間表|買票|購票|訂票"
+    r"|好不好[吃玩用看喝找買逛走開拍訂搶停搭坐住睡約]"
+    r"|怎麼樣[ \t]{0,4}(?:買|訂|購|報名|預約|去|走|搭|坐|找|省錢)))"
+)
 
 # 🛡️ 有界線性 O(N) 語境診斷守衛（全數重複皆採固定小上界，零無界量詞，杜絕多項式 ReDoS 與 CodeQL 告警）
 _DIAGNOSIS_SCOPED_RE = re.compile(
     r"(?:"
-    rf"(?:行程|路線|這樣安排|的安排)(?:[ \t]{{0,4}}(?:排得|安排得))?[ \t]{{0,4}}(?:怎麼樣|{_ZH_HAOBUHAO}|有什麼建議|(?:幫我看看|幫我看一下|幫我看(?![看一])|評估一下|評估(?!一下)|分析一下|分析(?!一下)){_ZH_NON_DIAG_TAIL})|"
-    r"(?<!醫療|醫院|醫生|醫師|診所|門診)診斷(?!書|證明|費|結果|報告)|"
-    rf"{_ZH_DAY_REF}(?:[ \t]{{0,4}}(?:這樣|的?(?:行程|安排|路線)))?(?:[ \t]{{0,4}}(?:排得|安排得))?[ \t]{{0,4}}(?:(?:怎麼樣|{_ZH_HAOBUHAO})(?=[ \t]{{0,4}}(?:[?.!？！。」~～,，；]|$|[嗎呢吧呀啊]))|(?:幫我看(?:看|一下)?|評估(?:一下)?|有什麼建議)(?:[ \t]{{0,4}}[嗎呢吧呀啊])?[ \t]{{0,4}}{_ZH_END_PUNCT}$)|"
-    rf"(?:幫我看(?:看|一下)?|評估(?:一下)?|分析(?:一下)?)(?:[ \t]{{0,4}}(?:這趟|這個|這份|我的))?[ \t]{{0,4}}(?:{_ZH_DAY_REF}(?:[ \t]{{0,4}}的?(?:行程|安排|路線){_ZH_NON_DIAG_TAIL}|(?:[ \t]{{0,4}}[嗎呢吧呀啊])?[ \t]{{0,4}}{_ZH_END_PUNCT}$)|(?:[\u4e00-\u9fffA-Za-z0-9][ \t]?){{0,6}}行程{_ZH_NON_DIAG_TAIL})|"
+    rf"(?:行程|路線|這樣安排|的安排)(?:[ \t]{{0,4}}(?:排得|安排得))?[ \t]{{0,4}}(?:怎麼樣{_ZH_ZENMEYANG_TAIL}|{_ZH_HAOBUHAO}|有什麼建議|(?:幫我看看|幫我看一下|幫我看(?![看一])|評估一下|評估(?!一下)|分析一下|分析(?!一下)){_ZH_NON_DIAG_TAIL})|"
+    r"(?<!排隊)這樣排(?!隊|座|班|號|名|行|列|水|氣)|行程建議(?!書)|"
+    rf"{_ZH_DAY_REF}(?:[ \t]{{0,4}}(?:這樣|的?(?:行程|安排|路線)))?(?:[ \t]{{0,4}}(?:排得|安排得))?[ \t]{{0,4}}(?:(?:怎麼樣{_ZH_ZENMEYANG_TAIL}|{_ZH_HAOBUHAO})(?=[ \t]{{0,4}}(?:[?.!？！。」~～,，；]|$|[嗎呢吧呀啊]))|(?:幫我看(?:看|一下)?|評估(?:一下)?|有什麼建議)(?:[ \t]{{0,4}}[嗎呢吧呀啊])?[ \t]{{0,4}}{_ZH_END_PUNCT}$)|"
+    rf"(?:幫我看(?:看|一下)?|評估(?:一下)?|分析(?:一下)?)(?:[ \t]{{0,4}}(?:這趟|這個|這份|這|我的))?[ \t]{{0,4}}(?:{_ZH_DAY_REF}(?:[ \t]{{0,4}}的?(?:行程|安排|路線){_ZH_NON_DIAG_TAIL}|(?:[ \t]{{0,4}}[嗎呢吧呀啊])?[ \t]{{0,4}}{_ZH_END_PUNCT}$)|(?:[\u4e00-\u9fffA-Za-z0-9][ \t]?){{0,6}}行程{_ZH_NON_DIAG_TAIL})|"
     rf"\b(?:review|evaluate)\b(?:(?:[ \t]{{1,4}}(?:my|our|this))?[ \t]{{1,4}}{_EN_DAY_TAIL}|[ \t]{{1,4}}(?:my|our|this)[ \t]{{1,4}}{_EN_SCOPED_ITINERARY})|"
     rf"\b(?:check|rate)\b[ \t]{{1,4}}(?:my|our|this)[ \t]{{1,4}}(?:{_EN_DAY_TAIL}|{_EN_SCOPED_ITINERARY})|"
-    rf"\bhow[ \t]{{1,4}}(?:is|does)[ \t]{{1,4}}(?:(?:(?:my|our|this)[ \t]{{1,4}})?day[ \t]{{0,4}}\d{{1,3}}(?!\d)(?:[ \t]{{1,4}}(?:itinerary|schedule|plan))?|(?:my|our|this)[ \t]{{1,4}}(?:itinerary|route))(?:[ \t]{{1,4}}(?:look|looking)(?:[ \t]{{1,4}}so[ \t]{{1,4}}far)?)?{_EN_SENTENCE_END}"
+    rf"\bhow[ \t]{{1,4}}(?:is|does)[ \t]{{1,4}}(?:(?:(?:my|our|this)[ \t]{{1,4}})?day[ \t]{{0,4}}\d{{1,3}}(?!\d)(?:[ \t]{{1,4}}(?:itinerary|schedule|plan))?|(?:my|our|this)[ \t]{{1,4}}(?:{_EN_SCOPED_ITINERARY}|route\b))(?:[ \t]{{1,4}}(?:look|looking)(?:[ \t]{{1,4}}so[ \t]{{1,4}}far)?)?{_EN_SENTENCE_END}"
     r")",
     re.IGNORECASE,
 )
 
 
 def detect_diagnosis_intent(message: str) -> bool:
-    """偵測是否為行程診斷請求（具空值守衛、500 字元截斷、英文詞邊界與有界線性語境防護）"""
+    """偵測是否為行程診斷請求（具空值守衛、500 字元截斷、空白正規化、英文詞邊界與有界線性語境防護）"""
     if not isinstance(message, str) or not message:
         return False
-    message_lower = message[:500].strip().lower()
+    message_lower = message[:500].replace("\u00a0", " ").replace("\u3000", " ").strip().lower()
     if not message_lower:
         return False
-    if any(kw in message_lower for kw in _DIAGNOSIS_KEYWORDS_ZH):
+    if any(kw in message_lower for kw in _DIAGNOSIS_ZH_DIRECT_KEYWORDS):
         return True
     if _DIAGNOSIS_EN_BOUNDARY_RE.search(message_lower):
         return True
     if _DIAGNOSIS_EN_GENERIC_CHECKUP_RE.search(message_lower) and not _DIAGNOSIS_EN_MEDICAL_CONTEXT_RE.search(message_lower):
         return True
+    if _DIAGNOSIS_ZH_GENERIC_CHECKUP_RE.search(message_lower):
+        if not _DIAGNOSIS_ZH_NON_TRIP_CONTEXT_RE.search(message_lower) or _DIAGNOSIS_ZH_TRIP_SCOPE_RE.search(message_lower):
+            return True
     return bool(_DIAGNOSIS_SCOPED_RE.search(message_lower))
 
 

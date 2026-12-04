@@ -1653,7 +1653,8 @@ async def stream_chat_generator(
     is_en_stream = bool(locale and str(locale).strip().lower().startswith("en"))
     
     # 🛡️ 2026: 確定性守衛 (Deterministic Guardrail) — 串流模式物理阻斷
-    hijack_reply = detect_admin_hijack_attempt(raw_user_message or message, locale=locale)
+    effective_raw_message = message if raw_user_message is None else raw_user_message
+    hijack_reply = detect_admin_hijack_attempt(effective_raw_message, locale=locale)
     if hijack_reply:
         yield f'event: text\ndata: {json.dumps({"text": hijack_reply})}\n\n'
         done_data = {
@@ -1699,7 +1700,7 @@ async def stream_chat_generator(
         candidate_sources: List[Dict[str, Any]] = []
         
         # 1.1 執行兩階段意圖分流 (0ms Fast-Path -> gemini-decision-1 -> Flash-Lite Fallback)
-        eval_message = raw_user_message or message
+        eval_message = effective_raw_message
         if classify_chat_intent is not _ORIGINAL_CLASSIFY_CHAT_INTENT:
             detected_intent, resolved_tools = await classify_chat_intent(eval_message, api_key=api_key)
             intent_meta: Dict[str, Any] = {
