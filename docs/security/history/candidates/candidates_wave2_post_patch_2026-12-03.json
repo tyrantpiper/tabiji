@@ -1,0 +1,65 @@
+[
+  {
+    "id": "backend/main.py:post_patch_test_key_dual_model_budget",
+    "file_path": "backend/main.py",
+    "start_line": 2724,
+    "end_line": 2828,
+    "severity": "medium",
+    "attack_vector": "test_key_timeout_overflow_or_raw_error_leak",
+    "hypothesis": "Verify patched POST /api/ai/test-key bounds each probe model to 4.5s (shared with 400 retry, <=9.0s total), fails fast on 401/429 without retrying backup, falls back on transient 5xx/404/post-downgrade config_unsupported/timeout, and leaks zero raw exception messages."
+  },
+  {
+    "id": "backend/main.py:post_patch_landmark_enrichment_wait_for",
+    "file_path": "backend/main.py",
+    "start_line": 1568,
+    "end_line": 1628,
+    "severity": "medium",
+    "attack_vector": "unbounded_enrichment_or_empty_prompt_injection",
+    "hypothesis": "Verify _fetch_landmark_enrichment invokes enrich_poi_complete without a timeout kwarg, wraps it in asyncio.wait_for(..., 2.2), requires real reference content before injecting notes/sources, and degrades safely on timeout or exception."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:post_patch_landmark_structural_sanitizer",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 501,
+    "end_line": 521,
+    "severity": "medium",
+    "attack_vector": "prompt_tag_or_url_injection_in_landmark_name",
+    "hypothesis": "Verify _sanitize_extracted_landmark rejects control characters, URLs, punctuation/questions, angle brackets < >, and overly long phrases without using brittle lexical blacklists."
+  },
+  {
+    "id": "backend/routers/ai.py:post_patch_generate_trip_disconnect_shield",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1070,
+    "end_line": 1110,
+    "severity": "medium",
+    "attack_vector": "unshielded_cancellation_or_orphan_task",
+    "hypothesis": "Verify sse_event_generator polls request.is_disconnected() every <=2s, preserves 10s monotonic keep-alive pings, and cancels/awaits producer_task inside anyio.CancelScope(shield=True)."
+  },
+  {
+    "id": "backend/routers/sample_trip.py:post_patch_deepcopy_public_id",
+    "file_path": "backend/routers/sample_trip.py",
+    "start_line": 227,
+    "end_line": 240,
+    "severity": "low",
+    "attack_vector": "shared_template_mutation_23505",
+    "hypothesis": "Verify seed_sample_trip deep-copies SAMPLE_TRIP_META and assigns a fresh generate_public_id() per insert without mutating the module constant."
+  },
+  {
+    "id": "frontend/lib/auth-session.ts:post_patch_vault_sync_cooldown_cas",
+    "file_path": "frontend/lib/auth-session.ts",
+    "start_line": 612,
+    "end_line": 698,
+    "severity": "medium",
+    "attack_vector": "stale_token_cas_race_or_cooldown_lockout",
+    "hypothesis": "Verify fetchLatestRecoveryKey writes 5-minute token-bound cooldown only after HTTP 200 + strict CAS token match + epoch check, preserves 401 CAS cleanup, supports { force: true } bypass, and deduplicates same-token in-flight calls."
+  },
+  {
+    "id": "supabase/functions/notify-countdown/index.ts:post_patch_push_timeout_and_id_chunk_cleanup",
+    "file_path": "supabase/functions/notify-countdown/index.ts",
+    "start_line": 44,
+    "end_line": 205,
+    "severity": "medium",
+    "attack_vector": "accidental_subscription_deletion_or_unbounded_push_timeout",
+    "hypothesis": "Verify sendWebPushBatchResilient enforces concurrency<=12, 3s per-push Promise.race timeout, classifies both PushTimeoutError and socket timeouts (ETIMEDOUT/AbortError) as timedOut without deletion, deletes only 404/410 by primary key id in CHUNK=20, and always cleans up in finally."
+  }
+]

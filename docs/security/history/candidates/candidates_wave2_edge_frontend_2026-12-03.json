@@ -1,0 +1,47 @@
+[
+  {
+    "id": "supabase/functions/notify-countdown/index.ts:serial_push_414_endpoint_delete_and_broadcast_order",
+    "file_path": "supabase/functions/notify-countdown/index.ts",
+    "start_line": 320,
+    "end_line": 433,
+    "severity": "high",
+    "attack_vector": "pg_net_timeout_and_push_414_cleanup_failure",
+    "hypothesis": "notify-countdown runs 3 sequential date queries, dynamically imports npm:web-push@3 inside nested loops, sends Web Push serially with no per-push timeout or 14s budget, emits Realtime Broadcast only after all pushes finish, and deletes only 410 by full endpoint string rather than chunked primary key id for 404/410."
+  },
+  {
+    "id": "supabase/functions/notify-event/index.ts:serial_push_n_plus_1_and_404_leak",
+    "file_path": "supabase/functions/notify-event/index.ts",
+    "start_line": 428,
+    "end_line": 465,
+    "severity": "high",
+    "attack_vector": "push_n_plus_1_query_and_unbounded_serial_send",
+    "hypothesis": "notify-event queries push_subscriptions per notification in an N+1 loop, sends Web Push serially without bounded concurrency or per-push timeout, and fails to clean up HTTP 404 dead subscriptions via chunked id deletion."
+  },
+  {
+    "id": "frontend/lib/auth-session.ts:hidden_visibility_credential_sync_storm",
+    "file_path": "frontend/lib/auth-session.ts",
+    "start_line": 220,
+    "end_line": 255,
+    "severity": "medium",
+    "attack_vector": "background_visibility_request_amplification",
+    "hypothesis": "initSessionLifecycleListener fires /api/auth/credential on visibilitychange without checking document.visibilityState === 'visible' and writes a 15s cooldown timestamp before HTTP 200 without token-binding or singleflight deduplication."
+  },
+  {
+    "id": "frontend/components/app-client-layer.tsx:credential_rotated_cooldown_bypass",
+    "file_path": "frontend/components/app-client-layer.tsx",
+    "start_line": 70,
+    "end_line": 84,
+    "severity": "medium",
+    "attack_vector": "realtime_rotation_sync_suppression",
+    "hypothesis": "AppClientLayer calls fetchLatestRecoveryKey() without { force: true } on CREDENTIAL_ROTATED Realtime broadcasts, which would be suppressed by vault sync cooldown instead of syncing rotated credentials in 0ms."
+  },
+  {
+    "id": "cloudflare/search-proxy/worker.js:silent_empty_search_diagnostics",
+    "file_path": "cloudflare/search-proxy/worker.js",
+    "start_line": 795,
+    "end_line": 870,
+    "severity": "low",
+    "attack_vector": "observability_blindspot_empty_proxy_response",
+    "hypothesis": "search-proxy returns empty results without logging per-source HTTP status/counts (ddgStatus/ddgCount/rssCount/wikiCount), leaving anti-bot HTTP 202 degradation undiagnosable in Workers Logs."
+  }
+]

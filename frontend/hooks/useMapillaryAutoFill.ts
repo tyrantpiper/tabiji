@@ -97,8 +97,8 @@ export function useMapillaryAutoFill(
 
         if (successCount > 0) {
             setFilledCount(prev => prev + successCount)
-            // 由於跳過了單筆 revalidation，這裡觸發全域重新整理，一次性重繪 UI
-            window.dispatchEvent(new Event('refresh-active-view'))
+            // 由於跳過了單筆 revalidation，這裡僅定向通知 itinerary 分頁重繪 UI，避免喚醒隱藏分頁風暴
+            window.dispatchEvent(new CustomEvent('refresh-active-view', { detail: { target: 'itinerary' } }))
         }
 
         setIsFilling(false)

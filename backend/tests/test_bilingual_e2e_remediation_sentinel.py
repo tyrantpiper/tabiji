@@ -578,23 +578,67 @@ async def test_red_enrich_poi_complete_and_chat_stream_landmark_accept_lang_en()
         assert mock_wp.call_args.kwargs.get("lang") == "en"
         assert mock_wv.call_args.kwargs.get("lang") == "en"
 
-    # Also prove POST /api/chat/stream with English landmark inquiry invokes enrich_poi_complete(..., lang="en") without TypeError
+    # Also prove POST /api/chat/stream with English landmark inquiry runs real post-SSE
+    # Structured Output enrichment (enrich_poi_complete(..., lang="en")) without TypeError
     client = TestClient(app)
-    captured: Dict[str, Any] = {}
+    captured_prompt_texts: List[str] = []
 
-    async def fake_stream_gen(**kwargs):
-        captured.update(kwargs)
-        yield 'event: done\ndata: {"model_used":"gemini-3.1-flash-lite","raw_parts":[{"text":"ok"}],"sources":[]}\n\n'
+    part = MagicMock()
+    part.text = "Senso-ji Temple is Tokyo's oldest Buddhist temple."
+    part.thought = False
+    part.function_call = None
+    cand = MagicMock()
+    cand.content = MagicMock(parts=[part])
+    cand.finish_reason = "STOP"
+    cand.grounding_metadata = None
+    stream_chunk = MagicMock(text=part.text, candidates=[cand])
 
-    with patch("services.poi_service.get_wikidata_labels", new_callable=AsyncMock, return_value=None), \
+    async def fake_model_stream(model, contents, config):
+        for c in contents:
+            for p in getattr(c, "parts", []) or []:
+                if getattr(p, "text", None):
+                    captured_prompt_texts.append(p.text)
+
+        async def _gen():
+            yield stream_chunk
+
+        return _gen()
+
+    mock_genai = MagicMock()
+    mock_genai.aio.models.generate_content_stream = AsyncMock(side_effect=fake_model_stream)
+
+    with patch("main._get_main_genai_client", return_value=mock_genai), \
+         patch(
+             "main.classify_chat_intent_with_meta",
+             new_callable=AsyncMock,
+             return_value=(
+                 "CHAT",
+                 [],
+                 {"source": "gemini-decision-1", "needs_query_rewrite": False, "is_specific_landmark_inquiry": True},
+             ),
+         ), \
+         patch(
+             "main.extract_search_queries_with_lite",
+             new_callable=AsyncMock,
+             return_value={
+                 "should_search": False,
+                 "destination": "Tokyo",
+                 "local_query": "",
+                 "global_query": "",
+                 "search_query": "",
+                 "landmark_name": "Senso-ji Temple",
+                 "metadata": {},
+                 "source": "gemini-3.1-flash-lite",
+             },
+         ), \
+         patch("services.poi_service.get_wikidata_labels", new_callable=AsyncMock, return_value=None), \
          patch("services.poi_service.get_wikipedia_summary", new_callable=AsyncMock, return_value=("Senso-ji is an ancient temple in Tokyo.", "")), \
-         patch("services.poi_service.search_wikivoyage", new_callable=AsyncMock, return_value={"title": "Asakusa", "description": "Must-visit temple.", "url": "https://en.wikivoyage.org/wiki/Asakusa"}), \
-         patch("main.stream_chat_generator", side_effect=fake_stream_gen):
+         patch("services.poi_service.search_wikivoyage", new_callable=AsyncMock, return_value={"title": "Asakusa", "description": "Must-visit temple.", "url": "https://en.wikivoyage.org/wiki/Asakusa"}):
         resp = client.post(
             "/api/chat/stream",
             json={"message": "Tell me about Senso-ji Temple", "history": [], "locale": "en"},
             headers=HEADERS,
         )
         assert resp.status_code == 200
-        assert "Reference notes from Wikipedia / travel guides:" in captured.get("message", "")
-        assert any("en.wikipedia.org/wiki/Senso-ji%20Temple" in s.get("url", "") for s in captured.get("sources", []))
+        assert any("Reference notes from Wikipedia / travel guides:" in t for t in captured_prompt_texts)
+        assert "en.wikipedia.org/wiki/Senso-ji%20Temple" in resp.text

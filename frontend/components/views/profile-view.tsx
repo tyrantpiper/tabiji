@@ -45,7 +45,8 @@ import { MCPConnectorDialog } from "@/components/ai/mcp-connector-dialog"
 
 
 
-export function ProfileView() {
+export function ProfileView({ isActive = true }: { isActive?: boolean } = {}) {
+    const pendingRefreshRef = useRef(false)
     const { lang, setLang, t } = useLanguage()
     const zh = lang === 'zh'
     const { isDark, toggleDark, accentColor, setAccentColor, currentTheme, fontScale, setFontScale } = useTheme()
@@ -383,16 +384,29 @@ export function ProfileView() {
         }
     }, [])
 
-    // 🆕 2026: Integrated global refresh event listener
+    // 🆕 2026: Scoped active-view refresh event listener (with hidden-tab dirty-flag)
     useEffect(() => {
-        const handleRefresh = () => {
+        const executeRefresh = () => {
             console.log("🔄 ProfileView: Global refresh triggered via Tab Hub")
             void fetchProfileData()
             void refreshDonationProgress()
         }
+        if (isActive && pendingRefreshRef.current) {
+            pendingRefreshRef.current = false
+            executeRefresh()
+        }
+        const handleRefresh = (e: Event) => {
+            const target = (e as CustomEvent<{ target?: string }>)?.detail?.target
+            if (target && target !== "profile") return
+            if (!isActive) {
+                pendingRefreshRef.current = true
+                return
+            }
+            executeRefresh()
+        }
         window.addEventListener('refresh-active-view', handleRefresh)
         return () => window.removeEventListener('refresh-active-view', handleRefresh)
-    }, [fetchProfileData, refreshDonationProgress])
+    }, [isActive, fetchProfileData, refreshDonationProgress])
 
     useEffect(() => {
         isMountedRef.current = true

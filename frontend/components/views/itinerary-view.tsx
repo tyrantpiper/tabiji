@@ -70,7 +70,8 @@ const EMPTY_COSTS: CostItem[] = []
 const EMPTY_TICKETS: TicketItem[] = []
 const EMPTY_CHECKLIST: ChecklistItem[] = []
 
-export function ItineraryView() {
+export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) {
+    const pendingRefreshRef = useRef(false)
     const { t, lang } = useLanguage()
     const zh = lang === 'zh'
     const { activeTripId, mutate: reloadTrips, userId, trips, setActiveTripId, isLoading: isTripsLoading, handleTripNotFound } = useTripContext()
@@ -176,9 +177,14 @@ export function ItineraryView() {
         return () => window.removeEventListener('tabidachi-reset-itinerary-view', handleReset)
     }, [])
 
-    // 🔔 全域重新整理事件監聽 (通知鈴鐺連動)
+    // 🛡️ 換行程時重置背景待補刷標記，避免舊行程髒旗標誤觸新行程重抓
     useEffect(() => {
-        const handleGlobalRefresh = async () => {
+        pendingRefreshRef.current = false
+    }, [activeTripId])
+
+    // 🔔 全域重新整理事件監聽 (通知鈴鐺連動：略過 session-restored 重複 SWR；隱藏分頁採 dirty-flag 保留休眠自癒)
+    useEffect(() => {
+        const executeGlobalRefresh = async () => {
             try {
                 if (activeTripId) {
                     await Promise.allSettled([reloadTripDetail(), reloadCapsules()])
@@ -189,9 +195,22 @@ export function ItineraryView() {
                 console.warn("[GlobalRefresh] Handled gracefully in ItineraryView:", err)
             }
         }
+        if (isActive && pendingRefreshRef.current) {
+            pendingRefreshRef.current = false
+            void executeGlobalRefresh()
+        }
+        const handleGlobalRefresh = async (e: Event) => {
+            const source = (e as CustomEvent<{ source?: string }>)?.detail?.source
+            if (source === "session-restored") return
+            if (!isActive) {
+                pendingRefreshRef.current = true
+                return
+            }
+            await executeGlobalRefresh()
+        }
         window.addEventListener('tabidachi-trigger-refresh', handleGlobalRefresh)
         return () => window.removeEventListener('tabidachi-trigger-refresh', handleGlobalRefresh)
-    }, [activeTripId, reloadTripDetail, reloadCapsules, reloadTrips])
+    }, [isActive, activeTripId, reloadTripDetail, reloadCapsules, reloadTrips])
 
 
 
@@ -295,9 +314,15 @@ export function ItineraryView() {
         }
     }
 
-    // 🆕 2026: Integrated global refresh event listener
+    // 🆕 2026: Scoped active-view refresh event listener
     useEffect(() => {
-        const handleRefresh = () => {
+        const handleRefresh = (e: Event) => {
+            const target = (e as CustomEvent<{ target?: string }>)?.detail?.target
+            if (target && target !== 'itinerary') return
+            if (!isActive) {
+                pendingRefreshRef.current = true
+                return
+            }
             debugLog("🔄 ItineraryView: Global refresh triggered via Tab Hub")
             reloadTripDetail()
             reloadTrips()
@@ -305,7 +330,7 @@ export function ItineraryView() {
         }
         window.addEventListener('refresh-active-view', handleRefresh)
         return () => window.removeEventListener('refresh-active-view', handleRefresh)
-    }, [reloadTripDetail, reloadTrips, reloadCapsules])
+    }, [isActive, reloadTripDetail, reloadTrips, reloadCapsules])
 
     // 🧭 監聽 Deep Link 喚起特定行程詳情事件 (定向導航)
     useEffect(() => {

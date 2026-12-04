@@ -1,12 +1,12 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-02T04:50:00Z",
+  "last_audit_date": "2026-12-03T15:40:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 482,
-    "audited_targets": 482,
+    "total_targets": 489,
+    "audited_targets": 489,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 242,
+    "remediated_vulnerabilities": 249,
     "dismissed_hypotheses": 187
   },
   "targets": [
@@ -6214,6 +6214,117 @@
       "validator_details": "Verified by Mantis Block G in-memory unit suite: defaults to --dry-run, paginates deterministically with .order('id'), validates exact https://res.cloudinary.com host (AD-271), removes only live HEAD==404 URLs (fail-closed on 200/5xx/429/timeout), preserves valid 200 URLs and prioritizes confirmed 200 promotion over uncertain/blank image_url on mixed rows, enforces hard pre-write assert_zero_live_url_loss, writes atomic redacted backup + Rollback SQL locked inside .gitignore-protected docs/migrations/backups/ with CWE-22 is_relative_to and bare git check-ignore verification, validates CLI flags upfront, and throttles --execute writes in 15+12 batches (0.5s pause).",
       "remediated_at": "2026-12-02T04:50:00Z",
       "resolution": "Enforced in backend/tests/test_five_cloud_perf_and_safety_net_sentinel.py"
+    },
+    {
+      "id": "supabase/migrations/20261203_pg_net_timeout_and_push_resilience.sql:pg_net_20s_timeout_and_edge_push_batch_resilience",
+      "target_type": "supabase_migration_and_edge_functions",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "pg_net_5s_cold_start_timeout",
+        "push_endpoint_uri_http_414",
+        "serial_push_timeout_starvation",
+        "non_404_410_accidental_sub_deletion"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-03_wave2_five_cloud_remediation.md",
+      "validator_details": "Verified by Mantis Block G Red->Green suites (pytest + Vitest compiled Deno edge handlers) and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): raised pg_net timeout_milliseconds := 20000 across dispatch_trip_countdown_daily, notify_event_webhook, and webhook_cleanup_cloudinary while preserving SECURITY DEFINER, SET search_path, Vault HMAC-SHA256, REVOKE ALL, and Wave 1 scalar-safe/Mapillary/GIN guards; refactored notify-countdown & notify-event with single .in('start_date') query, YYYY-MM-DD normalization, broadcast-before-push ordering, hoisted lazy npm:web-push@3, Number.isFinite-clamped bounded concurrency=12 (1..50), outer Promise.race 3s hard timeout + clearTimeout, 14s total budget, strict >=100 HTTP status parsing so null/0/empty socket timeouts classify as timedOut without deletion, primary-key id CHUNK=20 deletion strictly on HTTP 404/410 (preserving 500/429/timeout), and guaranteed finally cleanup.",
+      "remediated_at": "2026-12-03T15:40:00Z",
+      "resolution": "Enforced in frontend/__tests__/wave2-push-batch-resilience.test.ts and backend/tests/test_wave2_landmark_and_test_key_sentinel.py"
+    },
+    {
+      "id": "backend/main.py:wave2_post_sse_structured_landmark_enrichment_and_regex_removal",
+      "target_type": "backend_chat_streaming_pipeline",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "pre_sse_regex_false_positive_ttfb_blocking",
+        "invalid_timeout_kwarg_typeerror",
+        "citation_pruner_poi_source_loss",
+        "query_rewrite_landmark_branch_drop"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-03_wave2_five_cloud_remediation.md",
+      "validator_details": "Verified by Mantis Block G Red->Green pytest and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch on both main.py & destination_taxonomy.py): deleted 74-line v3.7 pre-SSE landmark regex in chat_stream (eliminating 4.173s TTFB misfire on '最熱門'), added is_specific_landmark_inquiry (noul>=0.65) in intent_router.py, added landmark_name to QUERY_REWRITE schema & hardened _sanitize_extracted_landmark (pre-strip Unicode line-break/NUL rejection, joint whitespace+wrapper stripping, embedded URL/scheme lookbehind regex, interior delimiter guard) across all 3 destination_taxonomy.py branches and at the _fetch_landmark_enrichment sink, wrapped enrich_poi_complete in asyncio.wait_for(..., 2.2) without invalid timeout kwarg, gated empty enrichments on has_reference_content, parallelized strictly on primary SEARCH (and bounded CHAT landmark path), injected notes before prefetched_contents (retained across model fallback), and merged deduplicated poi_injected_sources after prune_and_align_citations.",
+      "remediated_at": "2026-12-03T15:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave2_2026-12-03.diff"
+    },
+    {
+      "id": "backend/main.py:wave2_test_key_dual_model_4_5s_budget_and_fast_fail",
+      "target_type": "backend_api_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "single_model_5xx_outage",
+        "proxy_10s_timeout_budget_overflow",
+        "auth_401_quota_429_retry_amplification",
+        "raw_exception_exposure"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-03_wave2_five_cloud_remediation.md",
+      "validator_details": "Pre-patch CONFIRMED by independent Security Sentinel runner.py --mode fast and verified DISMISSED post-patch + Mantis Block G pytest: upgraded /api/ai/test-key to deduplicated dual-model probe [DAILY_ROUTING[0], gemini-3.1-flash-lite] with monotonic 4.5s per-model budget shared with 400 config_unsupported retry (worst-case 9.0s < 10s Vercel proxy cutoff), fast-failing immediately on 401/429/bad_request, falling back strictly on transient 5xx/timeout with server-side logger.warning and zero raw exception leakage.",
+      "remediated_at": "2026-12-03T15:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave2_2026-12-03.diff"
+    },
+    {
+      "id": "frontend/lib/auth-session.ts:wave2_visibility_guard_token_bound_200_cooldown_and_cas_epoch",
+      "target_type": "frontend_auth_session_manager",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "hidden_tab_credential_sync_storm",
+        "stale_response_post_logout_resurrection",
+        "forced_vs_normal_rotation_race",
+        "non_200_cooldown_lockout"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-03_wave2_five_cloud_remediation.md",
+      "validator_details": "Verified by Vitest Red->Green + Chrome DevTools E2E + independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): gated initSessionLifecycleListener on document.visibilityState === 'visible', passed { force: true } on AppClientLayer CREDENTIAL_ROTATED broadcasts, implemented token-bound 5-min cooldown (tracking lastVaultSyncHadKey so legacy HTTP 200 { recovery_key: null } also cools down without spam and wiped user_recovery_key self-heals instead of leaking raw user_uuid) + same-token singleflight deduplication after strict CAS + monotonic epoch guard (activeTokenNow !== token || syncId !== vaultSyncAttemptCounter) preventing post-logout/stale-normal overwrites, preserved 401 CAS cleanup (TC-16), and reset state/epoch across all 4 identity switches, orphan purge, and test helpers.",
+      "remediated_at": "2026-12-03T15:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave2_2026-12-03.diff"
+    },
+    {
+      "id": "frontend/components/views/app-shell.tsx:wave2_scoped_refresh_and_hidden_tab_dirty_flag",
+      "target_type": "frontend_view_refresh_coordinator",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "global_refresh_fanout_amplification",
+        "session_restored_duplicate_swr_storm",
+        "hidden_tab_sleep_healing_loss"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-03_wave2_five_cloud_remediation.md",
+      "validator_details": "Verified by Vitest Red->Green mounted component tests + Chrome DevTools E2E: passed isActive prop (defaulting to true for standalone compatibility) from AppShell to ItineraryView/InfoView/ToolsView/ProfileView, scoped refresh-active-view events with detail.target in AppShell and useMapillaryAutoFill while queuing pendingRefreshRef if target view is currently hidden, skipped duplicate session-restored SWR revalidation across trip views, and added per-view pendingRefreshRef dirty-flag (reset on activeTripId switch, flushed once when tab returns to active) preserving sleep-wakeup self-healing with <=1x API fetch per endpoint.",
+      "remediated_at": "2026-12-03T15:40:00Z",
+      "resolution": "Enforced in frontend/__tests__/wave2-auth-and-refresh-storm-sentinel.test.ts"
+    },
+    {
+      "id": "backend/routers/ai.py:wave2_generate_trip_stream_disconnect_shield_and_api_error_log",
+      "target_type": "backend_ai_streaming_router",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "orphan_generation_task_on_disconnect",
+        "unshielded_anyio_finally_cancellation",
+        "silent_stream_model_downgrade"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-03_wave2_five_cloud_remediation.md",
+      "validator_details": "Verified by Mantis Block G Red->Green pytest and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): added <=2s request.is_disconnected() polling + 10s monotonic keep-alive heartbeat + anyio.CancelScope(shield=True) 1.0s bounded producer_task cleanup in generate_trip_stream finally block (aligned with AD-263), and added diagnostic ExtractionStream APIError warning logging in model_manager.py call_extraction_stream.",
+      "remediated_at": "2026-12-03T15:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave2_2026-12-03.diff"
+    },
+    {
+      "id": "backend/routers/sample_trip.py:wave2_five_cloud_hygiene_deepcopy_health_3_5s_seo_cross_spawn",
+      "target_type": "cross_stack_hygiene_and_supply_chain",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "shared_template_mutation_unique_23505",
+        "deep_health_timeout_drift",
+        "empty_search_observability_blindspot",
+        "ppr_cache_components_dynamic_date_crash",
+        "dependabot_123_cross_spawn"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-03_wave2_five_cloud_remediation.md",
+      "validator_details": "Verified by Mantis Block G pytest/Vitest/next build --webpack and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): deep-copied SAMPLE_TRIP_META with unique generate_public_id() per seed without mutating constant, unified /api/health/deep timeout to _DEEP_HEALTH_DB_TIMEOUT_SEC = 3.5 across all 3 sites, added PII-free single-line empty_results diagnostic warn in cloudflare/search-proxy/worker.js, added static PPR-safe robots.ts/sitemap.ts (zero new Date()) + apple-touch-icon.png, and surgically bumped cross-spawn 7.0.6 -> 7.1.2 in frontend/package-lock.json while preserving maplibre-gl 6.9.0 & tailwind-merge 3.7.0.",
+      "remediated_at": "2026-12-03T15:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave2_2026-12-03.diff"
     }
   ],
   "known_design_intents": {

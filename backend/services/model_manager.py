@@ -974,8 +974,9 @@ def build_json_schema_for_intent(intent_type: str) -> Optional[Dict[str, Any]]:
                 "destination": {"type": "string"},
                 "local_query": {"type": "string"},
                 "global_query": {"type": "string"},
+                "landmark_name": {"type": "string"},
             },
-            "required": ["should_search", "local_query", "global_query"],
+            "required": ["should_search", "local_query", "global_query", "landmark_name"],
         }
     if intent_type == "PLANNING":
         # 🆕 v28.7 Nested Per-Day Architecture (Hard Enforcement)
@@ -2390,6 +2391,10 @@ async def call_extraction_stream(
                 kind = classify_api_error(e)
                 err_code = _get_api_error_code(e)
                 err_msg = getattr(e, "message", None) or str(e)
+                print(
+                    f"⚠️ [ExtractionStream APIError] {model_name} (intent={intent_type}, "
+                    f"code={err_code}, kind={kind}, retry={retry_idx}, chars={output_chars}): {str(err_msg)[:200]}"
+                )
                 if kind == "auth_fail":
                     raise NonRetryableAuthError(f"Auth Failed: {err_msg}")
                 if kind == "bad_request":

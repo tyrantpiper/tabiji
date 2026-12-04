@@ -267,7 +267,7 @@ export function AppShell() {
                                 transition={MOTION_CONFIG.spring}
                                 className="w-full h-full flex flex-col transform-gpu will-change-transform"
                             >
-                                <ItineraryView />
+                                <ItineraryView isActive={activeView === "itinerary"} />
                             </motion.div>
                         )}
                     </div>
@@ -289,7 +289,7 @@ export function AppShell() {
                                 transition={MOTION_CONFIG.spring}
                                 className="w-full h-full flex flex-col transform-gpu will-change-transform"
                             >
-                                <InfoView />
+                                <InfoView isActive={activeView === "info"} />
                             </motion.div>
                         )}
                     </div>
@@ -310,7 +310,7 @@ export function AppShell() {
                                 transition={MOTION_CONFIG.spring}
                                 className="w-full h-full flex flex-col transform-gpu will-change-transform"
                             >
-                                <ToolsView />
+                                <ToolsView isActive={activeView === "tools"} />
                             </motion.div>
                         )}
                     </div>
@@ -331,7 +331,7 @@ export function AppShell() {
                                 transition={MOTION_CONFIG.spring}
                                 className="w-full h-full flex flex-col transform-gpu will-change-transform"
                             >
-                                <ProfileView />
+                                <ProfileView isActive={activeView === "profile"} />
                             </motion.div>
                         )}
                     </div>
@@ -345,8 +345,8 @@ export function AppShell() {
                             scrollToTop()
                             haptic.tap()
                         } else {
-                            // 已經在頂端，觸發刷新
-                            window.dispatchEvent(new CustomEvent('refresh-active-view'))
+                            // 已經在頂端，僅刷新當前作用中分頁
+                            window.dispatchEvent(new CustomEvent('refresh-active-view', { detail: { target: activeView } }))
                             haptic.success()
                         }
                     }}

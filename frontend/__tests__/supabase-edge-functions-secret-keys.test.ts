@@ -101,6 +101,7 @@ function createEmptySupabaseStub() {
         select: () => chain,
         eq: () => chain,
         neq: () => chain,
+        in: () => chain,
         gte: () => chain,
         contains: () => chain,
         limit: () => Promise.resolve({ data: [] }),

@@ -12,9 +12,11 @@ Key Design Decisions:
 - Backend dedup prevents duplicate seeding even if localStorage is cleared
 """
 
+import copy
 from fastapi import APIRouter, Depends, Header, HTTPException
 from typing import Optional
 from utils.deps import get_supabase, get_verified_user
+from utils.helpers import generate_public_id
 
 router = APIRouter(prefix="/api", tags=["sample-trip"])
 
@@ -225,7 +227,9 @@ def seed_sample_trip(
                 return {"status": "skipped", "reason": "already_has_sample"}
 
         # ── 2. Create Itinerary ───────────────────────────────────
-        trip_res = supabase.table("itineraries").insert(SAMPLE_TRIP_META).execute()
+        trip_payload = copy.deepcopy(SAMPLE_TRIP_META)
+        trip_payload["public_id"] = generate_public_id()
+        trip_res = supabase.table("itineraries").insert(trip_payload).execute()
 
         if not trip_res.data:
             raise HTTPException(status_code=500, detail="Failed to create sample trip")

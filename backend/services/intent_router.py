@@ -262,18 +262,18 @@ async def _decision_classify(
     """Stage 2a: gemini-decision-1 零輸出 Token 意圖分類 + 搜尋詞改寫判斷 (v1beta)"""
     eval_text = _extract_clean_user_text(message, max_len=500)
     if not eval_text:
-        return "CHAT", {"source": "decision_empty", "needs_query_rewrite": False}
+        return "CHAT", {"source": "decision_empty", "needs_query_rewrite": False, "is_specific_landmark_inquiry": False}
 
     effective_key = api_key or (os.getenv("GEMINI_API_KEY") or "").strip()
     if not effective_key and genai_client is None:
-        return None, {"source": "no_key", "needs_query_rewrite": False}
+        return None, {"source": "no_key", "needs_query_rewrite": False, "is_specific_landmark_inquiry": False}
 
     try:
         client = genai_client if genai_client is not None else get_cached_client(effective_key)
         decisions_res = getattr(getattr(client, "aio", None), "decisions", None)
         create_fn = getattr(decisions_res, "create", None)
         if not callable(create_fn):
-            return None, {"source": "unsupported_client", "needs_query_rewrite": False}
+            return None, {"source": "unsupported_client", "needs_query_rewrite": False, "is_specific_landmark_inquiry": False}
 
         # 關閉 Speakeasy 預設 4 次退避重試 (最長 30s)，確保分類快速切換備援
         sdk_cfg = getattr(decisions_res, "sdk_configuration", None)
@@ -302,6 +302,14 @@ async def _decision_classify(
                 "type": "noul",
                 "instructions": "True if the message is a follow-up, omits the place/city subject, or uses pronouns like this/that/latest info requiring conversation history to form a web search query.",
             },
+            "is_specific_landmark_inquiry": {
+                "type": "noul",
+                "instructions": (
+                    "True ONLY if the user is asking for background, introduction, review, or details about a SPECIFIC named tourist landmark, "
+                    "temple, shrine, castle, tower, museum, park, or famous attraction (e.g. 'Tell me about Senso-ji Temple', '金閣寺值得去嗎'). "
+                    "False for broad/generic recommendations, rankings, or area queries (e.g. '台北最熱門景點', '附近推薦美食', 'best things to do in Tokyo')."
+                ),
+            },
         }
 
         maybe_coro = create_fn(
@@ -312,19 +320,22 @@ async def _decision_classify(
             timeout=1.8,
         )
         if not inspect.isawaitable(maybe_coro):
-            return None, {"source": "sync_mock_client", "needs_query_rewrite": False}
+            return None, {"source": "sync_mock_client", "needs_query_rewrite": False, "is_specific_landmark_inquiry": False}
 
         resp = await asyncio.wait_for(maybe_coro, timeout=2.2)
         answers = getattr(resp, "answers", None)
         if not isinstance(answers, Mapping):
-            return None, {"source": "invalid_decision_response", "needs_query_rewrite": False}
+            return None, {"source": "invalid_decision_response", "needs_query_rewrite": False, "is_specific_landmark_inquiry": False}
         intent_ans = answers.get("intent")
         rewrite_ans = answers.get("needs_query_rewrite")
+        landmark_ans = answers.get("is_specific_landmark_inquiry")
 
         choice = str(getattr(intent_ans, "choice", "") or "").strip().lower()
         conf = float(getattr(intent_ans, "confidence", 0.0) or 0.0)
         rewrite_prob = float(getattr(rewrite_ans, "noul", 0.0) or 0.0)
         needs_query_rewrite = rewrite_prob >= 0.55
+        landmark_prob = float(getattr(landmark_ans, "noul", 0.0) or 0.0)
+        is_specific_landmark_inquiry = landmark_prob >= 0.65
 
         intent_map = {
             "chat": "CHAT",
@@ -346,10 +357,13 @@ async def _decision_classify(
             "confidence": round(conf, 4),
             "needs_query_rewrite": needs_query_rewrite,
             "rewrite_prob": round(rewrite_prob, 4),
+            "is_specific_landmark_inquiry": is_specific_landmark_inquiry,
+            "landmark_prob": round(landmark_prob, 4),
         }
         print(
             f"🧭 [IntentRouter] gemini-decision-1 命中: {resolved} "
-            f"(choice={choice}, conf={conf:.3f}, needs_rewrite={needs_query_rewrite}/{rewrite_prob:.3f})"
+            f"(choice={choice}, conf={conf:.3f}, needs_rewrite={needs_query_rewrite}/{rewrite_prob:.3f}, "
+            f"landmark={is_specific_landmark_inquiry}/{landmark_prob:.3f})"
         )
         return resolved, meta
     except asyncio.TimeoutError:
@@ -359,7 +373,7 @@ async def _decision_classify(
     except Exception as e:
         print(f"⚠️ [IntentRouter] gemini-decision-1 未預期異常 ({type(e).__name__}: {e})，切換 Stage 2b 備援分類")
 
-    return None, {"source": "decision_fallback", "needs_query_rewrite": False}
+    return None, {"source": "decision_fallback", "needs_query_rewrite": False, "is_specific_landmark_inquiry": False}
 
 
 async def _workhorse_classify(message: str, api_key: Optional[str] = None) -> str:
@@ -410,7 +424,11 @@ async def classify_chat_intent_with_meta(
     """
     # Stage 1: 0ms 正則快線
     intent = _fast_path_classify(message)
-    meta: Dict[str, Any] = {"source": "fast_path", "needs_query_rewrite": False}
+    meta: Dict[str, Any] = {
+        "source": "fast_path",
+        "needs_query_rewrite": False,
+        "is_specific_landmark_inquiry": False,
+    }
 
     # Stage 2a: 模糊語意優先啟動 gemini-decision-1
     if not intent:
@@ -421,7 +439,11 @@ async def classify_chat_intent_with_meta(
         else:
             # Stage 2b: Decision 1 不可用/逾時時平滑降級 Flash-Lite 工作馬
             intent = await _workhorse_classify(message, api_key=api_key)
-            meta = {"source": "workhorse", "needs_query_rewrite": False}
+            meta = {
+                "source": "workhorse",
+                "needs_query_rewrite": False,
+                "is_specific_landmark_inquiry": False,
+            }
 
     # 動態工具綁定映射表 (保持原有單元測試契約相容)
     tool_map = {

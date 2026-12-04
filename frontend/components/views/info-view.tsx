@@ -89,7 +89,8 @@ interface PlaceSearchResult {
     osm_type?: string | null
 }
 
-export function InfoView() {
+export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
+    const pendingRefreshRef = useRef(false)
     const { t, lang } = useLanguage()
     const { activeTripId, activeTrip, mutate: tripMutate, userId } = useTripContext()
     const haptic = useHaptic()
@@ -258,22 +259,49 @@ export function InfoView() {
         }
     }, [activeTripId, reloadTripDetail, tripMutate])
 
-    // 🔔 全域重新整理事件監聽 (通知鈴鐺連動)
+    // 🛡️ 換行程時重置背景待補刷標記
     useEffect(() => {
-        const handleRefresh = async () => {
+        pendingRefreshRef.current = false
+    }, [activeTripId])
+
+    // 🔔 全域重新整理事件監聽 (通知鈴鐺連動 + 定向分頁刷新；略過 session-restored；隱藏分頁採 dirty-flag)
+    useEffect(() => {
+        const executeRefresh = async () => {
             try {
                 await refreshInfo()
             } catch (err) {
                 console.warn("[GlobalRefresh] Handled gracefully in InfoView:", err)
             }
         }
-        window.addEventListener('tabidachi-trigger-refresh', handleRefresh)
-        window.addEventListener('refresh-active-view', handleRefresh)
-        return () => {
-            window.removeEventListener('tabidachi-trigger-refresh', handleRefresh)
-            window.removeEventListener('refresh-active-view', handleRefresh)
+        if (isActive && pendingRefreshRef.current) {
+            pendingRefreshRef.current = false
+            void executeRefresh()
         }
-    }, [refreshInfo])
+        const handleGlobalRefresh = async (e: Event) => {
+            const source = (e as CustomEvent<{ source?: string }>)?.detail?.source
+            if (source === "session-restored") return
+            if (!isActive) {
+                pendingRefreshRef.current = true
+                return
+            }
+            await executeRefresh()
+        }
+        const handleScopedRefresh = async (e: Event) => {
+            const target = (e as CustomEvent<{ target?: string }>)?.detail?.target
+            if (target && target !== "info") return
+            if (!isActive) {
+                pendingRefreshRef.current = true
+                return
+            }
+            await executeRefresh()
+        }
+        window.addEventListener('tabidachi-trigger-refresh', handleGlobalRefresh)
+        window.addEventListener('refresh-active-view', handleScopedRefresh)
+        return () => {
+            window.removeEventListener('tabidachi-trigger-refresh', handleGlobalRefresh)
+            window.removeEventListener('refresh-active-view', handleScopedRefresh)
+        }
+    }, [isActive, refreshInfo])
 
     const updateFlightSegment = (type: 'outbound' | 'inbound', index: number, field: string, value: string | string[]) => {
         setFlights(prev => {

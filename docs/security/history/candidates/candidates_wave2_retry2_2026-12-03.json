@@ -1,0 +1,29 @@
+[
+  {
+    "id": "backend/services/destination_taxonomy.py:post_patch_landmark_structural_sanitizer",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 501,
+    "end_line": 537,
+    "severity": "medium",
+    "attack_vector": "prompt_tag_or_url_injection_in_landmark_name",
+    "hypothesis": "Verify _sanitize_extracted_landmark rejects all Unicode line breaks (\\n, \\r, \\x0b, \\x0c, \\x1c-\\x1e, \\x85, \\u2028, \\u2029) and null bytes before stripping control chars, strips whitespace together with outer wrapper quotes/brackets so wrapped sentinels/short strings/URLs cannot bypass, rejects embedded www./javascript:/data:/vbscript:/file: patterns without harming benign landmarks like 'Big Data Center' or 'teamLab Borderless: Tokyo', and rejects punctuation/questions, angle brackets, and interior quote/bracket breakout characters."
+  },
+  {
+    "id": "frontend/lib/auth-session.ts:post_patch_vault_sync_cooldown_cas_v3",
+    "file_path": "frontend/lib/auth-session.ts",
+    "start_line": 615,
+    "end_line": 706,
+    "severity": "medium",
+    "attack_vector": "uuid_leak_on_cooldown_or_legacy_null_storm_or_cas_race",
+    "hypothesis": "Verify fetchLatestRecoveryKey never leaks raw user_uuid on cooldown if user_recovery_key is wiped, enforces 5-minute token-bound cooldown on legacy HTTP 200 { recovery_key: null } after strict CAS+Epoch guard, allows { force: true } bypass, and preserves 401 CAS cleanup without locking cooldown."
+  },
+  {
+    "id": "supabase/functions/notify-countdown/index.ts:post_patch_push_timeout_statuscode_and_nan_bounds",
+    "file_path": "supabase/functions/notify-countdown/index.ts",
+    "start_line": 123,
+    "end_line": 212,
+    "severity": "medium",
+    "attack_vector": "null_zero_statuscode_timeout_misclassification_or_nan_worker_starvation",
+    "hypothesis": "Verify sendWebPushBatchResilient clamps non-finite/unbounded numeric options safely (concurrency 1..50), treats only finite statusCode >= 100 as HTTP status so statusCode null/0/empty socket timeouts classify as timedOut without deletion, deletes strictly 404/410 by primary key id in CHUNK=20, and always cleans up in finally."
+  }
+]

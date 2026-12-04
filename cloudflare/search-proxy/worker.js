@@ -611,7 +611,7 @@ async function fetchGoogleNewsRSS(q, limit, timeoutMs = 2800, externalSignal = n
   }
 }
 
-async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null) {
+async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null, diag = null) {
   try {
     const effectiveLocale = locale || resolveNewsLocale(q);
     const acceptLanguage = Object.prototype.hasOwnProperty.call(ACCEPT_LANG_BY_HL, effectiveLocale.hl)
@@ -628,6 +628,7 @@ async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null) {
       body: new URLSearchParams({ q }).toString(),
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (diag) diag.ddgStatus = resp.status;
     // Strictly require HTTP 200 (reject HTTP 202 anti-bot CAPTCHA pages)
     if (resp.status !== 200) {
       resp.body?.cancel?.()?.catch?.(() => {});
@@ -697,7 +698,10 @@ async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null) {
       });
     }
     return list;
-  } catch {
+  } catch (err) {
+    if (diag && diag.ddgStatus === "not_run") {
+      diag.ddgStatus = err?.name === "TimeoutError" ? "timeout" : "error";
+    }
     return [];
   }
 }
@@ -800,8 +804,9 @@ export default {
       const rssFetchLimit = Math.min(limit + RSS_SUPPLEMENT_MAX, 10);
       let rssSettled = false;
       let rssOutcome = [];
+      const diag = { ddgStatus: "not_run", ddgCount: 0, rssCount: 0, wikiCount: 0 };
 
-      const ddgPromise = fetchDDGLite(q, limit, 2500, locale);
+      const ddgPromise = fetchDDGLite(q, limit, 2500, locale, diag);
       const rssTracked = fetchGoogleNewsRSS(q, rssFetchLimit, 2800, rssController.signal, locale)
         .then((res) => {
           rssSettled = true;
@@ -815,6 +820,7 @@ export default {
         });
 
       const ddgResults = await ddgPromise;
+      diag.ddgCount = ddgResults.length;
       if (ddgResults.length > 0) {
         let newsResults = [];
         if (rssSettled) {
@@ -852,6 +858,7 @@ export default {
       }
 
       const newsResults = await rssTracked;
+      diag.rssCount = newsResults.length;
       if (newsResults.length > 0) {
         const dedupedNews = mergeDualSourceResults([], newsResults, 0, limit);
         if (dedupedNews.results.length > 0) {
@@ -861,10 +868,14 @@ export default {
 
       // 優先鏈 4: 條件維基 (含時效詞禁走 + 嚴格標題相關性門檻；未達標回空)
       const wikiResults = await fetchConditionalWiki(q, limit, locale);
+      diag.wikiCount = wikiResults.length;
       if (wikiResults.length > 0) {
         return jsonResponse({ results: wikiResults, source: "wikipedia" });
       }
 
+      console.warn(
+        `[search-proxy] empty_results hl=${locale.hl} gl=${locale.gl} q_len=${q.length} ddgStatus=${diag.ddgStatus} ddgCount=${diag.ddgCount} rssCount=${diag.rssCount} wikiCount=${diag.wikiCount}`
+      );
       return jsonResponse({ results: [], source: "none" });
     }
 

@@ -1,0 +1,11 @@
+[
+  {
+    "id": "frontend/lib/auth-session.ts:post_patch_vault_sync_cooldown_cas_v2",
+    "file_path": "frontend/lib/auth-session.ts",
+    "start_line": 612,
+    "end_line": 698,
+    "severity": "medium",
+    "attack_vector": "stale_token_cas_race_or_cooldown_lockout",
+    "hypothesis": "Verify hardened fetchLatestRecoveryKey drops stale responses on logout (activeTokenNow === null), account switch (activeTokenNow !== token), resetVaultSyncState(), or newer { force: true } sync (syncId !== vaultSyncAttemptCounter), writes 5-minute token-bound cooldown only when HTTP 200 yields recovery_key, and preserves 401 CAS cleanup."
+  }
+]

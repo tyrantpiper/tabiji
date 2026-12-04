@@ -16,11 +16,200 @@ const JWT_SEGMENT_RE = /^[A-Za-z0-9_-]+=*$/;
 // Countdown milestones (days before trip)
 const COUNTDOWN_DAYS = [7, 3, 1];
 
+export const PUSH_CONCURRENCY = 12;
+export const PER_PUSH_TIMEOUT_MS = 3000;
+export const PUSH_DEADLINE_MS = 14000;
+export const DELETE_CHUNK_SIZE = 20;
+
 const COUNTDOWN_EMOJI: Record<number, string> = {
   7: '✈️',
   3: '📦',
   1: '🎉',
 };
+
+type PushSubRow = {
+  id: string;
+  user_id?: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+};
+
+type PushBatchJob = {
+  sub: PushSubRow;
+  payload: string;
+  userId?: string;
+};
+
+function isPushTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; code?: unknown; message?: unknown };
+  const name = typeof e.name === 'string' ? e.name : '';
+  const code = typeof e.code === 'string' ? e.code.toUpperCase() : '';
+  const msg = typeof e.message === 'string' ? e.message.toLowerCase() : '';
+  return (
+    name === 'PushTimeoutError' ||
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ESOCKETTIMEDOUT' ||
+    msg.includes('socket timeout') ||
+    msg.includes('timed out')
+  );
+}
+
+async function sendSinglePushWithTimeout(
+  webpush: { sendNotification: (sub: unknown, payload: string, options?: unknown) => Promise<unknown> },
+  sub: PushSubRow,
+  payload: string,
+  timeoutMs: number
+): Promise<void> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const sendPromise = Promise.resolve().then(() =>
+    webpush.sendNotification(
+      { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+      payload,
+      { timeout: timeoutMs }
+    )
+  );
+  // Prevent UnhandledPromiseRejection if outer timeout wins before sendPromise settles
+  sendPromise.catch(() => {});
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => {
+      const err = new Error(`Web push timed out after ${timeoutMs}ms`);
+      err.name = 'PushTimeoutError';
+      reject(err);
+    }, timeoutMs);
+  });
+
+  try {
+    await Promise.race([sendPromise, timeoutPromise]);
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
+export async function deleteDeadPushSubscriptionsById(
+  supabase: { from: (table: string) => unknown },
+  deadSubIds: string[],
+  chunkSize: number = DELETE_CHUNK_SIZE
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(deadSubIds.map((id) => String(id || '').trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const safeChunkSize = Math.max(1, Math.min(chunkSize, 50));
+  let deletedCount = 0;
+  for (let i = 0; i < uniqueIds.length; i += safeChunkSize) {
+    const chunk = uniqueIds.slice(i, i + safeChunkSize);
+    try {
+      const { error } = await (supabase.from('push_subscriptions') as {
+        delete: () => { in: (col: string, vals: string[]) => Promise<{ error?: unknown }> };
+      })
+        .delete()
+        .in('id', chunk);
+      if (error) {
+        console.error('Failed to delete dead push subscriptions chunk:', error);
+      } else {
+        deletedCount += chunk.length;
+      }
+    } catch (err) {
+      console.error('Exception deleting dead push subscriptions chunk:', err);
+    }
+  }
+  return deletedCount;
+}
+
+export async function sendWebPushBatchResilient(
+  jobs: PushBatchJob[],
+  opts: {
+    webpush: { sendNotification: (sub: unknown, payload: string, options?: unknown) => Promise<unknown> };
+    supabase: { from: (table: string) => unknown };
+    concurrency?: number;
+    perPushTimeoutMs?: number;
+    deadlineMs?: number;
+    deleteChunkSize?: number;
+  }
+): Promise<{
+  sent: number;
+  failed: number;
+  timedOut: number;
+  deadDeleted: number;
+  skippedDueToDeadline: number;
+}> {
+  const rawConcurrency = opts.concurrency ?? PUSH_CONCURRENCY;
+  const concurrency = Math.max(1, Math.min(50, Number.isFinite(rawConcurrency) ? Math.floor(rawConcurrency) : PUSH_CONCURRENCY));
+  const rawPerPushTimeout = opts.perPushTimeoutMs ?? PER_PUSH_TIMEOUT_MS;
+  const perPushTimeoutMs = Math.max(20, Number.isFinite(rawPerPushTimeout) ? rawPerPushTimeout : PER_PUSH_TIMEOUT_MS);
+  const rawDeadline = opts.deadlineMs ?? PUSH_DEADLINE_MS;
+  const deadlineMs = Math.max(50, Number.isFinite(rawDeadline) ? rawDeadline : PUSH_DEADLINE_MS);
+  const rawChunkSize = opts.deleteChunkSize ?? DELETE_CHUNK_SIZE;
+  const deleteChunkSize = Math.max(1, Math.min(50, Number.isFinite(rawChunkSize) ? Math.floor(rawChunkSize) : DELETE_CHUNK_SIZE));
+
+  if (!jobs || jobs.length === 0) {
+    return { sent: 0, failed: 0, timedOut: 0, deadDeleted: 0, skippedDueToDeadline: 0 };
+  }
+
+  const deadlineAt = Date.now() + deadlineMs;
+  const deadSubIds: string[] = [];
+  let cursor = 0;
+  let started = 0;
+  let sent = 0;
+  let failed = 0;
+  let timedOut = 0;
+  let deadDeleted = 0;
+
+  try {
+    const workerCount = Math.min(concurrency, jobs.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 50) {
+          break;
+        }
+        const idx = cursor++;
+        if (idx >= jobs.length) {
+          break;
+        }
+        started += 1;
+        const job = jobs[idx];
+        const effectiveTimeout = Math.min(perPushTimeoutMs, Math.max(25, remainingMs - 10));
+        try {
+          await sendSinglePushWithTimeout(opts.webpush, job.sub, job.payload, effectiveTimeout);
+          sent += 1;
+        } catch (pushErr: unknown) {
+          const rawStatus = (pushErr as { statusCode?: unknown })?.statusCode;
+          const statusCode =
+            typeof rawStatus === 'number' || (typeof rawStatus === 'string' && rawStatus.trim() !== '')
+              ? Number(rawStatus)
+              : Number.NaN;
+          const hasHttpStatus = Number.isFinite(statusCode) && statusCode >= 100;
+          if (statusCode === 404 || statusCode === 410) {
+            if (job.sub.id) {
+              deadSubIds.push(job.sub.id);
+            }
+            failed += 1;
+          } else if (!hasHttpStatus && isPushTimeoutError(pushErr)) {
+            timedOut += 1;
+            console.warn(`Push timed out for sub ${job.sub.id || 'unknown'} (${effectiveTimeout}ms)`);
+          } else {
+            failed += 1;
+            console.error(`Push failed for ${job.userId || job.sub.id || 'unknown'}:`, pushErr);
+          }
+        }
+      }
+    });
+
+    await Promise.all(workers);
+  } finally {
+    if (deadSubIds.length > 0) {
+      deadDeleted = await deleteDeadPushSubscriptionsById(opts.supabase, deadSubIds, deleteChunkSize);
+    }
+  }
+
+  const skippedDueToDeadline = Math.max(0, jobs.length - started);
+  return { sent, failed, timedOut, deadDeleted, skippedDueToDeadline };
+}
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
@@ -317,22 +506,35 @@ Deno.serve(async (req: Request) => {
       resolveServiceSecretKey()
     );
 
-    // Find trips starting in 7, 3, or 1 days
-    const results = [];
+    // Find trips starting in 7, 3, or 1 days in a single query
+    const results: Array<{ user: string; trip: string; days: number }> = [];
+    const pendingPushEntries: Array<{ userId: string; payload: string }> = [];
 
+    const now = new Date();
+    const targetDateToDays = new Map<string, number>();
     for (const daysAhead of COUNTDOWN_DAYS) {
-      const targetDate = new Date();
+      const targetDate = new Date(now);
       targetDate.setDate(targetDate.getDate() + daysAhead);
       const dateStr = targetDate.toISOString().split('T')[0];
+      targetDateToDays.set(dateStr, daysAhead);
+    }
+    const targetDates = Array.from(targetDateToDays.keys());
 
-      const { data: trips } = await supabase
-        .from('itineraries')
-        .select('id, title, start_date')
-        .eq('start_date', dateStr);
+    const { data: trips } = await supabase
+      .from('itineraries')
+      .select('id, title, start_date')
+      .in('start_date', targetDates);
 
-      if (!trips || trips.length === 0) continue;
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const todayStartIso = todayStart.toISOString();
 
+    if (trips && trips.length > 0) {
       for (const trip of trips) {
+        const tripStartDate = String(trip.start_date || '').trim().slice(0, 10);
+        const daysAhead = targetDateToDays.get(tripStartDate);
+        if (!daysAhead) continue;
+
         // Get all members of this trip
         const { data: members } = await supabase
           .from('trip_members')
@@ -343,15 +545,12 @@ Deno.serve(async (req: Request) => {
 
         for (const member of members) {
           // Dedup: check if we already sent this type today
-          const todayStart = new Date();
-          todayStart.setHours(0, 0, 0, 0);
-
           const { data: existing } = await supabase
             .from('notifications')
             .select('id')
             .eq('user_id', member.user_id)
             .eq('type', 'trip_countdown')
-            .gte('created_at', todayStart.toISOString())
+            .gte('created_at', todayStartIso)
             .contains('metadata', { trip_id: trip.id, days_left: daysAhead })
             .limit(1);
 
@@ -381,49 +580,77 @@ Deno.serve(async (req: Request) => {
             results.push({ user: member.user_id, trip: trip.title, days: daysAhead });
           }
 
-          // Attempt Web Push
-          const vapidPub = Deno.env.get('VAPID_PUBLIC_KEY');
-          const vapidPriv = Deno.env.get('VAPID_PRIVATE_KEY');
-
-          if (vapidPub && vapidPriv) {
-            try {
-              const { default: webpush } = await import('npm:web-push@3');
-              webpush.setVapidDetails('mailto:ryanpig228@gmail.com', vapidPub, vapidPriv);
-
-              const { data: subs } = await supabase
-                .from('push_subscriptions')
-                .select('endpoint, p256dh, auth')
-                .eq('user_id', member.user_id);
-
-              if (subs) {
-                for (const sub of subs) {
-                  try {
-                    await webpush.sendNotification(
-                      { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-                      JSON.stringify({ title, body, link: `/?trip=${trip.id}&day=0`, tag: 'trip_countdown' })
-                    );
-                  } catch (pushErr: unknown) {
-                    console.error('Push send failed:', pushErr);
-                    if ((pushErr as { statusCode?: number })?.statusCode === 410) {
-                      await supabase.from('push_subscriptions').delete().eq('endpoint', sub.endpoint);
-                    }
-                  }
-                }
-              }
-            } catch (e) {
-              console.error('Web push module error:', e);
-            }
-          }
+          pendingPushEntries.push({
+            userId: member.user_id,
+            payload: JSON.stringify({ title, body, link: `/?trip=${trip.id}&day=0`, tag: 'trip_countdown' }),
+          });
         }
       }
     }
 
+    // Safety net: emit in-app realtime refresh broadcast BEFORE Web Push delivery
     if (results.length > 0) {
       await emitCountdownRefreshBroadcast(
         Deno.env.get('SUPABASE_URL') || '',
         resolveServiceSecretKey(),
         results.map((r) => String(r.user || ''))
       );
+    }
+
+    // Hoisted lazy Web Push batch delivery (bounded concurrency=12, 3s per-push, 14s budget, id CHUNK=20 cleanup)
+    const vapidPub = Deno.env.get('VAPID_PUBLIC_KEY');
+    const vapidPriv = Deno.env.get('VAPID_PRIVATE_KEY');
+
+    if (vapidPub && vapidPriv && pendingPushEntries.length > 0) {
+      try {
+        const { default: webpush } = await import('npm:web-push@3');
+        webpush.setVapidDetails('mailto:ryanpig228@gmail.com', vapidPub, vapidPriv);
+
+        const uniqueUserIds = Array.from(new Set(pendingPushEntries.map((e) => e.userId).filter(Boolean)));
+        const subsByUser = new Map<string, PushSubRow[]>();
+
+        for (let i = 0; i < uniqueUserIds.length; i += DELETE_CHUNK_SIZE) {
+          const userChunk = uniqueUserIds.slice(i, i + DELETE_CHUNK_SIZE);
+          const { data: subs } = await supabase
+            .from('push_subscriptions')
+            .select('id, user_id, endpoint, p256dh, auth')
+            .in('user_id', userChunk);
+
+          if (subs) {
+            for (const sub of subs as PushSubRow[]) {
+              const uid = String(sub.user_id || '');
+              if (!uid) continue;
+              const list = subsByUser.get(uid) || [];
+              list.push(sub);
+              subsByUser.set(uid, list);
+            }
+          }
+        }
+
+        const pushJobs: PushBatchJob[] = [];
+        for (const entry of pendingPushEntries) {
+          const userSubs = subsByUser.get(entry.userId) || [];
+          for (const sub of userSubs) {
+            pushJobs.push({ sub, payload: entry.payload, userId: entry.userId });
+          }
+        }
+
+        if (pushJobs.length > 0) {
+          const pushSummary = await sendWebPushBatchResilient(pushJobs, { webpush, supabase });
+          if (
+            pushSummary.timedOut > 0 ||
+            pushSummary.skippedDueToDeadline > 0 ||
+            pushSummary.deadDeleted > 0 ||
+            pushSummary.failed > 0
+          ) {
+            console.warn(
+              `[notify-countdown] push_batch total=${pushJobs.length} sent=${pushSummary.sent} failed=${pushSummary.failed} timedOut=${pushSummary.timedOut} deadDeleted=${pushSummary.deadDeleted} skipped=${pushSummary.skippedDueToDeadline}`
+            );
+          }
+        }
+      } catch (e) {
+        console.error('Web push module error:', e);
+      }
     }
 
     return new Response(

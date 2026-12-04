@@ -71,9 +71,13 @@ export function wasLastAuthExchangeTransientFailure(): boolean {
     return lastExchangeTransientFailure;
 }
 
+export function __resetVaultSyncStateForTesting() {
+    resetVaultSyncState();
+}
+
 export function __resetExchangeFailedForTesting() {
     inFlightSession = null;
-    lastVaultSyncTime = 0;
+    resetVaultSyncState();
     lastFailedExchangeFingerprint = null;
     lastAuthExchangeError = null;
     lastExchangeTransientFailure = false;
@@ -217,26 +221,40 @@ export function getCachedToken(): string | null {
     }
 }
 
+const VAULT_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
 let lastVaultSyncTime = 0;
+let lastVaultSyncToken: string | null = null;
+let lastVaultSyncHadKey = false;
+let inFlightVaultSync: { id: number; token: string; promise: Promise<string | null> } | null = null;
+let vaultSyncAttemptCounter = 0;
+
+function resetVaultSyncState() {
+    lastVaultSyncTime = 0;
+    lastVaultSyncToken = null;
+    lastVaultSyncHadKey = false;
+    inFlightVaultSync = null;
+    vaultSyncAttemptCounter += 1;
+}
 
 /**
  * 🛰️ 全域連線與前台恢復監聽器 (Online & Visibility Auto-Exchange)
  * 當 PWA 從完全斷網恢復連線，或自背景喚醒至前台時：
- * 1. 若當前無有效憑證，自動觸發背景換票以確保所有請求可用。
- * 2. 若已有憑證，背景自動向密文保險庫校準引繼碼，杜絕離線/休眠導致之多裝置脫節。
+ * 1. 若當前非前台 (visibilityState !== 'visible') 或離線，立即略過避免鎖屏背景風暴。
+ * 2. 若當前無有效憑證，自動觸發背景換票以確保所有請求可用。
+ * 3. 若已有憑證，委派 fetchLatestRecoveryKey 依 token-bound 5 分鐘冷卻與單例去重向保險庫校準。
  */
 export function initSessionLifecycleListener(): () => void {
     if (typeof window === "undefined") return () => {};
 
     const handleReconnectOrResume = () => {
         if (!navigator.onLine) return;
+        if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
         if (!isUserLoggedIn()) return;
 
         if (!getCachedToken()) {
             console.log("🛰️ [Auth] Network restored or resumed, auto-exchanging session token...");
             ensureValidSession().catch(() => {});
-        } else if (Date.now() - lastVaultSyncTime > 15000) {
-            lastVaultSyncTime = Date.now();
+        } else {
             fetchLatestRecoveryKey().catch(() => {});
         }
     };
@@ -425,6 +443,7 @@ export async function ensureValidSession(
                         localStorage.removeItem(POP_TOKEN_KEY);
                         localStorage.removeItem("user_recovery_key");
                         localStorage.removeItem(RECOVERY_KEY);
+                        resetVaultSyncState();
                         lastFailedExchangeFingerprint = null; // 🔓 立即解開指紋鎖定，保證使用者輸入暱稱時可秒開換票
                         lastAuthExchangeError = null;
                         lastExchangeTransientFailure = false;
@@ -539,6 +558,7 @@ export async function restoreAccountWithKey(recoveryKey: string): Promise<Sessio
         }
         lastRestoredAt = Date.now();
         inFlightSession = null;
+        resetVaultSyncState();
         lastFailedExchangeFingerprint = null;
         lastAuthExchangeError = null;
         lastExchangeTransientFailure = false;
@@ -581,6 +601,7 @@ export async function rotateAccountRecoveryKey(): Promise<string> {
             localStorage.setItem(POP_TOKEN_KEY, data.access_token);
         }
         inFlightSession = null;
+        resetVaultSyncState();
         lastFailedExchangeFingerprint = null;
         lastAuthExchangeError = null;
         lastExchangeTransientFailure = false;
@@ -593,51 +614,93 @@ export async function rotateAccountRecoveryKey(): Promise<string> {
 
 /**
  * 跨裝置保險庫同步：主動向雲端密文保險庫獲取最新引繼金鑰
- * 🛡️ 支援寬限期：優先採用快取有效 Token，若已過期則回退攜帶本地歷史 Token 供後端驗簽自癒
+ * 🛡️ 支援寬限期、token-bound 5 分鐘冷卻（僅 HTTP 200 且 CAS token 核對後寫入）與同 token Singleflight 去重；
+ * 傳入 { force: true }（如 CREDENTIAL_ROTATED 即時廣播）可 0ms 穿透冷卻強制同步。
  */
-export async function fetchLatestRecoveryKey(): Promise<string | null> {
+export async function fetchLatestRecoveryKey(options?: { force?: boolean }): Promise<string | null> {
+    const force = Boolean(options?.force);
     const token = typeof window !== "undefined"
         ? (getCachedToken() || localStorage.getItem(TOKEN_KEY) || localStorage.getItem(POP_TOKEN_KEY))
         : null;
     if (!token) return null;
 
-    try {
-        const res = await fetch("/api/auth/credential", {
-            headers: {
-                "Authorization": `Bearer ${token}`
+    if (!force) {
+        if (
+            lastVaultSyncToken === token &&
+            lastVaultSyncTime > 0 &&
+            Date.now() - lastVaultSyncTime < VAULT_SYNC_COOLDOWN_MS
+        ) {
+            if (!lastVaultSyncHadKey) {
+                return null;
             }
-        });
-        if (!res.ok) {
-            if (res.status === 401 && typeof window !== "undefined") {
-                if (localStorage.getItem(TOKEN_KEY) === token) {
-                    if (isJwtStructure(token)) {
-                        localStorage.setItem(POP_TOKEN_KEY, token);
-                    }
-                    localStorage.removeItem(TOKEN_KEY);
-                }
+            const cachedRecoveryKey = typeof window !== "undefined" ? localStorage.getItem("user_recovery_key") : null;
+            if (cachedRecoveryKey) {
+                return cachedRecoveryKey;
             }
-            return null;
         }
-        const data = await res.json();
-        if (data?.recovery_key) {
-            const currentKey = localStorage.getItem("user_recovery_key");
-            if (currentKey !== data.recovery_key) {
-                localStorage.setItem("user_recovery_key", data.recovery_key);
-                if (typeof window !== "undefined") {
-                    window.dispatchEvent(new CustomEvent("tabiji:recovery_key_updated", {
-                        detail: { 
-                            recoveryKey: data.recovery_key,
-                            source: "remote_sync"
-                        }
-                    }));
-                }
-            }
-            return data.recovery_key as string;
+        if (inFlightVaultSync && inFlightVaultSync.token === token) {
+            return inFlightVaultSync.promise;
         }
-    } catch (err) {
-        console.warn("⚠️ [Auth] Failed to sync latest recovery key from vault:", err);
     }
-    return null;
+
+    const syncId = ++vaultSyncAttemptCounter;
+    const syncPromise = (async (): Promise<string | null> => {
+        try {
+            const res = await fetch("/api/auth/credential", {
+                headers: {
+                    "Authorization": `Bearer ${token}`
+                }
+            });
+            if (!res.ok) {
+                if (res.status === 401 && typeof window !== "undefined") {
+                    if (localStorage.getItem(TOKEN_KEY) === token) {
+                        if (isJwtStructure(token)) {
+                            localStorage.setItem(POP_TOKEN_KEY, token);
+                        }
+                        localStorage.removeItem(TOKEN_KEY);
+                    }
+                }
+                return null;
+            }
+            const data = await res.json();
+            const activeTokenNow = typeof window !== "undefined"
+                ? (localStorage.getItem(TOKEN_KEY) || localStorage.getItem(POP_TOKEN_KEY))
+                : null;
+            // 🛡️ Strict CAS + Epoch Guard: reject stale responses after logout (activeTokenNow === null),
+            // account switch (activeTokenNow !== token), resetVaultSyncState(), or newer { force: true } sync.
+            if (activeTokenNow !== token || syncId !== vaultSyncAttemptCounter) {
+                return null;
+            }
+            lastVaultSyncTime = Date.now();
+            lastVaultSyncToken = token;
+            lastVaultSyncHadKey = Boolean(data?.recovery_key);
+            if (data?.recovery_key) {
+                const currentKey = localStorage.getItem("user_recovery_key");
+                if (currentKey !== data.recovery_key) {
+                    localStorage.setItem("user_recovery_key", data.recovery_key);
+                    if (typeof window !== "undefined") {
+                        window.dispatchEvent(new CustomEvent("tabiji:recovery_key_updated", {
+                            detail: {
+                                recoveryKey: data.recovery_key,
+                                source: "remote_sync"
+                            }
+                        }));
+                    }
+                }
+                return data.recovery_key as string;
+            }
+        } catch (err) {
+            console.warn("⚠️ [Auth] Failed to sync latest recovery key from vault:", err);
+        } finally {
+            if (inFlightVaultSync?.id === syncId) {
+                inFlightVaultSync = null;
+            }
+        }
+        return null;
+    })();
+
+    inFlightVaultSync = { id: syncId, token, promise: syncPromise };
+    return syncPromise;
 }
 
 /**
@@ -684,6 +747,7 @@ export async function reanchorSessionWithKey(newRecoveryKey: string): Promise<st
     localStorage.setItem(RECOVERY_KEY, data.user_id);
     lastRestoredAt = Date.now();
     inFlightSession = null;
+    resetVaultSyncState();
     lastFailedExchangeFingerprint = null;
     lastAuthExchangeError = null;
     lastExchangeTransientFailure = false;
@@ -709,6 +773,7 @@ export async function resetAndStartFreshSession(): Promise<SessionInfo | null> {
     localStorage.removeItem(POP_TOKEN_KEY);
     localStorage.removeItem(RECOVERY_KEY);
     inFlightSession = null;
+    resetVaultSyncState();
     lastFailedExchangeFingerprint = null;
     lastAuthExchangeError = null;
     lastExchangeTransientFailure = false;

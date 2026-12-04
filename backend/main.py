@@ -98,6 +98,7 @@ from services.destination_taxonomy import (
     extract_search_queries_with_lite,
     is_vague_search_query,
     _extract_real_history_lines,
+    _sanitize_extracted_landmark,
     classify_and_filter_results,
     prune_and_align_citations,
 )
@@ -525,10 +526,13 @@ async def health_check(request: Request):
         "service": "ryan-travel-api"
     }
 
+_DEEP_HEALTH_DB_TIMEOUT_SEC = 3.5
+
+
 @app.api_route("/health/deep", methods=["GET", "HEAD"])
 @app.api_route("/api/health/deep", methods=["GET", "HEAD"])
 async def health_check_deep(request: Request):
-    """[HEALTH/DEEP] 深度健康檢查 (原生非同步 + 2.5s 硬熔斷 + 60s 記憶體防抖快取)
+    """[HEALTH/DEEP] 深度健康檢查 (原生非同步 + 3.5s 硬熔斷 + 60s 記憶體防抖快取)
     專供外部 UptimeRobot 全球探針監控 (Readiness Probe) 與 Supabase 7 天防休眠保活。
     1. 快取未過期 (< 60s)：直接由記憶體回傳 cached=True，0ms 瞬回，保護連線池防死鎖。
     2. 快取過期 (>= 60s)：透過 Double-Check Lock 保證單一請求穿透至 Supabase 執行實體 SQL/REST 查詢。
@@ -562,9 +566,13 @@ async def health_check_deep(request: Request):
             headers = build_supabase_rest_headers(supabase_key)
             client = getattr(request.app.state, "client", None)
             if client:
-                res = await client.get(f"{supabase_url}/rest/v1/itineraries?select=id&limit=1", headers=headers, timeout=2.5)
+                res = await client.get(
+                    f"{supabase_url}/rest/v1/itineraries?select=id&limit=1",
+                    headers=headers,
+                    timeout=_DEEP_HEALTH_DB_TIMEOUT_SEC,
+                )
             else:
-                async with httpx.AsyncClient(timeout=2.5) as temp_client:
+                async with httpx.AsyncClient(timeout=_DEEP_HEALTH_DB_TIMEOUT_SEC) as temp_client:
                     res = await temp_client.get(f"{supabase_url}/rest/v1/itineraries?select=id&limit=1", headers=headers)
                     
             latency = (time.time() - start_check) * 1000
@@ -592,7 +600,10 @@ async def health_check_deep(request: Request):
                 _deep_health_cache["payload"] = err_payload
                 return JSONResponse(status_code=502, content={**err_payload, "cached": False})
         except httpx.TimeoutException:
-            err_payload = {"status": "degraded", "detail": "Supabase check timed out after 2.5s"}
+            err_payload = {
+                "status": "degraded",
+                "detail": f"Supabase check timed out after {_DEEP_HEALTH_DB_TIMEOUT_SEC}s",
+            }
             _deep_health_cache["last_checked"] = time.time() - 30.0
             _deep_health_cache["status_code"] = 504
             _deep_health_cache["payload"] = err_payload
@@ -1551,6 +1562,72 @@ def generate_dynamic_accompanying_text(fcs: List[Dict[str, Any]], is_en: bool = 
 
 # ==================== [NEW] SSE Streaming Chat API ====================
 
+_LANDMARK_ENRICH_TIMEOUT_SEC = 2.2
+_TEST_KEY_MODEL_TIMEOUT_SEC = 4.5
+
+
+async def _fetch_landmark_enrichment(
+    landmark_name: str,
+    http_client: Any,
+    is_en_stream: bool,
+    locale: str,
+) -> tuple[str, List[Dict[str, Any]]]:
+    """Post-SSE bounded Wikipedia/Wikivoyage enrichment (strictly wrapped via asyncio.wait_for)."""
+    clean_name = _sanitize_extracted_landmark(landmark_name)
+    if not clean_name:
+        return "", []
+    try:
+        poi = {"name": clean_name, "wikidata_id": ""}
+        enriched_poi = await asyncio.wait_for(
+            enrich_poi_complete(poi, client=http_client, lang="en" if is_en_stream else "zh"),
+            timeout=_LANDMARK_ENRICH_TIMEOUT_SEC,
+        )
+        if not isinstance(enriched_poi, dict):
+            return "", []
+        formatted_info = format_enriched_poi_for_ai(enriched_poi, locale=locale)
+        raw_sources = get_source_urls(enriched_poi, clean_name, locale=locale) or []
+        norm_sources: List[Dict[str, Any]] = []
+        for s in raw_sources:
+            if not isinstance(s, dict):
+                continue
+            uri = str(s.get("uri") or s.get("url") or "").strip()
+            if not uri:
+                continue
+            norm_sources.append({
+                "title": s.get("title") or "Source",
+                "uri": uri,
+            })
+        has_reference_content = bool(
+            str(enriched_poi.get("cultural_desc") or "").strip()
+            or str(enriched_poi.get("travel_tips") or "").strip()
+            or str(enriched_poi.get("official_url") or "").strip()
+        )
+        if has_reference_content and formatted_info and len(formatted_info) > 20:
+            if is_en_stream:
+                note_block = (
+                    f'\n\nThe user is asking about "{clean_name}".\n\n'
+                    f"🔬 Reference notes from Wikipedia / travel guides:\n"
+                    f"{formatted_info}\n\n"
+                    "Answer the user's question based on the reference material above while maintaining Ryan's warm, helpful tone."
+                )
+            else:
+                note_block = (
+                    f"\n\n用戶詢問關於「{clean_name}」資訊。\n\n"
+                    f"🔬 以下是來自維基百科/旅遊導覽的參考資料：\n"
+                    f"{formatted_info}\n\n"
+                    "請根據以上資料回答用戶問題，並保持你 Ryan 專家擬人的溫暖、風趣風格。"
+                )
+            print(f"✅ [LandmarkEnrich] 三源資料已注入 ({clean_name}, {len(formatted_info)} 字, 來源數: {len(norm_sources)})")
+            return note_block, norm_sources
+        return "", []
+    except asyncio.TimeoutError:
+        print(f"⏱️ [LandmarkEnrich] {clean_name} 豐富化逾時 ({_LANDMARK_ENRICH_TIMEOUT_SEC}s)，安全降級")
+        return "", []
+    except Exception as e:
+        print(f"⚠️ [LandmarkEnrich] {clean_name} 三源資料注入失敗 (不影響主流程): {e}")
+        return "", []
+
+
 async def stream_chat_generator(
     api_key: str,
     history: List[dict],
@@ -1562,6 +1639,7 @@ async def stream_chat_generator(
     locale: str = "zh",
     trip_context_hint: Optional[str] = None,
     itinerary_for_pricing: Optional[dict] = None,
+    http_client: Any = None,
 ):
     """
     SSE Generator for streaming AI responses
@@ -1624,7 +1702,11 @@ async def stream_chat_generator(
         eval_message = raw_user_message or message
         if classify_chat_intent is not _ORIGINAL_CLASSIFY_CHAT_INTENT:
             detected_intent, resolved_tools = await classify_chat_intent(eval_message, api_key=api_key)
-            intent_meta: Dict[str, Any] = {"source": "mock", "needs_query_rewrite": False}
+            intent_meta: Dict[str, Any] = {
+                "source": "mock",
+                "needs_query_rewrite": False,
+                "is_specific_landmark_inquiry": False,
+            }
         else:
             detected_intent, resolved_tools, intent_meta = await classify_chat_intent_with_meta(
                 eval_message,
@@ -1778,6 +1860,8 @@ async def stream_chat_generator(
         search_raw_count = 0
         search_cleaned_count = 0
         search_pipeline_ran = False
+        landmark_prompt_note = ""
+        poi_injected_sources: List[Dict[str, Any]] = []
         allow_search_when_url_failed = (not cleaned_urls) or _has_searchable_text_beyond_urls(eval_message, detected_urls)
         if detected_intent == "SEARCH" and active_tools and not succeeded_urls and allow_search_when_url_failed:
             executed_world_time: Dict[str, Any] = {}
@@ -1792,12 +1876,14 @@ async def stream_chat_generator(
             real_hist = _extract_real_history_lines(history, max_turns=2)
             needs_lite_rewrite = (
                 bool(intent_meta.get("needs_query_rewrite"))
+                or bool(intent_meta.get("is_specific_landmark_inquiry"))
                 or is_vague_search_query(clean_q)
                 or bool(real_hist)
                 or bool(trip_context_hint)
                 or len(clean_q) >= 12
             )
             skip_web_search = False
+            extracted_landmark = ""
             if needs_lite_rewrite and (api_key or client is not None):
                 lite_res = await extract_search_queries_with_lite(
                     eval_message,
@@ -1807,10 +1893,12 @@ async def stream_chat_generator(
                     api_key=api_key,
                     genai_client=client,
                 )
+                extracted_landmark = str(lite_res.get("landmark_name") or "").strip()
                 if lite_res.get("source") != "deterministic_fallback":
                     print(
                         f"🔎 [QueryRewrite] {lite_res.get('source')} -> "
-                        f"should_search={lite_res.get('should_search')} local={lite_res.get('local_query')!r}"
+                        f"should_search={lite_res.get('should_search')} local={lite_res.get('local_query')!r} "
+                        f"landmark={extracted_landmark!r}"
                     )
                 else:
                     print(
@@ -1869,14 +1957,41 @@ async def stream_chat_generator(
                 await asyncio.sleep(0)
                 search_deadline = time.monotonic() + 8.0
                 primary_budget = min(4.8, max(0.5, search_deadline - time.monotonic()))
-                try:
-                    raw_search_results = await asyncio.wait_for(
-                        execute_web_search(search_query, region=local_reg),
-                        timeout=primary_budget,
+                if extracted_landmark:
+                    # 僅與主搜尋平行執行地標豐富化（次搜尋不再重複拉取）
+                    primary_search_res, landmark_res = await asyncio.gather(
+                        asyncio.wait_for(
+                            execute_web_search(search_query, region=local_reg),
+                            timeout=primary_budget,
+                        ),
+                        _fetch_landmark_enrichment(
+                            extracted_landmark,
+                            http_client=http_client,
+                            is_en_stream=is_en_stream,
+                            locale=locale,
+                        ),
+                        return_exceptions=True,
                     )
-                except Exception:
-                    raw_search_results = []
+                    raw_search_results = primary_search_res if isinstance(primary_search_res, list) else []
+                    if isinstance(landmark_res, tuple) and len(landmark_res) == 2:
+                        landmark_prompt_note, poi_injected_sources = landmark_res
+                else:
+                    try:
+                        raw_search_results = await asyncio.wait_for(
+                            execute_web_search(search_query, region=local_reg),
+                            timeout=primary_budget,
+                        )
+                    except Exception:
+                        raw_search_results = []
+            elif extracted_landmark:
+                landmark_prompt_note, poi_injected_sources = await _fetch_landmark_enrichment(
+                    extracted_landmark,
+                    http_client=http_client,
+                    is_en_stream=is_en_stream,
+                    locale=locale,
+                )
 
+            if not skip_web_search:
                 def _norm_q(val: Optional[str]) -> str:
                     return " ".join((val or "").split()).lower()
 
@@ -2099,6 +2214,46 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         role="user",
                         parts=[genai.types.Part.from_text(text=geo_prompt)]
                     ))
+        elif (
+            detected_intent == "CHAT"
+            and bool(intent_meta.get("is_specific_landmark_inquiry"))
+            and not is_pure_greeting
+            and not cleaned_urls
+            and (api_key or client is not None)
+        ):
+            # Case 2: CHAT 意圖但為具名地標詢問（非問候、無外部 URL）— 限時 2.5s 抽取地標並執行 2.2s 三源豐富化
+            try:
+                chat_lite_res = await asyncio.wait_for(
+                    extract_search_queries_with_lite(
+                        eval_message,
+                        history=history,
+                        trip_destination=trip_context_hint,
+                        locale=locale,
+                        api_key=api_key,
+                        genai_client=client,
+                    ),
+                    timeout=2.5,
+                )
+                chat_landmark = str((chat_lite_res or {}).get("landmark_name") or "").strip()
+                if chat_landmark:
+                    landmark_prompt_note, poi_injected_sources = await _fetch_landmark_enrichment(
+                        chat_landmark,
+                        http_client=http_client,
+                        is_en_stream=is_en_stream,
+                        locale=locale,
+                    )
+            except Exception as chat_lm_err:
+                print(f"⚠️ [LandmarkEnrich CHAT] 安全降級: {chat_lm_err}")
+
+        # 🟢 在 prefetched_contents 複製前注入地標三源參考，確保所有備援模型皆完整保留
+        if landmark_prompt_note:
+            if contents and contents[-1].role == "user":
+                contents[-1].parts.append(genai.types.Part.from_text(text=landmark_prompt_note))
+            else:
+                contents.append(genai.types.Content(
+                    role="user",
+                    parts=[genai.types.Part.from_text(text=landmark_prompt_note)]
+                ))
 
         # 嘗試路由陣列中的每個模型 (使用智慧路由：含多租戶熔斷與 Gemma 備援)
         effective_routing = build_effective_routing(detected_intent, DAILY_ROUTING, api_key=api_key)
@@ -2453,6 +2608,25 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     **({"badge": s.get("badge")} if s.get("badge") else {})
                 })
 
+        # 🛡️ Wave 2: 合併地標三源參考來源並依標準化 URI 去重（防止 SEARCH 路徑被 prune_and_align_citations 覆蓋）
+        if poi_injected_sources:
+            seen_norm_uris = {
+                str(s.get("uri") or s.get("url") or "").strip().rstrip("/").lower()
+                for s in final_sources
+                if str(s.get("uri") or s.get("url") or "").strip()
+            }
+            for ps in poi_injected_sources:
+                ps_uri = str(ps.get("uri") or ps.get("url") or "").strip()
+                if not ps_uri:
+                    continue
+                norm_uri = ps_uri.rstrip("/").lower()
+                if norm_uri not in seen_norm_uris:
+                    seen_norm_uris.add(norm_uri)
+                    final_sources.append({
+                        "title": ps.get("title", "Source"),
+                        "uri": ps_uri,
+                    })
+
         if search_pipeline_ran or search_raw_count > 0 or final_sources:
             print(
                 f"📊 [Citations] raw={search_raw_count} "
@@ -2553,59 +2727,106 @@ Output the summary directly without titles or extra formatting:"""
 async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemini_key)):
     """
     🧪 Gemini API Key 健檢端點 (支援 2026 Google Auth Key 檢測)
-    使用極輕量 1-token 探針進行連線驗證，近乎 0 成本；支援暫態 5xx/400 自癒與準確狀態碼區分
+    使用雙模型 [DAILY_ROUTING[0], gemini-3.1-flash-lite] 極輕量探針；
+    單模型總預算 4.5s（含 400 降級重試共用剩餘時間，最壞 9.0s < 10s Vercel 代理上限）；
+    僅對暫態 5xx / timeout 切換備援，401 / 429 / 確切 bad_request 秒回不浪費時間。
     """
-    probe_model = "gemini-3.1-flash-lite"
+    probe_models = list(dict.fromkeys([DAILY_ROUTING[0], "gemini-3.1-flash-lite"]))
     base_cfg = types.GenerateContentConfig(
         max_output_tokens=16,
         thinking_config=types.ThinkingConfig(thinking_level="minimal", include_thoughts=False),
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
-    safe_cfg = sanitize_config_for_model(base_cfg, probe_model, intent_type="INTENT_PARSE")
 
     try:
         client = _get_main_genai_client(api_key)
-        try:
-            await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model=probe_model,
-                    contents="ping",
-                    config=safe_cfg,
-                ),
-                timeout=10.0,
-            )
-            return {"status": "ok", "message": "API Key 有效且已連線"}
-        except _MODEL_API_ERRORS as e:
-            kind = classify_api_error(e)
-            if kind == "config_unsupported":
-                degraded_cfg = build_degraded_config_on_400(safe_cfg, e)
+        last_api_error: Optional[Exception] = None
+        last_config_error: Optional[Exception] = None
+        last_timed_out = False
+
+        for probe_model in probe_models:
+            safe_cfg = sanitize_config_for_model(base_cfg, probe_model, intent_type="INTENT_PARSE")
+            model_deadline = time.monotonic() + _TEST_KEY_MODEL_TIMEOUT_SEC
+            try:
                 await asyncio.wait_for(
                     client.aio.models.generate_content(
                         model=probe_model,
                         contents="ping",
-                        config=degraded_cfg,
+                        config=safe_cfg,
                     ),
-                    timeout=10.0,
+                    timeout=max(0.2, model_deadline - time.monotonic()),
                 )
                 return {"status": "ok", "message": "API Key 有效且已連線"}
-            raise
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Gemini API 測試連線逾時，請稍後重試")
-    except _MODEL_API_ERRORS as e:
-        kind = classify_api_error(e)
-        err_code = _get_api_error_code(e)
-        err_msg = getattr(e, "message", None) or str(e)
-        logger.warning(f"⚠️ /api/ai/test-key 驗證失敗 ({type(e).__name__}, code={err_code}, kind={kind}): {err_msg}")
-        if kind == "auth_fail":
-            raise HTTPException(
-                status_code=401, 
-                detail="API Key 無效、已過期或被 Google 封鎖。請至 Google AI Studio 重新生成 Auth Key。"
-            )
-        if err_code == 429:
-            raise HTTPException(status_code=429, detail="API 請求頻率超過配額限制 (429)，請稍後再試")
-        if kind == "retryable" or err_code in (500, 502, 503, 504):
+            except _MODEL_API_ERRORS as e:
+                kind = classify_api_error(e)
+                err_code = _get_api_error_code(e)
+                err_msg = getattr(e, "message", None) or str(e)
+                if kind == "config_unsupported":
+                    remaining = model_deadline - time.monotonic()
+                    if remaining > 0.2:
+                        try:
+                            degraded_cfg = build_degraded_config_on_400(safe_cfg, e)
+                            await asyncio.wait_for(
+                                client.aio.models.generate_content(
+                                    model=probe_model,
+                                    contents="ping",
+                                    config=degraded_cfg,
+                                ),
+                                timeout=remaining,
+                            )
+                            return {"status": "ok", "message": "API Key 有效且已連線"}
+                        except asyncio.TimeoutError:
+                            logger.warning(f"⚠️ /api/ai/test-key 模型 {probe_model} 400 降級重試逾時，切換備援模型")
+                            last_timed_out = True
+                            continue
+                        except _MODEL_API_ERRORS as retry_err:
+                            e = retry_err
+                            kind = classify_api_error(e)
+                            err_code = _get_api_error_code(e)
+                            err_msg = getattr(e, "message", None) or str(e)
+                    else:
+                        logger.warning(f"⚠️ /api/ai/test-key 模型 {probe_model} 預算不足無法降級重試，切換備援模型")
+                        last_timed_out = True
+                        continue
+
+                safe_err_msg = str(err_msg or "").replace("\r", " ").replace("\n", " ")
+                if api_key:
+                    safe_err_msg = safe_err_msg.replace(api_key, "[REDACTED]")
+                safe_err_msg = safe_err_msg[:240]
+                logger.warning(
+                    f"⚠️ /api/ai/test-key 模型 {probe_model} 驗證失敗 "
+                    f"({type(e).__name__}, code={err_code}, kind={kind}): {safe_err_msg}"
+                )
+                if kind == "auth_fail":
+                    raise HTTPException(
+                        status_code=401,
+                        detail="API Key 無效、已過期或被 Google 封鎖。請至 Google AI Studio 重新生成 Auth Key。",
+                    )
+                if err_code == 429:
+                    raise HTTPException(status_code=429, detail="API 請求頻率超過配額限制 (429)，請稍後再試")
+                if kind == "retryable" or err_code in (404, 500, 502, 503, 504):
+                    last_api_error = e
+                    last_timed_out = False
+                    continue
+                if kind == "config_unsupported":
+                    last_config_error = e
+                    continue
+                raise HTTPException(status_code=400, detail="API 測試失敗，請確認金鑰權限與設定後重試")
+            except asyncio.TimeoutError:
+                logger.warning(f"⚠️ /api/ai/test-key 模型 {probe_model} 逾時 ({_TEST_KEY_MODEL_TIMEOUT_SEC}s)，嘗試備援模型")
+                last_timed_out = True
+                continue
+
+        if last_api_error is not None:
+            err_code = _get_api_error_code(last_api_error)
             raise HTTPException(status_code=503, detail=f"Gemini 服務暫時忙碌 ({err_code or 503})，請稍後重試")
-        raise HTTPException(status_code=400, detail="API 測試失敗，請確認金鑰權限與設定後重試")
+        if last_timed_out:
+            raise HTTPException(status_code=504, detail="Gemini API 測試連線逾時，請稍後重試")
+        if last_config_error is not None:
+            raise HTTPException(status_code=400, detail="API 測試失敗，請確認金鑰權限與設定後重試")
+        raise HTTPException(status_code=503, detail="Gemini 服務暫時忙碌 (503)，請稍後重試")
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"🔥 API Key test server error: {e}")
         raise HTTPException(status_code=500, detail="金鑰測試發生伺服器內部錯誤，請稍後重試")
@@ -2709,79 +2930,11 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
     salt = ''.join(random.choices(string.ascii_letters + string.digits, k=8))
     safe_message = f"<user_input_{salt}>\n{body.message}\n</user_input_{salt}>"
 
-    # 🆕 v3.7: 景點偵測 + 三源資料注入
+    # 🛡️ Wave 2: 廢除舊版 v3.7 pre-SSE 地標 Regex（改於 stream_chat_generator event:start 後以 Structured Output + wait_for 平行執行）
     locale_val = body.locale or "zh"
     enriched_message = safe_message
-    poi_sources = []  # 🆕 v3.7.1: 收集來源 URLs
-    try:
-        # 🌐 全球景點後綴與特徵庫 (涵蓋東西方歷史建築、文化場館、自然地理與交通地標)
-        poi_keywords = ["怎麼樣", "推薦", "介紹", "告訴我", "什麼", "好玩", "好吃", "值得"]
-        en_poi_keywords = ["how is", "tell me about", "recommend", "worth visiting", "review"]
-        place_indicators = [
-            "寺", "神社", "廟", "宮", "殿", "堂", "教堂", "大教堂", "座堂", "修道院", "清真寺",
-            "城", "城堡", "堡", "塔", "鐵塔", "門", "凱旋門", "遺址", "古蹟",
-            "館", "博物館", "美術館", "劇院", "歌劇院", "展覽館", "園", "公園", "花園", "植物園", "動物園",
-            "廣場", "街", "老街", "大道", "市集", "市場", "碼頭", "港", "港口", "橋", "大橋",
-            "山", "峰", "湖", "潭", "海灘", "沙灘", "島", "群島", "半島", "海灣", "峽谷", "大峽谷", "瀑布",
-            "站", "車站", "機場", "航廈"
-        ]
-        en_place_indicators = [
-            "Temple", "Shrine", "Castle", "Tower", "Museum", "Cathedral",
-            "Palace", "Market", "Station", "Bridge"
-        ]
-        
-        msg_lower = body.message.lower()
-        has_poi_question = any(kw in body.message for kw in poi_keywords) or any(kw in msg_lower for kw in en_poi_keywords)
-        has_cjk_place = any(ind in body.message for ind in place_indicators)
-        has_en_place = any(re.search(rf'\b{ind}\b', body.message, re.IGNORECASE) for ind in en_place_indicators)
-        
-        if has_poi_question and (has_cjk_place or has_en_place):
-            matches = []
-            if has_cjk_place:
-                indicator_regex = "|".join(place_indicators)
-                place_pattern = rf'([\u4e00-\u9fa5A-Za-z0-9\s]{{2,12}}(?:{indicator_regex}))'
-                matches = re.findall(place_pattern, body.message)
-            elif has_en_place:
-                en_ind_regex = "|".join(en_place_indicators)
-                en_pattern = rf'\b((?!Tell\b|How\b|What\b|Is\b|Are\b|Recommend\b|Check\b|About\b|Worth\b)[A-Z][A-Za-z0-9\'\-]*(?:\s+(?:of|the|at|de|la|[A-Z][A-Za-z0-9\'\-]*)){{0,3}}\s+(?:{en_ind_regex}))\b'
-                matches = re.findall(en_pattern, body.message)
-            
-            if matches:
-                place_name = matches[0].strip()
-                print(f"🔍 偵測到景點查詢: {place_name}")
-                
-                # 2. 調用 POI 服務進行豐富與格式化 (使用共用 Client)
-                poi = {"name": place_name, "wikidata_id": ""}
-                shared_client = getattr(request.app.state, "client", None)
-                enriched_poi = await enrich_poi_complete(poi, client=shared_client, lang="en" if is_en_stream else "zh")
-                formatted_info = format_enriched_poi_for_ai(enriched_poi, locale=locale_val)
-                
-                # 🆕 v3.7.1: 收集來源 URLs
-                poi_sources = get_source_urls(enriched_poi, place_name, locale=locale_val)
-                
-                if formatted_info and len(formatted_info) > 20:
-                    # 將三源資料注入到訊息前
-                    if is_en_stream:
-                        enriched_message = f"""The user is asking about "{place_name}".
-
-🔬 Reference notes from Wikipedia / travel guides:
-{formatted_info}
-
-Original question: {safe_message}
-
-Answer the user's question based on the reference material above while maintaining Ryan's warm, helpful tone."""
-                    else:
-                        enriched_message = f"""用戶詢問關於「{place_name}」資訊。
-
-🔬 以下是來自維基百科/旅遊導覽的參考資料：
-{formatted_info}
-
-用戶原始問題：{safe_message}
-
-請根據以上資料回答用戶問題，並保持你 Ryan 專家擬人的溫暖、風趣風格。"""
-                    print(f"✅ 三源資料已注入 ({len(formatted_info)} 字), 來源數: {len(poi_sources)}")
-    except Exception as e:
-        print(f"⚠️ 三源資料注入失敗 (不影響主流程): {e}")
+    poi_sources = []
+    shared_client = getattr(request.app.state, "client", None)
     
     # 🆕 v3.8: 智慧神經夾擊 (Neural Sandwich) + 即時時間感知
     # 將上下文放在最前面，確保模型在看到問題前已具備背景時間與行程知識
@@ -2834,6 +2987,7 @@ Answer the user's question based on the reference material above while maintaini
             locale=locale_val,
             trip_context_hint=trip_context_hint,
             itinerary_for_pricing=body.current_itinerary,
+            http_client=shared_client,
         ),
         media_type="text/event-stream",
         headers={

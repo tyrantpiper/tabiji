@@ -73,7 +73,7 @@ export function AppClientLayer() {
             if (client) {
                 const channel = client.channel(`user-sync:${currentUuid}`);
                 channel.on("broadcast", { event: "CREDENTIAL_ROTATED" }, () => {
-                    fetchLatestRecoveryKey().catch(() => {});
+                    fetchLatestRecoveryKey({ force: true }).catch(() => {});
                 }).subscribe();
                 activeUuid = currentUuid;
                 channelCleanup = () => {

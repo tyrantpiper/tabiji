@@ -5,11 +5,13 @@ Handles AI-driven workflows for receipt parsing, financial actuary, and trip gen
 Optimized for toolchain stability and financial nomenclature.
 """
 
+import anyio
 import binascii
 import inspect
 import json
 import asyncio
 import base64
+import time
 import uuid
 import httpx
 import io
@@ -1067,25 +1069,41 @@ async def generate_trip_stream(
     producer_task = asyncio.create_task(_worker())
 
     async def sse_event_generator():
+        last_heartbeat = time.monotonic()
         try:
             # 立即送出探針封包，強制中繼代理人與 Cloudflare 停用緩衝
             yield ": connected\n\n"
             while True:
+                if await request.is_disconnected():
+                    producer_task.cancel()
+                    break
                 try:
-                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=10.0)
+                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=2.0)
                     if event_type is None:
                         break
+                    last_heartbeat = time.monotonic()
                     yield f"event: {event_type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 except asyncio.TimeoutError:
-                    # 10s 保活心跳：獨立註解與 ping 事件幀，重置 Cloudflare 100s Idle 計時器
-                    yield ": keep-alive\n\n"
-                    yield "event: ping\ndata: {\"status\":\"waiting\"}\n\n"
+                    if await request.is_disconnected():
+                        producer_task.cancel()
+                        break
+                    now = time.monotonic()
+                    if now - last_heartbeat >= 10.0:
+                        last_heartbeat = now
+                        # 10s 保活心跳：獨立註解與 ping 事件幀，重置 Cloudflare 100s Idle 計時器
+                        yield ": keep-alive\n\n"
+                        yield "event: ping\ndata: {\"status\":\"waiting\"}\n\n"
         except asyncio.CancelledError:
             producer_task.cancel()
             raise
         finally:
             if not producer_task.done():
                 producer_task.cancel()
+            with anyio.CancelScope(shield=True):
+                try:
+                    await asyncio.wait_for(producer_task, timeout=1.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                    pass
 
     headers = {
         "Content-Type": "text/event-stream",

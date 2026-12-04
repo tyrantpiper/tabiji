@@ -1,0 +1,47 @@
+[
+  {
+    "id": "backend/main.py:pre_sse_landmark_regex_and_ttfb_blocking",
+    "file_path": "backend/main.py",
+    "start_line": 2712,
+    "end_line": 2786,
+    "severity": "high",
+    "attack_vector": "pre_sse_regex_false_positive_and_ttfb_blocking",
+    "hypothesis": "chat_stream executes a pre-SSE substring regex over broad single-character suffixes (like '門') and awaits unbounded enrich_poi_complete() before yielding SSE event:start, causing generic queries such as '台北最熱門景點推薦' to misfire and block TTFB for >4s."
+  },
+  {
+    "id": "backend/main.py:test_key_single_model_5xx_and_timeout_budget",
+    "file_path": "backend/main.py",
+    "start_line": 2551,
+    "end_line": 2612,
+    "severity": "high",
+    "attack_vector": "single_model_probe_outage_and_proxy_timeout",
+    "hypothesis": "POST /api/ai/test-key probes only a single hardcoded model ('gemini-3.1-flash-lite') with a 10s timeout (20s on 400 degraded retry), causing transient single-model 503 outages to surface as HTTP 5xx and risking Vercel 10s proxy timeout instead of bounded dual-model fallback (<10s total)."
+  },
+  {
+    "id": "backend/routers/ai.py:generate_trip_stream_disconnect_and_unshielded_cleanup",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1067,
+    "end_line": 1096,
+    "severity": "medium",
+    "attack_vector": "orphan_producer_task_and_unshielded_cancellation",
+    "hypothesis": "sse_event_generator in generate_trip_stream waits up to 10s on queue.get() without polling request.is_disconnected() and cancels producer_task in finally without awaiting completion inside anyio.CancelScope(shield=True), risking lingering background generation after client disconnect."
+  },
+  {
+    "id": "backend/routers/sample_trip.py:sample_trip_null_public_id_and_constant_mutation_risk",
+    "file_path": "backend/routers/sample_trip.py",
+    "start_line": 28,
+    "end_line": 47,
+    "severity": "medium",
+    "attack_vector": "missing_public_id_and_shared_dict_mutation",
+    "hypothesis": "SAMPLE_TRIP_META hardcodes public_id as None and is inserted directly without shallow-copying a fresh generate_public_id(), leaving seeded sample trips without public_id and creating UNIQUE INDEX 23505 collision risk if mutated in place."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:query_rewrite_missing_landmark_slot",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 615,
+    "end_line": 705,
+    "severity": "medium",
+    "attack_vector": "unstructured_landmark_extraction_and_branch_drop",
+    "hypothesis": "extract_search_queries_with_lite does not parse or sanitize a structured landmark_name slot and early-returns without landmark metadata on should_search=False or empty local_query branches."
+  }
+]
