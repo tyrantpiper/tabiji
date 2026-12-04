@@ -1,12 +1,12 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-03T15:40:00Z",
+  "last_audit_date": "2026-12-04T11:45:24Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 489,
-    "audited_targets": 489,
+    "total_targets": 491,
+    "audited_targets": 491,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 249,
+    "remediated_vulnerabilities": 251,
     "dismissed_hypotheses": 187
   },
   "targets": [
@@ -6325,6 +6325,39 @@
       "validator_details": "Verified by Mantis Block G pytest/Vitest/next build --webpack and independent Security Sentinel runner.py --mode fast (DISMISSED post-patch): deep-copied SAMPLE_TRIP_META with unique generate_public_id() per seed without mutating constant, unified /api/health/deep timeout to _DEEP_HEALTH_DB_TIMEOUT_SEC = 3.5 across all 3 sites, added PII-free single-line empty_results diagnostic warn in cloudflare/search-proxy/worker.js, added static PPR-safe robots.ts/sitemap.ts (zero new Date()) + apple-touch-icon.png, and surgically bumped cross-spawn 7.0.6 -> 7.1.2 in frontend/package-lock.json while preserving maplibre-gl 6.9.0 & tailwind-merge 3.7.0.",
       "remediated_at": "2026-12-03T15:40:00Z",
       "resolution": "docs/security/history/patches/patch_candidate_wave2_2026-12-03.diff"
+    },
+    {
+      "id": "backend/services/model_manager.py:wave3_track3_diagnosis_keyword_false_positive_and_input_bounds",
+      "target_type": "backend_intent_classifier",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "intent_classification_hijack_and_unbounded_input",
+        "en_substring_boundary_misfire",
+        "null_non_string_attribute_error",
+        "polynomial_regex_redos",
+        "transport_booking_and_medical_false_positive"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave3_track3_diagnosis.md",
+      "validator_details": "Pre-patch CONFIRMED by independent Security Sentinel runner.py --mode fast + Phase 0 isolated worktree Red proof (37 benign PASS / 138 exploit FAIL, RC=1) and verified DISMISSED across final post-patch runner.py --mode fast rounds (2/2 + 4/4 DISMISSED, 0 CONFIRMED / 0 INCONCLUSIVE) + 271-case Mantis Block G pytest suite (1,300/1,300 full backend pass): removed overly broad bare keywords while preserving DIAGNOSIS_KEYWORDS export, added \\b...\\b + product-noun negative lookahead _DIAGNOSIS_EN_BOUNDARY_RE, guarded medical checkup/diagnosis (_DIAGNOSIS_EN_MEDICAL_CONTEXT_RE & Chinese non-medical 診斷), introduced zero-unbounded-quantifier linear O(N) _DIAGNOSIS_SCOPED_RE rejecting flight/train/hotel itineraries, noun 'review of/for itinerary app', 好不好走/開/拍/訂/搶, tour time/price tail lookups, and decimal Day 2.5 while accurately routing ZH/EN day & multi-city checkups (incl. 'Day 2 排得怎麼樣？', 'How does my Day 2 itinerary look?', 'Check my Kyoto & Osaka itinerary'), and enforced isinstance-first type guard + [:500].strip().lower() truncation (12x 50K ReDoS stress 0.614ms).",
+      "remediated_at": "2026-12-04T11:45:24Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave3_track3_2026-12-04.diff"
+    },
+    {
+      "id": "backend/main.py:wave3_track3_chat_stream_diagnosis_prompt_bypass",
+      "target_type": "backend_api_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "cross_intent_system_prompt_pollution",
+        "fast_path_priority_bypass",
+        "dead_import_drift",
+        "stage2_diagnosis_e2e_handoff"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave3_track3_diagnosis.md",
+      "validator_details": "Pre-patch CONFIRMED by independent Security Sentinel runner.py --mode fast + Phase 0 isolated worktree Red proof (RC=1) and verified DISMISSED across final post-patch runner.py --mode fast rounds (2/2 + 4/4 DISMISSED) + FastAPI TestClient & stream_chat_generator Stage 2 E2E Mantis Block G suite: removed 'or detect_diagnosis_intent(body.message)' bypass at main.py:2962 and unused import at main.py:74 so chat_stream relies strictly on fast_intent == 'DIAGNOSIS' as single source of truth (preserving Steps 1-4 priority for REMOVE_ITINERARY/SEARCH/URL while stream_chat_generator:1747 dynamically injects Stage 2 DIAGNOSIS prompts exactly once).",
+      "remediated_at": "2026-12-04T11:45:24Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave3_track3_2026-12-04.diff"
     }
   ],
   "known_design_intents": {

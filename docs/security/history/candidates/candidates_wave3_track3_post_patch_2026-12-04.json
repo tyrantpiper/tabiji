@@ -1,0 +1,38 @@
+[
+  {
+    "id": "backend/services/model_manager.py:wave3_track3_post_patch_redos_and_bounds_adversarial",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 805,
+    "end_line": 865,
+    "severity": "high",
+    "attack_vector": "polynomial_regex_redos_and_malformed_input",
+    "hypothesis": "Verify whether _DIAGNOSIS_EN_BOUNDARY_RE, _DIAGNOSIS_EN_GENERIC_CHECKUP_RE, _DIAGNOSIS_EN_MEDICAL_CONTEXT_RE, _DIAGNOSIS_SCOPED_RE, or detect_diagnosis_intent contain any unbounded regex quantifier causing polynomial ReDoS, or fail to safely return False on None/non-string/overlong inputs."
+  },
+  {
+    "id": "backend/services/model_manager.py:wave3_track3_post_patch_en_fp_adversarial",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 792,
+    "end_line": 865,
+    "severity": "high",
+    "attack_vector": "en_false_positive_intent_hijack",
+    "hypothesis": "Verify whether detect_diagnosis_intent still falsely returns True for English non-diagnosis queries: 'Check my flight itinerary', 'Write a review for an itinerary app', 'I need a medical checkup in Tokyo', or 'Check my Day 2.5 budget'."
+  },
+  {
+    "id": "backend/services/model_manager.py:wave3_track3_post_patch_zh_fp_adversarial",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 782,
+    "end_line": 865,
+    "severity": "high",
+    "attack_vector": "zh_false_positive_intent_hijack",
+    "hypothesis": "Verify whether detect_diagnosis_intent still falsely returns True for Chinese non-diagnosis queries: '請問東京哪裡可以開英文診斷書？', '這條登山路線好不好走？', or '幫我看一下第 2 天行程幾點集合'."
+  },
+  {
+    "id": "backend/main.py:wave3_track3_post_patch_diagnosis_ssot_adversarial",
+    "file_path": "backend/main.py",
+    "start_line": 2955,
+    "end_line": 2972,
+    "severity": "high",
+    "attack_vector": "cross_intent_prompt_pollution_or_stage2_regression",
+    "hypothesis": "Review chat_stream lines 2955-2972 for any remaining cross-intent system prompt pollution when fast_intent is REMOVE_ITINERARY, SEARCH, CHAT, or None, or any unhandled exception when body.message is unusual."
+  }
+]

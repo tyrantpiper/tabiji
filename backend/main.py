@@ -71,7 +71,7 @@ from supabase import create_client
 from services.geocode_service import HTTPX_CLIENT
 from services.model_manager import (
     call_with_fallback, call_verifier, call_extraction, 
-    detect_diagnosis_intent, sanitize_config_for_model,
+    sanitize_config_for_model,
     build_effective_routing, record_model_error, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
     enforce_strict_alternating_turns,
     classify_api_error, get_cached_client, close_all_cached_clients, extract_clean_response_text,
@@ -2959,7 +2959,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
     fast_intent = _fast_path_classify(body.message)
     diagnosis_prompt = (
         get_diagnosis_prompt(locale_val)
-        if (fast_intent == "DIAGNOSIS" or detect_diagnosis_intent(body.message))
+        if fast_intent == "DIAGNOSIS"
         else None
     )
     

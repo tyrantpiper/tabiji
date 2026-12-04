@@ -1,0 +1,20 @@
+[
+  {
+    "id": "backend/services/model_manager.py:wave3_track3_diagnosis_keyword_false_positive_and_input_bounds",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 780,
+    "end_line": 865,
+    "severity": "high",
+    "attack_vector": "intent_classification_hijack_and_unbounded_input",
+    "hypothesis": "detect_diagnosis_intent performs unguarded message.lower() (raising AttributeError on None/non-string input) and unbounded substring matching against overly broad keywords ('怎麼樣', '好不好', '幫我看', '評估', '有什麼建議', 'review', 'suggestions', 'any recommendations') without English word boundaries, causing landmark and general queries such as '淺草寺怎麼樣？', '一蘭拉麵好不好吃？', 'Write a review of Senso-ji', and 'spacing' to be misrouted as DIAGNOSIS while missing scoped day/itinerary phrases such as 'Check my itinerary' and 'Check my Tokyo itinerary'."
+  },
+  {
+    "id": "backend/main.py:wave3_track3_chat_stream_diagnosis_prompt_bypass",
+    "file_path": "backend/main.py",
+    "start_line": 2950,
+    "end_line": 2975,
+    "severity": "high",
+    "attack_vector": "cross_intent_system_prompt_pollution",
+    "hypothesis": "chat_stream computes diagnosis_prompt using (fast_intent == 'DIAGNOSIS' or detect_diagnosis_intent(body.message)), bypassing _fast_path_classify Steps 1-4 priority checks so that REMOVE_ITINERARY, strong SEARCH, and URL requests containing diagnosis terms still inject get_diagnosis_prompt into system_instruction."
+  }
+]

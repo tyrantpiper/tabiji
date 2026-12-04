@@ -1,0 +1,127 @@
+diff --git a/backend/main.py b/backend/main.py
+index 2689e39..2f6da3c 100644
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -71,7 +71,7 @@ from supabase import create_client
+ from services.geocode_service import HTTPX_CLIENT
+ from services.model_manager import (
+     call_with_fallback, call_verifier, call_extraction, 
+-    detect_diagnosis_intent, sanitize_config_for_model,
++    sanitize_config_for_model,
+     build_effective_routing, record_model_error, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
+     enforce_strict_alternating_turns,
+     classify_api_error, get_cached_client, close_all_cached_clients, extract_clean_response_text,
+@@ -2959,7 +2959,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
+     fast_intent = _fast_path_classify(body.message)
+     diagnosis_prompt = (
+         get_diagnosis_prompt(locale_val)
+-        if (fast_intent == "DIAGNOSIS" or detect_diagnosis_intent(body.message))
++        if fast_intent == "DIAGNOSIS"
+         else None
+     )
+     
+diff --git a/backend/services/model_manager.py b/backend/services/model_manager.py
+index ba1b90b..1d6d792 100644
+--- a/backend/services/model_manager.py
++++ b/backend/services/model_manager.py
+@@ -780,22 +780,88 @@ def __reset_client_cache_for_testing() -> None:
+ # ═══════════════════════════════════════════════════════════════
+ 
+ # --- 診斷意圖偵測關鍵字 ---
+-DIAGNOSIS_KEYWORDS = [
+-    "行程建議", "好不好", "順不順", "會不會太趕", "來得及嗎",
+-    "這樣排", "幫我看", "診斷", "健檢", "評估", "分析這個行程",
+-    "路線順嗎", "時間夠嗎", "會太累嗎", "能遍完嗎",
+-    "有什麼建議", "要調整嗎", "怎麼樣",
+-    # English diagnosis keywords (Bilingual support)
+-    "makes sense", "check itinerary", "review", "diagnosis", "checkup",
+-    "too rushed", "pacing", "suggestions", "feasible", "rate my trip",
+-    "is this route", "enough time", "too tiring", "any recommendations"
++_DIAGNOSIS_KEYWORDS_ZH = [
++    "行程建議", "順不順", "會不會太趕", "來得及嗎",
++    "這樣排", "幫我看行程", "幫我看這行程", "幫我看一下行程",
++    "幫我看看行程", "幫我看看這行程",
++    "行程診斷", "健檢",
++    "分析這個行程", "分析行程", "評估行程", "評估這個行程", "評估這行程",
++    "路線順嗎", "時間夠嗎", "會太累嗎", "能遍完嗎", "行程能逛完嗎", "這樣能逛完嗎",
++    "行程怎麼樣", "這樣安排怎麼樣", "路線怎麼樣", "要調整嗎",
+ ]
++_DIAGNOSIS_KEYWORDS_EN = [
++    "makes sense", "check itinerary", "check my itinerary", "check this itinerary", "check our itinerary",
++    "review my itinerary", "review this itinerary", "review our itinerary",
++    "review my trip", "review this trip", "review our trip",
++    "evaluate my itinerary", "evaluate my trip", "evaluate this trip", "evaluate our trip",
++    "rate my itinerary", "rate this itinerary", "rate our itinerary",
++    "rate my trip", "rate this trip", "rate our trip",
++    "diagnosis", "checkup", "too rushed", "pacing",
++    "itinerary suggestions", "feasible",
++    "is this route", "enough time", "too tiring",
++]
++DIAGNOSIS_KEYWORDS = _DIAGNOSIS_KEYWORDS_ZH + _DIAGNOSIS_KEYWORDS_EN
++
++_DIAGNOSIS_EN_DIRECT_KEYWORDS = [
++    kw for kw in _DIAGNOSIS_KEYWORDS_EN if kw not in ("diagnosis", "checkup")
++]
++_DIAGNOSIS_EN_BOUNDARY_RE = re.compile(
++    r"\b(?:" + "|".join(re.escape(kw) for kw in _DIAGNOSIS_EN_DIRECT_KEYWORDS) + r")\b"
++    r"(?![ \t]{1,4}(?:app|website|site|tool|planner|template|blog|guide|tour|builder|generator|software|prices?|cost)\b)",
++    re.IGNORECASE,
++)
++_DIAGNOSIS_EN_GENERIC_CHECKUP_RE = re.compile(r"\b(?:diagnosis|checkup)\b", re.IGNORECASE)
++_DIAGNOSIS_EN_MEDICAL_CONTEXT_RE = re.compile(
++    r"\b(?:medical|doctor|hospital|clinic|dental|physical|symptom|symptoms|illness|sick|fever|injury)\b"
++    r"|(?<!itinerary )(?<!schedule )(?<!route )(?<!trip )\bhealth[ \t]{1,4}(?:checkup|diagnosis)\b",
++    re.IGNORECASE,
++)
++
++_ZH_DAY_REF = r"(?:(?<![a-z])day[ \t]{0,4}\d{1,3}(?!\d)|第[ \t]{0,4}(?:\d{1,3}|[一二三四五六七八九十]{1,2})[ \t]{0,4}天)"
++_ZH_HAOBUHAO = r"好不好(?![吃玩用看喝找買逛走開拍訂搶停搭坐住睡約])"
++_ZH_END_PUNCT = r"[?.!？！。」~～]{0,4}"
++_EN_SENTENCE_END = r"(?:[ \t]{0,4}(?:[?!]|\.(?!\d))|$)"
++_EN_DAY_TAIL = (
++    r"day[ \t]{0,4}\d{1,3}(?!\d)"
++    rf"(?:[ \t]{{1,4}}(?:itinerary|schedule)\b|(?:[ \t]{{0,4}},?[ \t]{{0,4}}please)?{_EN_SENTENCE_END})"
++)
++_EN_SCOPED_ITINERARY = (
++    r"(?:(?!(?:flights?|airlines?|trains?|bus(?:es)?|rail|ferry|hotels?|bookings?|tickets?|reservations?|confirmations?|boarding)\b)"
++    r"[a-z0-9&-]{1,20}[ \t]{1,4}){0,4}itinerary\b"
++    r"(?![ \t]{1,4}(?:app|website|site|tool|planner|template|blog|guide|tour|builder|generator|software|prices?|cost)\b)"
++)
++
++_ZH_NON_DIAG_TAIL = r"(?![ \t]{0,4}(?:幾點|多少錢|價格|票價|費用|怎麼買|怎麼訂|怎麼走|怎麼去|在哪裡|集合|出發))"
++
++# 🛡️ 有界線性 O(N) 語境診斷守衛（全數重複皆採固定小上界，零無界量詞，杜絕多項式 ReDoS 與 CodeQL 告警）
++_DIAGNOSIS_SCOPED_RE = re.compile(
++    r"(?:"
++    rf"(?:行程|路線|這樣安排|的安排)(?:[ \t]{{0,4}}(?:排得|安排得))?[ \t]{{0,4}}(?:怎麼樣|{_ZH_HAOBUHAO}|有什麼建議|(?:幫我看看|幫我看一下|幫我看(?![看一])|評估一下|評估(?!一下)|分析一下|分析(?!一下)){_ZH_NON_DIAG_TAIL})|"
++    r"(?<!醫療|醫院|醫生|醫師|診所|門診)診斷(?!書|證明|費|結果|報告)|"
++    rf"{_ZH_DAY_REF}(?:[ \t]{{0,4}}(?:這樣|的?(?:行程|安排|路線)))?(?:[ \t]{{0,4}}(?:排得|安排得))?[ \t]{{0,4}}(?:(?:怎麼樣|{_ZH_HAOBUHAO})(?=[ \t]{{0,4}}(?:[?.!？！。」~～,，；]|$|[嗎呢吧呀啊]))|(?:幫我看(?:看|一下)?|評估(?:一下)?|有什麼建議)(?:[ \t]{{0,4}}[嗎呢吧呀啊])?[ \t]{{0,4}}{_ZH_END_PUNCT}$)|"
++    rf"(?:幫我看(?:看|一下)?|評估(?:一下)?|分析(?:一下)?)(?:[ \t]{{0,4}}(?:這趟|這個|這份|我的))?[ \t]{{0,4}}(?:{_ZH_DAY_REF}(?:[ \t]{{0,4}}的?(?:行程|安排|路線){_ZH_NON_DIAG_TAIL}|(?:[ \t]{{0,4}}[嗎呢吧呀啊])?[ \t]{{0,4}}{_ZH_END_PUNCT}$)|(?:[\u4e00-\u9fffA-Za-z0-9][ \t]?){{0,6}}行程{_ZH_NON_DIAG_TAIL})|"
++    rf"\b(?:review|evaluate)\b(?:(?:[ \t]{{1,4}}(?:my|our|this))?[ \t]{{1,4}}{_EN_DAY_TAIL}|[ \t]{{1,4}}(?:my|our|this)[ \t]{{1,4}}{_EN_SCOPED_ITINERARY})|"
++    rf"\b(?:check|rate)\b[ \t]{{1,4}}(?:my|our|this)[ \t]{{1,4}}(?:{_EN_DAY_TAIL}|{_EN_SCOPED_ITINERARY})|"
++    rf"\bhow[ \t]{{1,4}}(?:is|does)[ \t]{{1,4}}(?:(?:(?:my|our|this)[ \t]{{1,4}})?day[ \t]{{0,4}}\d{{1,3}}(?!\d)(?:[ \t]{{1,4}}(?:itinerary|schedule|plan))?|(?:my|our|this)[ \t]{{1,4}}(?:itinerary|route))(?:[ \t]{{1,4}}(?:look|looking)(?:[ \t]{{1,4}}so[ \t]{{1,4}}far)?)?{_EN_SENTENCE_END}"
++    r")",
++    re.IGNORECASE,
++)
+ 
+ 
+ def detect_diagnosis_intent(message: str) -> bool:
+-    """偵測是否為行程診斷請求"""
+-    message_lower = message.lower()
+-    return any(kw in message_lower for kw in DIAGNOSIS_KEYWORDS)
++    """偵測是否為行程診斷請求（具空值守衛、500 字元截斷、英文詞邊界與有界線性語境防護）"""
++    if not isinstance(message, str) or not message:
++        return False
++    message_lower = message[:500].strip().lower()
++    if not message_lower:
++        return False
++    if any(kw in message_lower for kw in _DIAGNOSIS_KEYWORDS_ZH):
++        return True
++    if _DIAGNOSIS_EN_BOUNDARY_RE.search(message_lower):
++        return True
++    if _DIAGNOSIS_EN_GENERIC_CHECKUP_RE.search(message_lower) and not _DIAGNOSIS_EN_MEDICAL_CONTEXT_RE.search(message_lower):
++        return True
++    return bool(_DIAGNOSIS_SCOPED_RE.search(message_lower))
+ 
+ 
+ # ═══════════════════════════════════════════════════════════════
