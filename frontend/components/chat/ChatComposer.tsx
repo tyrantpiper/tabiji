@@ -19,11 +19,13 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useLanguage, type TranslationKey } from "@/lib/LanguageContext"
 import { isImageFile } from "@/lib/image-utils"
+import type { ChatIntentHint } from "@/lib/sse-parser"
 import { cn } from "@/lib/utils"
 
 export interface ChatComposerProps {
     input: string
     onInputChange: (value: string) => void
+    onQuickChipSelect?: (prompt: string, hint: ChatIntentHint) => void
     onSend: () => void
     onStop: () => void
     isLoading: boolean
@@ -45,6 +47,7 @@ interface QuickChipItem {
     id: string
     labelKey: TranslationKey
     promptKey: TranslationKey
+    hint: "search"
     icon: typeof Compass
     accent?: boolean
 }
@@ -54,6 +57,7 @@ const QUICK_CHIPS: readonly QuickChipItem[] = [
         id: "explore",
         labelKey: "ai_chip_explore_label",
         promptKey: "ai_chip_explore_prompt",
+        hint: "search",
         icon: Compass,
         accent: true,
     },
@@ -61,18 +65,21 @@ const QUICK_CHIPS: readonly QuickChipItem[] = [
         id: "ramen",
         labelKey: "ai_chip_ramen_label",
         promptKey: "ai_chip_ramen_prompt",
+        hint: "search",
         icon: Utensils,
     },
     {
         id: "pharmacy",
         labelKey: "ai_chip_pharmacy_label",
         promptKey: "ai_chip_pharmacy_prompt",
+        hint: "search",
         icon: Pill,
     },
     {
         id: "cafe",
         labelKey: "ai_chip_cafe_label",
         promptKey: "ai_chip_cafe_prompt",
+        hint: "search",
         icon: Coffee,
     },
 ] as const
@@ -129,6 +136,7 @@ function hasFileTransferType(dataTransfer: DataTransfer | null | undefined): boo
 export default function ChatComposer({
     input,
     onInputChange,
+    onQuickChipSelect,
     onSend,
     onStop,
     isLoading,
@@ -228,9 +236,13 @@ export default function ChatComposer({
         }
     }
 
-    const handleQuickChipClick = (prompt: string) => {
+    const handleQuickChipClick = (prompt: string, hint: QuickChipItem["hint"]) => {
         triggerSubtleHaptic()
-        onInputChange(prompt)
+        if (onQuickChipSelect) {
+            onQuickChipSelect(prompt, hint)
+        } else {
+            onInputChange(prompt)
+        }
         textareaRef.current?.focus()
     }
 
@@ -327,7 +339,7 @@ export default function ChatComposer({
                                     <button
                                         key={chip.id}
                                         type="button"
-                                        onClick={() => handleQuickChipClick(t(chip.promptKey))}
+                                        onClick={() => handleQuickChipClick(t(chip.promptKey), chip.hint)}
                                         className={cn(
                                             "shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-8 rounded-full border transition-colors active:scale-95 shadow-2xs cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tabiji-forest/35 dark:focus-visible:ring-emerald-400/45",
                                             chip.accent

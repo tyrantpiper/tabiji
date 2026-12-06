@@ -1,0 +1,38 @@
+[
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_post_4a_iso2_ambiguous_cache_and_substring",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 197,
+    "end_line": 362,
+    "severity": "high",
+    "attack_vector": "destination_routing_hijack_and_stale_cache",
+    "hypothesis": "After Wave 4A patching, _match_taxonomy_in_text still permits uppercase ASCII substring hijack or _get_country_scan_entries / detect_global_country_entity still allows 2-letter ASCII ISO codes, lowercase ambiguous English nouns (turkey/china/jordan/georgia/oman/chile), free-text trip_destination titles, case-duplicate dictionary keys, or short <=2 char eng_name results to hijack destination routing or return stale cached entries."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave4_post_4b_4d_4e_context_injection_hint_bypass_and_mode",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 120,
+    "end_line": 395,
+    "severity": "high",
+    "attack_vector": "prompt_injection_and_intent_hint_guardrail_bypass",
+    "hypothesis": "In patched intent_router.py, (1) _build_active_trip_context_tag or _decision_classify allows untrusted trip_context_hint or user-spoofed <active_trip_context> (with zero-width characters or >80 char payload or bool focused_day) to escape XML boundaries or exceed the 80-char inner bound; (2) _fast_path_classify intent_hint allows 'remove_itinerary', non-string types, or overrides empty/URL/<=30 greeting guards; (3) invalid ROUTER_MODE values fail open instead of failing safe to 'hybrid'."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave4_post_4c_unified_workhorse_json_and_timeout",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 460,
+    "end_line": 595,
+    "severity": "high",
+    "attack_vector": "malformed_llm_json_injection_and_timeout_budget",
+    "hypothesis": "In patched _workhorse_classify_with_meta, malformed/non-dict LLM JSON, poisoned landmark_name, or missing rewrite fields in minimal {'intent':'search'} mocks cause unhandled exceptions, unsafe landmark leakage, or prevent falling back to Stage 3; or spoofed <active_trip_context> inside user input survives into the prompt; or timeout budget violates 3.5s outer / <=3.0s fast_fail constraint."
+  },
+  {
+    "id": "backend/main.py:wave4_post_4b_4c_prefetched_reuse_and_unbound_query",
+    "file_path": "backend/main.py",
+    "start_line": 1925,
+    "end_line": 2005,
+    "severity": "medium",
+    "attack_vector": "stage3_skip_bypass_and_unbound_local",
+    "hypothesis": "In patched stream_chat_generator lines 1925-2005, search_query can remain unbound on skip_web_search paths, or a landmark-only prefetched_rewrite (empty local_query / has_rewritten_query=False) prematurely skips Stage 3 extract_search_queries_with_lite or drops prefetched_landmark when Stage 3 falls back, or an unsanitized landmark_name in prefetched_rewrite bypasses _sanitize_extracted_landmark."
+  }
+]

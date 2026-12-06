@@ -1,0 +1,56 @@
+[
+  {
+    "id": "backend/services/intent_router.py:wave4_post_r3_tag_strip_entity_and_json_parser",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 125,
+    "end_line": 220,
+    "severity": "high",
+    "attack_vector": "prompt_injection_and_json_parsing",
+    "hypothesis": "After Round-2 incremental hardening in SPOOFED_TRIP_CONTEXT_TAG_RE, _strip_spoofed_trip_context_tags, _build_active_trip_context_tag, and _parse_first_json_dict: whitespace before slash (< /active_trip_context>), invisible characters inside spoofed tags, dangling truncated HTML entities (&lt -> &lt;) when truncating destination to 80 chars, or multi-object LLM JSON outputs still cause XML boundary escape, tag reconstruction, ReDoS, or JSON parsing failure."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave4_post_r3_fastpath_url_and_hint_source",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 298,
+    "end_line": 375,
+    "severity": "medium",
+    "attack_vector": "fast_path_guardrail_bypass",
+    "hypothesis": "In _fast_path_classify_with_source, uppercase/mixed-case URL schemes (HTTPS://, Http://) or structured intent_hint values still bypass the URL/greeting/empty guardrails, accept disallowed intents such as remove_itinerary, or report an inconsistent source in hybrid mode."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave4_post_r3_workhorse_locale_and_json",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 515,
+    "end_line": 635,
+    "severity": "high",
+    "attack_vector": "locale_prompt_injection_and_workhorse_parsing",
+    "hypothesis": "In _workhorse_classify_with_meta, an untrusted multi-line locale string can inject raw prompt instructions or XML tags outside XML boundaries, or non-dict / multi-object JSON responses from Stage 2b UNIFIED_INTENT_REWRITE cause unhandled exceptions or malformed prefetched_rewrite state."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_post_r3_country_allcaps_comma_hyphen",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 302,
+    "end_line": 378,
+    "severity": "medium",
+    "attack_vector": "destination_routing_misclassification",
+    "hypothesis": "In detect_global_country_entity, multi-word ALL-CAPS queries containing ambiguous English nouns (e.g. BEST TURKEY RAMEN) still hijack routing to a country, or comma-separated TitleCase trip_destination entries / hyphenated country names (e.g. Timor-Leste) fail to resolve or raise exceptions."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_post_r3_rewrite_type_and_locale_guard",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 702,
+    "end_line": 936,
+    "severity": "high",
+    "attack_vector": "untrusted_locale_and_non_string_json_coercion",
+    "hypothesis": "In build_prefetched_rewrite_from_parsed and extract_search_queries_with_lite, non-string JSON field values (lists/dicts/ints for destination, local_query, global_query) are coerced into Python repr strings or trigger AttributeError, or an untrusted multi-line locale injects prompt instructions outside XML boundaries."
+  },
+  {
+    "id": "backend/main.py:wave4_post_r3_prefetched_rewrite_type_guard",
+    "file_path": "backend/main.py",
+    "start_line": 1925,
+    "end_line": 1995,
+    "severity": "high",
+    "attack_vector": "corrupt_prefetched_metadata_crash",
+    "hypothesis": "In stream_chat_generator, corrupt or non-dict/non-string fields inside intent_meta['prefetched_rewrite'] (such as non-string local_query/global_query/search_query or non-dict metadata) trigger AttributeError / HTTP 500 or inject unsanitized landmark_name or Python repr strings into search queries."
+  }
+]

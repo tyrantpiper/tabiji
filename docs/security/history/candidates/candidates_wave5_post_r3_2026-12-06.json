@@ -1,0 +1,29 @@
+[
+  {
+    "id": "backend/main.py:wave5_5c_prompts_no_search_web",
+    "file_path": "backend/main.py",
+    "start_line": 900,
+    "end_line": 952,
+    "severity": "medium",
+    "attack_vector": "system_prompt_removed_tool_contradiction",
+    "hypothesis": "SYSTEM_PROMPT or SYSTEM_PROMPT_EN might still instruct the model to actively invoke the removed search_web server-side tool instead of citing system-prefetched context."
+  },
+  {
+    "id": "backend/main.py:wave5_5c_stream_salt_csprng",
+    "file_path": "backend/main.py",
+    "start_line": 3236,
+    "end_line": 3250,
+    "severity": "medium",
+    "attack_vector": "predictable_prompt_delimiter_salt",
+    "hypothesis": "The /api/chat/stream endpoint might still generate the <user_input_{salt}> delimiter nonce using non-cryptographic random.choices instead of secrets.choice."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave5_5d_conversation_history_spoof_tag_omission",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 111,
+    "end_line": 212,
+    "severity": "high",
+    "attack_vector": "xml_boundary_spoofing_and_quadratic_tag_bomb_dos",
+    "hypothesis": "_strip_spoofed_tags_fixed_point might allow interleaved <ac<conversation_history>tive_trip_context>, <con<active_trip_context>versation_history>, or <user_input_...> tags (closed or unclosed at EOF) to survive stripping, or allow 32KB deeply nested concentric tag bombs to trigger O(N^2) CPU stall."
+  }
+]

@@ -139,27 +139,44 @@ NEARBY_POI_CACHE_TTL_SEC = 300.0
 NEARBY_POI_CACHE_MAX_ENTRIES = 256
 NEARBY_POI_CACHE: Dict[Tuple[float, float, str, int], Tuple[float, List[Dict]]] = {}
 
-# 🛡️ Overpass 瞬態逾時／429／5xx 連續失敗熔斷冷卻（連續 2 次後冷卻 120s；期滿僅放行單次半開探測）
+# 🛡️ Overpass 瞬態逾時／429／5xx 連續失敗熔斷冷卻（連續 2 次後冷卻 120s；單次失敗逾 600s 自動衰減歸零；期滿僅放行單次半開探測）
 OVERPASS_FAILURE_THRESHOLD = 2
 OVERPASS_COOLDOWN_SEC = 120.0
+OVERPASS_FAILURE_WINDOW_SEC = 600.0
 _overpass_consecutive_failures: int = 0
 _overpass_cooldown_until: float = 0.0
+_overpass_last_failure_at: Optional[float] = None
 _overpass_probe_in_flight: bool = False
 
 
 def __reset_overpass_state_for_testing() -> None:
     """Explicit test reset hook for module-level Overpass cooldown circuit breaker state."""
-    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_probe_in_flight
+    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_last_failure_at, _overpass_probe_in_flight
     _overpass_consecutive_failures = 0
     _overpass_cooldown_until = 0.0
+    _overpass_last_failure_at = None
     _overpass_probe_in_flight = False
 
 
+def _maybe_decay_overpass_failures(now: float) -> None:
+    """超過 OVERPASS_FAILURE_WINDOW_SEC (600s) 未再發生暫態失敗時衰減歸零（嚴格 > 保留 600.0 邊界契約）。"""
+    global _overpass_consecutive_failures, _overpass_last_failure_at
+    if (
+        _overpass_last_failure_at is not None
+        and (now - _overpass_last_failure_at) > OVERPASS_FAILURE_WINDOW_SEC
+    ):
+        _overpass_consecutive_failures = 0
+        _overpass_last_failure_at = None
+
+
 def _record_overpass_transient_failure() -> None:
-    global _overpass_consecutive_failures, _overpass_cooldown_until
+    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_last_failure_at
+    now = time.monotonic()
+    _maybe_decay_overpass_failures(now)
     _overpass_consecutive_failures += 1
+    _overpass_last_failure_at = now
     if _overpass_consecutive_failures >= OVERPASS_FAILURE_THRESHOLD:
-        _overpass_cooldown_until = time.monotonic() + OVERPASS_COOLDOWN_SEC
+        _overpass_cooldown_until = now + OVERPASS_COOLDOWN_SEC
 
 
 def __resetNearbyPoiCacheForTesting() -> None:
@@ -299,7 +316,7 @@ async def search_overpass(
     Returns:
         POI 列表
     """
-    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_probe_in_flight
+    global _overpass_consecutive_failures, _overpass_cooldown_until, _overpass_last_failure_at, _overpass_probe_in_flight
 
     overpass_tag = CATEGORY_OVERPASS_MAP.get(category)
     if not overpass_tag:
@@ -336,6 +353,7 @@ async def search_overpass(
 
     acquired_probe = False
     probe_succeeded = False
+    _maybe_decay_overpass_failures(now)
     if _overpass_consecutive_failures >= OVERPASS_FAILURE_THRESHOLD:
         _overpass_probe_in_flight = True
         acquired_probe = True
@@ -368,6 +386,7 @@ async def search_overpass(
 
             _overpass_consecutive_failures = 0
             _overpass_cooldown_until = 0.0
+            _overpass_last_failure_at = None
             probe_succeeded = True
 
             pois = []
@@ -421,10 +440,13 @@ async def search_overpass(
     finally:
         if acquired_probe:
             if not probe_succeeded:
+                now_end = time.monotonic()
                 _overpass_cooldown_until = max(
                     _overpass_cooldown_until,
-                    time.monotonic() + OVERPASS_COOLDOWN_SEC,
+                    now_end + OVERPASS_COOLDOWN_SEC,
                 )
+                if _overpass_last_failure_at is not None:
+                    _overpass_last_failure_at = now_end
             _overpass_probe_in_flight = False
 
 

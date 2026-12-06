@@ -1,0 +1,56 @@
+[
+  {
+    "id": "backend/services/model_manager.py:wave5_5a_strict_key_auth_failure_guard",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 1868,
+    "end_line": 1938,
+    "severity": "high",
+    "attack_vector": "auth_error_false_positive_or_bypass",
+    "hypothesis": "is_confirmed_key_auth_failure might falsely classify HTTP 403 single-model/region PERMISSION_DENIED, safety policy 'blocked', HTTP 429, or arbitrary RuntimeError as confirmed invalid API keys, or miss HTTP 401 wrapped inside NonRetryableAuthError where the status code is dropped from the error message string."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave5_5a_invalid_key_search_amplification",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 524,
+    "end_line": 740,
+    "severity": "high",
+    "attack_vector": "invalid_api_key_outbound_search_amplification",
+    "hypothesis": "Stage 2a _decision_classify or Stage 2b _workhorse_classify_with_meta might still fall through to Stage 2b on confirmed invalid key errors, set degraded=True triggering semantic_first emergency regex fallback, or break _workhorse_classify returning SEARCH."
+  },
+  {
+    "id": "backend/main.py:wave5_5b_spatial_substring_false_positive_and_serial_geo",
+    "file_path": "backend/main.py",
+    "start_line": 1600,
+    "end_line": 1636,
+    "severity": "medium",
+    "attack_vector": "regex_redos_or_substring_misfire",
+    "hypothesis": "_SPATIAL_QUERY_RE, _SPATIAL_EXPLICIT_CUE_RE, or _SPATIAL_OPERATIONAL_EXCLUSION_RE in _should_trigger_nearby_search could trigger catastrophic backtracking (ReDoS) on long single-worker Cloud Run inputs, falsely match English substrings like 'eat' inside 'weather'/'seat' or 'spot' inside 'hotspot', or fire on pure queue/hours/ticket/cancellation queries without explicit spatial exploration cues."
+  },
+  {
+    "id": "backend/services/poi_service.py:wave5_5b_overpass_unbounded_failure_counter",
+    "file_path": "backend/services/poi_service.py",
+    "start_line": 142,
+    "end_line": 186,
+    "severity": "medium",
+    "attack_vector": "stale_circuit_breaker_counter_or_boundary_bug",
+    "hypothesis": "_maybe_decay_overpass_failures and _record_overpass_transient_failure might fail to decay stale failures after OVERPASS_FAILURE_WINDOW_SEC (600s), break legacy tests with uninitialized _overpass_last_failure_at (0.0 vs None sentinel), or erroneously decay at exact delta == 600.0."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave5_5d_conversation_history_spoof_tag_omission",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 108,
+    "end_line": 225,
+    "severity": "high",
+    "attack_vector": "xml_boundary_spoofing_and_interleaved_tag_reconstruction",
+    "hypothesis": "SPOOFED_TRIP_CONTEXT_TAG_RE, _strip_spoofed_trip_context_tags, or _build_conversation_history_tag might allow interleaved <ac<conversation_history>tive_trip_context> / <con<active_trip_context>versation_history> tag reconstruction, raw angle-bracket injection, dangling truncated HTML entities (&l/&lt/&g/&gt), unbounded turns (>4 turns, >120 chars/turn, >500 chars total), or ReDoS backtracking."
+  },
+  {
+    "id": "backend/main.py:wave5_5e_telemetry_geo_cancel_and_test_key_budget",
+    "file_path": "backend/main.py",
+    "start_line": 2900,
+    "end_line": 3060,
+    "severity": "medium",
+    "attack_vector": "secret_pii_log_leak_or_task_leak_or_proxy_timeout",
+    "hypothesis": "The stream_chat_generator finally block might leak api_key or raw user message into the 1-line chat_stream_summary JSON log, raise an unhandled exception masking cleanup, fail to cancel/drain an in-flight geo_task on disconnect, or /api/ai/test-key might exceed the 10s Vercel proxy budget across 3 probe models."
+  }
+]

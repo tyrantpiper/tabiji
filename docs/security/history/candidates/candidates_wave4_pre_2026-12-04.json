@@ -1,0 +1,38 @@
+[
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_4a_iso2_and_ascii_substring_hijack",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 191,
+    "end_line": 285,
+    "severity": "high",
+    "attack_vector": "destination_routing_hijack_and_false_country_match",
+    "hypothesis": "_match_taxonomy_in_text line 197 runs (len(name) <= 3 and name in text) without checking not name.isascii(), allowing uppercase ASCII substrings such as ASAKUSA/USAGI to match USA, MSG to match SG, and OHK to match HK; detect_global_country_entity lines 265-275 scans all 330 keys of COUNTRY_TO_ISO with re.IGNORECASE including 23 2-letter ASCII ISO codes (my/is/it/us/id/de/au/es) and lowercase ambiguous English nouns (turkey/china/jordan/georgia/oman/chile), allowing common English sentences like 'Check my itinerary confirmation' or 'turkey sandwich' to hijack matched_destination to Malaysia/Iceland/Italy/USA/Turkey over a known trip_destination."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_4a_4b_xml_sanitizer_and_trip_dest_injection",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 120,
+    "end_line": 130,
+    "severity": "medium",
+    "attack_vector": "prompt_injection_xml_boundary_escape",
+    "hypothesis": "_sanitize_xml_boundary_text uses an unbounded quantifier user_input_[a-zA-Z0-9_-]* and does not strip active_trip_context tags, exposing Wave 4B trip context boundary wrapping to closing-tag spoofing if callers inject active_trip_context."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_4b_query_rewrite_hallucination_and_dest_guard",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 647,
+    "end_line": 679,
+    "severity": "medium",
+    "attack_vector": "prompt_injection_and_topic_hallucination",
+    "hypothesis": "extract_search_queries_with_lite embeds untrusted <trip_destination> into the prompt (line 675), yet sys_inst (lines 658, 670) only instructs the model to ignore instructions inside <user_query> and <conversation_history>, omitting <trip_destination>; it also lacks an anti-topic-hallucination clause to prevent rewriting omitted-subject route/detour questions into fabricated weather forecast searches."
+  },
+  {
+    "id": "backend/main.py:wave4_4b_4c_ungated_focused_day_and_unbound_search_query",
+    "file_path": "backend/main.py",
+    "start_line": 1880,
+    "end_line": 1923,
+    "severity": "medium",
+    "attack_vector": "unbound_local_state_and_context_leak",
+    "hypothesis": "In stream_chat_generator lines 1888-1921, search_query is only assigned inside the else branches and never pre-initialized before if needs_lite_rewrite, leaving search_query unbound when should_search is False; additionally chat_stream passes no focused_day gating when current_itinerary is None or empty even though frontend defaults focusedDay to 1."
+  }
+]

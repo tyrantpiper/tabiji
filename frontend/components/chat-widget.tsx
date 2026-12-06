@@ -20,7 +20,7 @@ import RemoveItemPreviewCard, { extractRemoveFunctionCall } from "@/components/c
 import ExpensePreviewCard, { extractExpenseFunctionCall } from "@/components/chat/ExpensePreviewCard"
 import DeepResearchCard, { type DeepResearchData } from "@/components/chat/DeepResearchCard"
 import ChatComposer from "@/components/chat/ChatComposer"
-import { streamChat, streamDeepResearch, sanitizeGroundingSources } from "@/lib/sse-parser"
+import { streamChat, streamDeepResearch, sanitizeGroundingSources, type ChatIntentHint } from "@/lib/sse-parser"
 import { setSearchCache } from "@/lib/search-cache"
 import { toast } from "sonner"
 import { API_HOST } from "@/lib/api"
@@ -265,6 +265,18 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
     const [isCompressingImage, setIsCompressingImage] = useState(false)
     const compressingImageRef = useRef(false)
     const imageUploadGenRef = useRef(0)
+    const pendingIntentHintRef = useRef<{ text: string; hint: ChatIntentHint } | null>(null)
+
+    const applyQuickPrompt = useCallback((promptText: string, hint: ChatIntentHint) => {
+        pendingIntentHintRef.current = { text: promptText, hint }
+        setInput(promptText)
+        textareaRef.current?.focus()
+    }, [])
+
+    const handleComposerInputChange = useCallback((value: string) => {
+        pendingIntentHintRef.current = null
+        setInput(value)
+    }, [])
     const isDeepResearchRef = useRef(false)
     // 🆕 v3.5: 保存失敗的訊息用於重試
     const [lastFailedMessage, setLastFailedMessage] = useState<string | null>(null)
@@ -354,6 +366,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                 cancelResearchBackend(prevResearchId)
             }
             setIsLoading(false)
+            pendingIntentHintRef.current = null
             isDeepResearchRef.current = false
             setIsDeepResearch(false)
             setSelectedImage(null)
@@ -549,6 +562,14 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
 
     const handleSendMessage = async () => {
         if ((!input.trim() && !selectedImage) || isLoading || compressingImageRef.current) return
+
+        // 🛡️ 立即消費並清空快捷鈕結構化意圖提示（涵蓋 !apiKey 與 Deep Research 提早返回路徑）
+        const pendingHint = pendingIntentHintRef.current
+        pendingIntentHintRef.current = null
+        const resolvedIntentHint: ChatIntentHint | undefined =
+            pendingHint && input.trim() === pendingHint.text.trim()
+                ? pendingHint.hint
+                : undefined
 
         // Check for API key
         const apiKey = getSecureApiKey()
@@ -1317,7 +1338,8 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                     contextUserId || localStorage.getItem("user_uuid") || "",
                     undefined,
                     undefined,
-                    lang  // 🌐 雙語語系管線傳遞
+                    lang,  // 🌐 雙語語系管線傳遞
+                    resolvedIntentHint  // 🧭 Wave 4D: 快捷鈕結構化意圖提示（手動編輯即清空）
                 )
             } catch (streamError) {
                 console.error("⚠️ Streaming 失敗，使用 fallback:", streamError)
@@ -1349,7 +1371,8 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                     focused_day: focusedDay,
                     client_time: new Date().toISOString(),
                     client_timezone: typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Taipei",
-                    locale: lang
+                    locale: lang,
+                    ...(resolvedIntentHint ? { intent_hint: resolvedIntentHint } : {})
                 })
 
                 let res = await fetch(`${API_HOST}/api/chat`, {
@@ -1457,6 +1480,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         if (next === isDeepResearchRef.current) {
             return
         }
+        pendingIntentHintRef.current = null
         isDeepResearchRef.current = next
         setIsDeepResearch(next)
         toast.info(
@@ -1727,8 +1751,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                                             <button
                                                                                 type="button"
                                                                                 onClick={() => {
-                                                                                    setInput(t('ai_quick_checkup' as TranslationKey) || "幫我看這行程順不順？")
-                                                                                    textareaRef.current?.focus()
+                                                                                    applyQuickPrompt(t('ai_quick_checkup' as TranslationKey) || "幫我看這行程順不順？", "diagnosis")
                                                                                 }}
                                                                                 className="text-[11px] px-2.5 py-1 rounded-full bg-white/90 dark:bg-white/10 text-tabiji-forest dark:text-tabiji-paper border border-tabiji-forest/15 dark:border-white/15 hover:bg-tabiji-forest/5 dark:hover:bg-white/15 transition-colors cursor-pointer active:scale-95 shadow-2xs font-medium flex items-center gap-1"
                                                                             >
@@ -1737,8 +1760,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                                             <button
                                                                                 type="button"
                                                                                 onClick={() => {
-                                                                                    setInput(t('ai_quick_food' as TranslationKey) || "推薦這附近必吃美食")
-                                                                                    textareaRef.current?.focus()
+                                                                                    applyQuickPrompt(t('ai_quick_food' as TranslationKey) || "推薦這附近必吃美食", "search")
                                                                                 }}
                                                                                 className="text-[11px] px-2.5 py-1 rounded-full bg-white/90 dark:bg-white/10 text-tabiji-charcoal dark:text-tabiji-paper border border-tabiji-forest/15 dark:border-white/15 hover:bg-tabiji-forest/5 dark:hover:bg-white/15 transition-colors cursor-pointer active:scale-95 shadow-2xs flex items-center gap-1"
                                                                             >
@@ -1747,8 +1769,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                                             <button
                                                                                 type="button"
                                                                                 onClick={() => {
-                                                                                    setInput(t('ai_quick_traffic' as TranslationKey) || "今天行程交通怎麼搭最順？")
-                                                                                    textareaRef.current?.focus()
+                                                                                    applyQuickPrompt(t('ai_quick_traffic' as TranslationKey) || "今天行程交通怎麼搭最順？", "search")
                                                                                 }}
                                                                                 className="text-[11px] px-2.5 py-1 rounded-full bg-white/90 dark:bg-white/10 text-tabiji-charcoal dark:text-tabiji-paper border border-tabiji-forest/15 dark:border-white/15 hover:bg-tabiji-forest/5 dark:hover:bg-white/15 transition-colors cursor-pointer active:scale-95 shadow-2xs flex items-center gap-1"
                                                                             >
@@ -1831,6 +1852,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                 <div className="flex justify-center">
                                     <button
                                         onClick={() => {
+                                            pendingIntentHintRef.current = null
                                             setInput(lastFailedMessage)
                                             setLastFailedMessage(null)
                                             // 移除最後一條錯誤訊息
@@ -1848,7 +1870,8 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                         {/* Unified Two-Zone Composer */}
                         <ChatComposer
                             input={input}
-                            onInputChange={setInput}
+                            onInputChange={handleComposerInputChange}
+                            onQuickChipSelect={applyQuickPrompt}
                             onSend={handleSendMessage}
                             onStop={handleStopGeneration}
                             isLoading={isLoading}

@@ -513,11 +513,12 @@ SEARCH_CHAT_TOOLS = [
 ]
 
 # 意圖分群
-INTENTS_REQUIRING_JSON = {"EXTRACTION", "PLANNING", "PARSE_MD", "POI_ENRICH", "MEMORY_EXTRACT", "QUERY_REWRITE"}
+INTENTS_REQUIRING_JSON = {"EXTRACTION", "PLANNING", "PARSE_MD", "POI_ENRICH", "MEMORY_EXTRACT", "QUERY_REWRITE", "UNIFIED_INTENT_REWRITE"}
 TOOL_REQUIRED_INTENTS = {"ITINERARY", "REMOVE_ITINERARY", "EXPENSE", "COMPOSITE"}
 LOW_THINKING_SUPPRESSED_INTENTS = {
     "GEOCODE", "INTENT_PARSE", "SUMMARIZE", "POI_ENRICH", "POI_RECOMMEND",
-    "MEMORY_EXTRACT", "VERIFY", "EXTRACTION", "PARSE_MD", "QUERY_REWRITE"
+    "MEMORY_EXTRACT", "VERIFY", "EXTRACTION", "PARSE_MD", "QUERY_REWRITE",
+    "UNIFIED_INTENT_REWRITE",
 }
 INTENTS_ALLOW_GEMMA_LAST_RESORT = {
     "PLANNING", "PARSE_MD", "SUMMARIZE", "POI_ENRICH", "POI_RECOMMEND",
@@ -1101,6 +1102,25 @@ def build_json_schema_for_intent(intent_type: str) -> Optional[Dict[str, Any]]:
             },
             "required": ["should_search", "local_query", "global_query", "landmark_name"],
         }
+    if intent_type == "UNIFIED_INTENT_REWRITE":
+        return {
+            "type": "object",
+            "properties": {
+                "intent": {
+                    "type": "string",
+                    "enum": [
+                        "chat", "search", "itinerary", "remove_itinerary",
+                        "expense", "composite", "diagnosis",
+                    ],
+                },
+                "should_search": {"type": "boolean"},
+                "destination": {"type": "string"},
+                "local_query": {"type": "string"},
+                "global_query": {"type": "string"},
+                "landmark_name": {"type": "string"},
+            },
+            "required": ["intent"],
+        }
     if intent_type == "PLANNING":
         # 🆕 v28.7 Nested Per-Day Architecture (Hard Enforcement)
         return {
@@ -1277,6 +1297,13 @@ def get_generation_config(intent_type: str) -> types.GenerateContentConfig:
             automatic_function_calling=afc_off,
         ),
         "QUERY_REWRITE": types.GenerateContentConfig(
+            temperature=0,
+            max_output_tokens=512,
+            thinking_config=_make_thinking_config("minimal", include_thoughts=False),
+            response_mime_type="application/json",
+            automatic_function_calling=afc_off,
+        ),
+        "UNIFIED_INTENT_REWRITE": types.GenerateContentConfig(
             temperature=0,
             max_output_tokens=512,
             thinking_config=_make_thinking_config("minimal", include_thoughts=False),
@@ -1526,7 +1553,8 @@ def sanitize_config_for_model(
     if caps.family == "gemma":
         if intent_type in (
             "GEOCODE", "INTENT_PARSE", "SUMMARIZE", "EXTRACTION",
-            "POI_ENRICH", "POI_RECOMMEND", "MEMORY_EXTRACT", "VERIFY", "PARSE_MD", "DAY_REVIEW"
+            "POI_ENRICH", "POI_RECOMMEND", "MEMORY_EXTRACT", "VERIFY", "PARSE_MD", "DAY_REVIEW",
+            "UNIFIED_INTENT_REWRITE",
         ):
             safe.tools = None
         elif hasattr(safe, 'tools') and safe.tools and caps.supports_tools:
@@ -1837,16 +1865,32 @@ def _get_api_error_code(err: Any) -> Optional[int]:
     return code
 
 
+def _extract_api_error_text(err: Any) -> str:
+    """組合 API 錯誤訊息與結構化 body（相容 google.genai.errors.APIError、_interactions_errors.APIError 與 GenAiError）。"""
+    if err is None:
+        return ""
+    raw_msg = getattr(err, "message", "") or ""
+    err_str = str(err)
+    parts = [raw_msg, err_str]
+    if isinstance(err, _MODEL_API_ERRORS):
+        raw_body = getattr(err, "body", None)
+        if raw_body is not None and raw_body != "":
+            body_str = str(raw_body)[:2048]
+            if body_str and body_str not in err_str:
+                parts.append(body_str)
+    return " ".join(p for p in parts if p).lower()
+
+
 def classify_api_error(err: Any) -> str:
     """法典化錯誤分類規範 (同時相容 google.genai.errors.APIError.code 與 compat_errors.APIStatusError.status_code)"""
     code = _get_api_error_code(err)
-    raw_msg = getattr(err, "message", "") or ""
-    full_str = f"{raw_msg} {str(err)}".lower()
+    full_str = _extract_api_error_text(err)
 
     # 🛡️ 2026 金鑰遷移增強：精準辨識 401/403、未授權金鑰、已廢棄或被封鎖 (Blocked) 金鑰
     if code in (401, 403) or any(k in full_str for k in [
-        "api_key_invalid", "permission_denied", "api key not valid", 
-        "blocked", "key expired", "unauthenticated", "invalid api key"
+        "api_key_invalid", "api_key_expired", "permission_denied", "api key not valid",
+        "blocked", "key expired", "unauthenticated", "invalid api key",
+        "invalid authentication credentials",
     ]):
         return "auth_fail"
     if code in (429, 500, 502, 503, 504):
@@ -1866,6 +1910,38 @@ def classify_api_error(err: Any) -> str:
     return "unknown"
 
 
+_STRICT_KEY_INVALID_TOKENS: Tuple[str, ...] = (
+    "api_key_invalid",
+    "api key not valid",
+    "invalid api key",
+    "api_key_expired",
+    "api key expired",
+    "key expired",
+    "unauthenticated",
+    "invalid authentication credentials",
+)
+
+
+def is_confirmed_key_auth_failure(err: Any) -> bool:
+    """僅於確鑿 API Key 無效／過期／未認證時回傳 True；排除單一模型 HTTP 403 權限拒絕、safety 'blocked'、429、timeout 與網路故障。"""
+    if err is None:
+        return False
+    if isinstance(err, NonRetryableAuthError):
+        orig = getattr(err, "__cause__", None) or getattr(err, "__context__", None)
+        if orig is not None and _get_api_error_code(orig) == 401:
+            return True
+        full_str = f"{_extract_api_error_text(err)} {_extract_api_error_text(orig)}"
+        return any(tok in full_str for tok in _STRICT_KEY_INVALID_TOKENS)
+    if isinstance(err, _MODEL_API_ERRORS):
+        if classify_api_error(err) != "auth_fail":
+            return False
+        if _get_api_error_code(err) == 401:
+            return True
+        full_str = _extract_api_error_text(err)
+        return any(tok in full_str for tok in _STRICT_KEY_INVALID_TOKENS)
+    return False
+
+
 def build_effective_routing(
     intent_type: str,
     routing_strategy: Optional[List[str]] = None,
@@ -1880,7 +1956,7 @@ def build_effective_routing(
         "POI_ENRICH", "POI_RECOMMEND", "MEMORY_EXTRACT"
     ):
         base_routing = list(DAILY_ROUTING)
-    elif intent_type in ("GEOCODE", "SUMMARIZE", "INTENT_PARSE"):
+    elif intent_type in ("GEOCODE", "SUMMARIZE", "INTENT_PARSE", "UNIFIED_INTENT_REWRITE"):
         base_routing = list(WORKHORSE_ROUTING)
     elif intent_type == "QUERY_REWRITE":
         base_routing = list(QUERY_REWRITE_ROUTING)
@@ -2137,7 +2213,7 @@ async def call_with_fallback(
             attempts.append({"model": model_name, "decision": kind, "code": err_code})
 
             if kind == "auth_fail":
-                raise NonRetryableAuthError(f"{model_name} Auth Failed: {err_msg}")
+                raise NonRetryableAuthError(f"{model_name} Auth Failed: {err_msg}") from e
             if kind == "bad_request":
                 raise NonRetryableRequestError(f"{model_name} Bad Request: {err_msg}")
 
@@ -2223,7 +2299,7 @@ async def call_verifier(
             attempts.append({"model": model_name, "decision": kind, "code": err_code})
             print(f"⚠️ [Verifier] {model_name} 失敗 (HTTP {err_code}, kind={kind}): {e}")
             if kind == "auth_fail":
-                raise NonRetryableAuthError(f"{model_name} Auth Failed: {err_msg}")
+                raise NonRetryableAuthError(f"{model_name} Auth Failed: {err_msg}") from e
             if kind == "bad_request":
                 raise NonRetryableRequestError(f"{model_name} Bad Request: {err_msg}")
             if is_429:
@@ -2336,7 +2412,7 @@ async def call_extraction(
             attempts.append({"model": model_name, "decision": kind, "code": err_code})
 
             if kind == "auth_fail":
-                raise NonRetryableAuthError(f"Auth Failed: {err_msg}")
+                raise NonRetryableAuthError(f"Auth Failed: {err_msg}") from e
             if kind == "bad_request":
                 raise NonRetryableRequestError(f"Bad Request: {err_msg}")
 
@@ -2519,7 +2595,7 @@ async def call_extraction_stream(
                     f"code={err_code}, kind={kind}, retry={retry_idx}, chars={output_chars}): {str(err_msg)[:200]}"
                 )
                 if kind == "auth_fail":
-                    raise NonRetryableAuthError(f"Auth Failed: {err_msg}")
+                    raise NonRetryableAuthError(f"Auth Failed: {err_msg}") from e
                 if kind == "bad_request":
                     raise NonRetryableRequestError(f"Bad Request: {err_msg}")
                 if kind == "config_unsupported" and retry_idx == 0 and output_chars == 0:

@@ -1,0 +1,47 @@
+[
+  {
+    "id": "backend/services/intent_router.py:wave5_5a_invalid_key_search_amplification",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 495,
+    "end_line": 699,
+    "severity": "high",
+    "attack_vector": "invalid_api_key_outbound_search_amplification",
+    "hypothesis": "In _decision_classify (L500-505) and _workhorse_classify_with_meta (L619-623), confirmed invalid API key errors (HTTP 401 / API_KEY_INVALID / NonRetryableAuthError) are swallowed into generic fallback SEARCH without an auth_failed signal; Stage 2a falls through to Stage 2b (second useless auth round-trip), Stage 2b sets degraded=True (allowing semantic_first outage regex to fire), and main.py L1709/L1821/L1912/L2313 still run price lookup, URL scrape, Stage 3 QueryRewrite, web search proxy, nearby POI search, and Wikipedia enrichment (~8.1s outbound amplification on invalid keys)."
+  },
+  {
+    "id": "backend/main.py:wave5_5b_spatial_substring_false_positive_and_serial_geo",
+    "file_path": "backend/main.py",
+    "start_line": 1912,
+    "end_line": 2210,
+    "severity": "medium",
+    "attack_vector": "substring_keyword_misfire_and_prestream_latency_amplification",
+    "hypothesis": "In stream_chat_generator, L1928-1929 force Stage 3 extract_search_queries_with_lite whenever trip_context_hint is set or len(clean_q)>=12 even when Stage 2a gemini-decision-1 already returned needs_query_rewrite=False and is_specific_landmark_inquiry=False, duplicating generate_dual_queries(). Furthermore, L2160-2164 match English spatial keywords via bare substring ('eat' in 'weather'/'seat', 'spot' in 'hotspot') with no word boundaries and no operational exclusion (queue/hours/ticket/cancel), and run execute_resilient_nearby_search serially after execute_web_search."
+  },
+  {
+    "id": "backend/services/poi_service.py:wave5_5b_overpass_unbounded_failure_counter",
+    "file_path": "backend/services/poi_service.py",
+    "start_line": 142,
+    "end_line": 164,
+    "severity": "medium",
+    "attack_vector": "stale_circuit_breaker_counter_retention",
+    "hypothesis": "_overpass_consecutive_failures has no failure timestamp or TTL decay window, so a single isolated transient failure persists indefinitely across days (observed 46.4h in Cloud Run), causing the next unrelated single failure days later to trip the 120s Overpass cooldown prematurely."
+  },
+  {
+    "id": "backend/main.py:wave5_5c_weak_prng_salt_and_prompt_contradiction",
+    "file_path": "backend/main.py",
+    "start_line": 1236,
+    "end_line": 1242,
+    "severity": "medium",
+    "attack_vector": "predictable_prompt_delimiter_salt_and_tool_contradiction",
+    "hypothesis": "Prompt boundary delimiter salt (<user_input_{salt}>) is generated with non-cryptographic Mersenne Twister random.choices (L1239 and L3040) instead of secrets.choice, weakening delimiter unpredictability against statistical prediction; additionally SYSTEM_PROMPT (L904, L910) and SYSTEM_PROMPT_EN (L946) instruct models to actively call search_web even though search_web is stripped before generation, and DIAGNOSIS streaming hardcodes max_output_tokens=4096 instead of get_generation_config('DIAGNOSIS').max_output_tokens (8192)."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave5_5d_conversation_history_spoof_tag_omission",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 127,
+    "end_line": 147,
+    "severity": "high",
+    "attack_vector": "xml_boundary_spoofing_and_interleaved_tag_reconstruction",
+    "hypothesis": "SPOOFED_TRIP_CONTEXT_TAG_RE only strips active_trip_context and does not strip conversation_history tags in the fixed-point loop. When Stage 2a _decision_classify embeds <conversation_history> turn summaries, user messages containing raw or interleaved <conversation_history> / <ac<conversation_history>tive_trip_context> tags can spoof the conversation history boundary."
+  }
+]

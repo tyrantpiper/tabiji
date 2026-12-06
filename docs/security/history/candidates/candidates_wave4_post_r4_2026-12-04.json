@@ -1,0 +1,47 @@
+[
+  {
+    "id": "backend/services/intent_router.py:wave4_post_r4_clean_text_spoof_strip_and_fastpath",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 125,
+    "end_line": 152,
+    "severity": "high",
+    "attack_vector": "spoofed_tag_guardrail_bypass_and_redos",
+    "hypothesis": "In possessive SPOOFED_TRIP_CONTEXT_TAG_RE and _strip_spoofed_trip_context_tags, whitespace before slash, invisible characters, nested tag reconstruction, or >512-char padded tags still bypass stripping or trigger ReDoS."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave4_post_r4_extract_clean_and_fastpath_guards",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 265,
+    "end_line": 350,
+    "severity": "high",
+    "attack_vector": "spoofed_tag_guardrail_bypass",
+    "hypothesis": "After moving fixed-point SPOOFED_USER_TAG_RE + SPOOFED_TRIP_CONTEXT_TAG_RE stripping BEFORE .strip()[:max_len] in _extract_clean_user_text, oversized padded spoofed tags or interleaved tags still truncate greetings/URLs, bypass Step 0/1/2 guardrails with intent_hint, or allow non-allowlisted hints."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_post_r4_shared_json_parser_and_stage3",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 700,
+    "end_line": 1030,
+    "severity": "high",
+    "attack_vector": "json_parsing_type_coercion_and_locale_injection",
+    "hypothesis": "In shared _parse_first_json_dict, build_prefetched_rewrite_from_parsed, and Stage 3 extract_search_queries_with_lite, multi-object/non-dict JSON outputs, non-string fields, oversized inputs, or untrusted multi-line locale values still cause Extra data failures, AttributeError, repr pollution, or prompt injection outside XML boundaries."
+  },
+  {
+    "id": "backend/main.py:wave4_post_r4_clean_search_eval_and_prefetched_guards",
+    "file_path": "backend/main.py",
+    "start_line": 1762,
+    "end_line": 2020,
+    "severity": "high",
+    "attack_vector": "spoofed_tag_search_pollution_and_corrupt_metadata",
+    "hypothesis": "In stream_chat_generator, spoofed <active_trip_context> tags still leak into generate_dual_queries / extract_search_queries_with_lite / search_query fallback, or corrupt prefetched_rewrite metadata causes AttributeError / HTTP 500 or unsanitized landmark propagation."
+  },
+  {
+    "id": "frontend/components/chat-widget.tsx:wave4_post_r4_hint_lifecycle_toggle_and_trip_switch",
+    "file_path": "frontend/components/chat-widget.tsx",
+    "start_line": 265,
+    "end_line": 395,
+    "severity": "medium",
+    "attack_vector": "stale_intent_hint_cross_trip_or_mode_leak",
+    "hypothesis": "In ChatWidget, switching activeTripId or toggling Deep Research mode ON/OFF without sending retains stale pendingIntentHintRef state and leaks intent_hint to subsequent messages."
+  }
+]

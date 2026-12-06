@@ -12,6 +12,7 @@ if sys.stdout and hasattr(sys.stdout, 'buffer') and 'pytest' not in sys.modules:
         pass  # Ignore if stdout is not a standard stream
 
 import os
+import math
 import time
 import hmac
 import base64
@@ -21,6 +22,7 @@ import asyncio
 import traceback
 import orjson
 import random
+import secrets
 import string
 import logging
 import re
@@ -71,10 +73,10 @@ from supabase import create_client
 from services.geocode_service import HTTPX_CLIENT
 from services.model_manager import (
     call_with_fallback, call_verifier, call_extraction, 
-    sanitize_config_for_model,
+    get_generation_config, sanitize_config_for_model,
     build_effective_routing, record_model_error, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
     enforce_strict_alternating_turns,
-    classify_api_error, get_cached_client, close_all_cached_clients, extract_clean_response_text,
+    classify_api_error, is_confirmed_key_auth_failure, get_cached_client, close_all_cached_clients, extract_clean_response_text,
     ADD_ITINERARY_DECL, ADD_ITINERARY_FLAT_DECL, REMOVE_ITINERARY_DECL, get_tools_for_model,
     MODEL_CAPS, NonRetryableAuthError, NonRetryableRequestError, AllModelsFailedError,
     build_degraded_config_on_400, map_ai_exception_to_http_status, summarize_response_diagnostics,
@@ -88,6 +90,8 @@ from services.memory_service import MemoryService
 from services.intent_router import (
     classify_chat_intent,
     classify_chat_intent_with_meta,
+    _get_router_mode,
+    _sanitize_invisible_chars,
     GREETING_PATTERN,
     PRAISE_PATTERN,
 )
@@ -110,12 +114,35 @@ from utils.deps import (
     create_threadsafe_supabase_client,
     close_fallback_supabase_client,
 )
-from utils.ai_config import DAILY_ROUTING, WORKHORSE_MODEL
+from utils.ai_config import DAILY_ROUTING, WORKHORSE_MODEL, WORKHORSE_ROUTING
 from google.genai import errors as genai_errors
 
 # Preserve original genai.Client reference so production reuses cached async pools while tests patching main.genai.Client stay isolated
 _ORIGINAL_GENAI_CLIENT = genai.Client
 _ORIGINAL_CLASSIFY_CHAT_INTENT = classify_chat_intent
+
+
+def _extract_trip_context_params(
+    current_itinerary: Any,
+    focused_day: Any,
+) -> tuple[Optional[str], Optional[int]]:
+    """從有效 current_itinerary 萃取有界 trip_context_hint，並僅於存在活躍行程時放行合法 focused_day (1..365)。"""
+    if not isinstance(current_itinerary, dict) or not current_itinerary:
+        return None, None
+    raw_dest = current_itinerary.get("destination")
+    raw_title = current_itinerary.get("title")
+    hint_parts = [
+        raw_dest.strip() if isinstance(raw_dest, str) else "",
+        raw_title.strip() if isinstance(raw_title, str) else "",
+    ]
+    joined_hint = " / ".join(p for p in hint_parts if p)
+    trip_hint = joined_hint[:120] if joined_hint else None
+    valid_day = (
+        focused_day
+        if trip_hint and isinstance(focused_day, int) and not isinstance(focused_day, bool) and 1 <= focused_day <= 365
+        else None
+    )
+    return trip_hint, valid_day
 
 _URL_DETECT_RE = re.compile(
     r'https?://[^\s<>"。，、；：！？（）【】《》「」『』]+'
@@ -878,13 +905,13 @@ SYSTEM_PROMPT = """
 當用戶在對話中表達以下意圖時，你必須**主動且立刻**調用對應的函數工具：
 1.  **新增景點/餐廳到行程**：當用戶說「幫我把東京鐵塔加到第一天行程」、「把這家拉麵店存到 day 2」等。
     *   👉 必須調用 `add_itinerary_item`，**必填**欄位：`day`, `place_name`, `category`, `lat`, `lng`, `desc`。
-    *   ⚠️ `lat` 和 `lng` 是**強制必填**的，你必須盡力提供該地點準確的經緯度座標。如果不確定，請先透過搜尋確認後再填入，絕不可省略或填 0。
+    *   ⚠️ `lat` 和 `lng` 是**強制必填**的，你必須盡力提供該地點準確的經緯度座標。若系統脈絡中已附有即時搜尋或地理資料庫座標，請優先採用；絕不可省略或填 0。
     *   💡 選填但強烈推薦：`time_slot`（建議造訪時間 HH:MM）, `duration`（預估停留時間）, `rating`（評分 0-5）, `estimated_cost`（預估花費）, `link_url`（官方網站網址）, `sub_items`（推薦菜品/必看展品等子項目列表）。
 2.  **記帳/新增費用**：當用戶說「幫我記一筆 day 3 吃拉麵 1500 日圓」、「把今天買藥花 2000 元記下來」等。
     *   👉 必須調用 `add_expense`，**必填**欄位：`day`, `title`, `amount`, `currency`。
     *   ⚠️ `currency` 是**強制必填**的，必須提供正確的貨幣代碼（如 `JPY`, `USD`, `TWD`, `EUR`）。請根據旅遊目的地或用戶描述推斷。
     *   💡 選填但強烈推薦：`category`（分類：food/transport/ticket/shopping 等）, `payment_method`（現金/刷卡等）, `notes`（備註）, `items`（逐項明細列表，含 original_name/translated_name/amount）。
-3.  **聯網搜尋 (search_web)**：當用戶要求「網路搜索」、「上網查」、「搜尋」，或詢問景點/餐廳的最新營業時間、公休日、門票價格、即時現況、評價等資訊時，必須主動調用 `search_web` 進行即時網路檢索。
+3.  **即時聯網與地標資訊**：最新的網頁搜尋結果、外部連結摘要、周邊地理座標與維基百科地標資料會由系統預先檢索並附於對話脈絡中，請直接整合引用並標註對應來源編號作答。
 
 【記帳工具 add_expense 嚴格禁令】：
 - 僅當使用者明確表達「記帳」、「幫我記下來」、「記一筆」、「花了某金額」等明確的記帳動作指令時，才可調用 `add_expense`。
@@ -920,7 +947,7 @@ You are an expert AI Travel Companion embedded in the Tabiji Travel App. Beyond 
 ### Tool Calling Guidelines
 - Add to itinerary: Call `add_itinerary_item` with `day`, `place_name`, `category`, `lat`, `lng`, `desc`.
 - Record expense: Call `add_expense` with `day`, `title`, `amount`, `currency` ONLY when the user explicitly requests recording/adding an expense.
-- Search web: Call `search_web` for real-time operating hours, prices, or live status.
+- Live web & landmark info: Up-to-date web search results, external link summaries, nearby coordinates, and landmark reference notes are pre-fetched and attached to the conversation context by the system; integrate and cite them directly.
 """
 
 def build_chat_system_instruction(locale: str = "zh", diagnosis_prompt: Optional[str] = None, salt: str = "") -> str:
@@ -1211,16 +1238,28 @@ Please answer the user's question based on the live data above."""
             if price_context:
                 print(f"💰 注入即時票價上下文")
         
-        import random
-        import string
-        salt = ''.join(random.choices(string.ascii_letters + string.digits, k=8))
+        salt = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
         safe_message = f"<user_input_{salt}>\n{body.message}\n</user_input_{salt}>"
 
         # 處理當前訊息 (包含 POI 上下文 + 行程上下文 + 記憶上下文 + 價格上下文)
         enhanced_message = safe_message + poi_context + itinerary_context + memory_context + price_context
         
         # [NEW] 混合雙層意圖與工具動態分流 (Hybrid Intent & Tool Router)
-        resolved_intent, resolved_tools = await classify_chat_intent(safe_message, api_key=api_key)
+        trip_context_hint, effective_focused_day = _extract_trip_context_params(
+            body.current_itinerary, body.focused_day
+        )
+        if classify_chat_intent is not _ORIGINAL_CLASSIFY_CHAT_INTENT:
+            resolved_intent, resolved_tools = await classify_chat_intent(safe_message, api_key=api_key)
+        else:
+            resolved_intent, resolved_tools = await classify_chat_intent(
+                safe_message,
+                api_key=api_key,
+                trip_context_hint=trip_context_hint,
+                focused_day=effective_focused_day,
+                intent_hint=body.intent_hint,
+                history=full_history,
+                locale=locale_val,
+            )
         intent_type = resolved_intent
         
         if intent_type == "DIAGNOSIS":
@@ -1563,7 +1602,39 @@ def generate_dynamic_accompanying_text(fcs: List[Dict[str, Any]], is_en: bool = 
 # ==================== [NEW] SSE Streaming Chat API ====================
 
 _LANDMARK_ENRICH_TIMEOUT_SEC = 2.2
-_TEST_KEY_MODEL_TIMEOUT_SEC = 4.5
+_TEST_KEY_MODEL_TIMEOUT_SEC = 3.0
+_TEST_KEY_OVERALL_BUDGET_SEC = 8.5
+
+_SPATIAL_QUERY_RE = re.compile(
+    r"附近|周邊|周圍|拉麵|美食|必吃|藥妝|超商|便利店|咖啡|景點|小吃|餐廳|逛街|"
+    r"\b(?:nearby|around|ramen|foods?|restaurants?|caf[eé]s?|coffee|pharmac(?:y|ies)|drugstores?|convenience|attractions?|spots?|eat|snacks?)\b",
+    re.IGNORECASE,
+)
+_SPATIAL_EXPLICIT_CUE_RE = re.compile(
+    r"附近|周邊|周圍|推薦|必吃|哪裡有|\b(?:nearby|around|recommend\w{0,16})\b",
+    re.IGNORECASE,
+)
+_SPATIAL_OPERATIONAL_EXCLUSION_RE = re.compile(
+    r"排隊|等候|等待時間|幾點開|幾點關|營業時間|公休|休館|門票|票價|預約|訂位|取消|退票|退款|"
+    r"\b(?:queues?|wait(?:ing)?[ \t]+times?|"
+    r"(?:opening|business|closing|operating|store|shop)[ \t]+hours?|hours?[ \t]+of[ \t]+operation|"
+    r"closed|holidays?|tickets?(?:[ \t]+prices?)?|prices?|costs?|reserv(?:e|ations?)|"
+    r"bookings?|book[ \t]+(?:a|an|the|tables?|seats?|tickets?|hotels?|rooms?|online|in[ \t]+advance)|(?:how|need)[ \t]+to[ \t]+book|"
+    r"cancel(?:lations?|led|ed|ling|ing)?|refunds?)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_trigger_nearby_search(text: str) -> bool:
+    """線性 O(N) 空間檢索閘道：剝除隱形控制字元、英文關鍵字強制詞界 \\b（涵蓋常見複數與 café），並排除純排隊/營業時間/門票/價格/預約/取消問句（除非含明確周邊探索詞）。"""
+    if not text or not isinstance(text, str):
+        return False
+    bounded = _sanitize_invisible_chars(text[:1000])
+    if not bounded or not _SPATIAL_QUERY_RE.search(bounded):
+        return False
+    if _SPATIAL_OPERATIONAL_EXCLUSION_RE.search(bounded) and not _SPATIAL_EXPLICIT_CUE_RE.search(bounded):
+        return False
+    return True
 
 
 async def _fetch_landmark_enrichment(
@@ -1638,6 +1709,8 @@ async def stream_chat_generator(
     system_instruction: Optional[str] = None,
     locale: str = "zh",
     trip_context_hint: Optional[str] = None,
+    focused_day: Optional[int] = None,
+    intent_hint: Optional[str] = None,
     itinerary_for_pricing: Optional[dict] = None,
     http_client: Any = None,
 ):
@@ -1647,36 +1720,56 @@ async def stream_chat_generator(
     """
     
     # [FIRE] Step 1: TTFB Bypass - 立即發送 start 事件
-    yield "event: start\ndata: {}\n\n"
-    await asyncio.sleep(0)  # Force flush
+    req_start_mono = time.monotonic()
+    request_id = uuid.uuid4().hex[:12]
+    summary_outcome = "client_disconnected"
+    summary_router_mode: Optional[str] = None
+    summary_intent: Optional[str] = None
+    summary_source: Optional[str] = None
+    summary_confidence: Optional[float] = None
+    summary_auth_failed = False
+    summary_rewrite_ms: Optional[int] = None
+    summary_search_ms: Optional[int] = None
+    summary_geo_ms: Optional[int] = None
+    summary_pre_stream_ms: Optional[int] = None
+    summary_first_token_ttft_ms: Optional[int] = None
+    summary_fallback_count = 0
+    summary_citations_final = 0
+    api_key_present = bool(isinstance(api_key, str) and api_key.strip())
+    geo_task: Optional[asyncio.Task] = None
+    geo_elapsed_holder: Dict[str, Optional[int]] = {"ms": None}
+    search_t0: Optional[float] = None
+
+    def _mark_first_output() -> None:
+        nonlocal summary_first_token_ttft_ms
+        if summary_first_token_ttft_ms is None:
+            summary_first_token_ttft_ms = int(round((time.monotonic() - req_start_mono) * 1000))
 
     is_en_stream = bool(locale and str(locale).strip().lower().startswith("en"))
-    
-    # 🛡️ 2026: 確定性守衛 (Deterministic Guardrail) — 串流模式物理阻斷
-    effective_raw_message = message if raw_user_message is None else raw_user_message
-    hijack_reply = detect_admin_hijack_attempt(effective_raw_message, locale=locale)
-    if hijack_reply:
-        yield f'event: text\ndata: {json.dumps({"text": hijack_reply})}\n\n'
-        done_data = {
-            "model_used": "security-guardrail",
-            "raw_parts": [{"text": hijack_reply}],
-            "sources": [],
-        }
-        yield f'event: done\ndata: {json.dumps(done_data)}\n\n'
-        return
-    
     try:
-        # [Wave 2.3] 在 event: start 送出後限時 <= 1.5s 注入即時機票票價上下文 (0 TTFB 衝擊)
-        if isinstance(itinerary_for_pricing, dict) and itinerary_for_pricing:
-            try:
-                live_price_ctx = await asyncio.wait_for(
-                    _build_price_context(itinerary_for_pricing, locale=locale),
-                    timeout=1.5,
-                )
-                if live_price_ctx:
-                    message = f"{message}{live_price_ctx}"
-            except Exception:
-                pass
+        yield "event: start\ndata: {}\n\n"
+        await asyncio.sleep(0)  # Force flush
+
+        try:
+            summary_router_mode = _get_router_mode()
+        except Exception:
+            summary_router_mode = "hybrid"
+
+        # 🛡️ 2026: 確定性守衛 (Deterministic Guardrail) — 串流模式物理阻斷
+        effective_raw_message = message if raw_user_message is None else raw_user_message
+        hijack_reply = detect_admin_hijack_attempt(effective_raw_message, locale=locale)
+        if hijack_reply:
+            summary_source = "security_guardrail"
+            summary_outcome = "guardrail_blocked"
+            _mark_first_output()
+            yield f'event: text\ndata: {json.dumps({"text": hijack_reply})}\n\n'
+            done_data = {
+                "model_used": "security-guardrail",
+                "raw_parts": [{"text": hijack_reply}],
+                "sources": [],
+            }
+            yield f'event: done\ndata: {json.dumps(done_data)}\n\n'
+            return
 
         # 初始化 Client (支援單元測試 mock main.genai.Client，正式環境共用連線池)
         client = _get_main_genai_client(api_key)
@@ -1713,15 +1806,46 @@ async def stream_chat_generator(
                 eval_message,
                 api_key=api_key,
                 genai_client=client,
+                trip_context_hint=trip_context_hint,
+                focused_day=focused_day,
+                intent_hint=intent_hint,
+                history=history,
+                locale=locale,
             )
         
+        meta_dict = intent_meta if isinstance(intent_meta, dict) else {}
+        auth_failed = bool(meta_dict.get("auth_failed"))
+        summary_intent = str(detected_intent)[:64] if detected_intent is not None else None
+        raw_source = meta_dict.get("source")
+        summary_source = str(raw_source)[:64] if raw_source is not None else None
+        raw_conf = meta_dict.get("confidence")
+        summary_confidence = (
+            float(raw_conf)
+            if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool) and math.isfinite(raw_conf)
+            else None
+        )
+        summary_auth_failed = auth_failed
+
         # 🛡️ 核心工具調度矩陣：
         # - 短問候/讚美 (<= 30字) 或 Stage 2 明確分類為 CHAT (tools=[])：完全卸載工具，防止幻覺卡片
         # - SEARCH 意圖：掛載 SEARCH_CHAT_TOOLS (含搜尋/精讀 + 行程新增刪除，排除 add_expense)
         # - 其他明確意圖：尊重 classify_chat_intent 回傳之 tools_to_mount (並相容回傳 {} / None 之舊測試 mock)
-        from services.intent_router import _extract_clean_user_text
+        from services.intent_router import _extract_clean_user_text, _strip_spoofed_trip_context_tags
         trimmed_eval = _extract_clean_user_text(eval_message)
+        clean_search_eval = _strip_spoofed_trip_context_tags(eval_message) or eval_message
         is_pure_greeting = not trimmed_eval or (len(trimmed_eval) <= 30 and bool(GREETING_PATTERN.match(trimmed_eval) or PRAISE_PATTERN.match(trimmed_eval)))
+
+        # [Wave 2.3 / Wave 5A] 移至 IntentRouter 後限時 <= 1.5s 注入即時機票票價上下文；無效金鑰與純問候語跳過以消除冷快取停頓
+        if not auth_failed and not is_pure_greeting and isinstance(itinerary_for_pricing, dict) and itinerary_for_pricing:
+            try:
+                live_price_ctx = await asyncio.wait_for(
+                    _build_price_context(itinerary_for_pricing, locale=locale),
+                    timeout=1.5,
+                )
+                if live_price_ctx:
+                    message = f"{message}{live_price_ctx}"
+            except Exception:
+                pass
         
         if is_pure_greeting:
             active_tools = None
@@ -1749,7 +1873,11 @@ async def stream_chat_generator(
             effective_sys_inst = (effective_sys_inst + "\n\n" + get_diagnosis_prompt(locale)).strip()
 
         stream_config = genai.types.GenerateContentConfig(
-            max_output_tokens=4096,
+            max_output_tokens=(
+                get_generation_config("DIAGNOSIS").max_output_tokens
+                if detected_intent == "DIAGNOSIS"
+                else 4096
+            ),
             temperature=1.0,
             tools=active_tools,
             system_instruction=effective_sys_inst or system_instruction,
@@ -1773,7 +1901,7 @@ async def stream_chat_generator(
         succeeded_urls = set()
         failed_urls: List[tuple[str, str]] = []
         grounding_context_text = ""
-        if cleaned_urls and not is_pure_greeting:
+        if cleaned_urls and not is_pure_greeting and not auth_failed:
             for target_url in cleaned_urls[:2]:
                 yield f'event: thinking\ndata: {json.dumps({"status": "reading", "url": target_url})}\n\n'
                 await asyncio.sleep(0)
@@ -1864,60 +1992,144 @@ async def stream_chat_generator(
         landmark_prompt_note = ""
         poi_injected_sources: List[Dict[str, Any]] = []
         allow_search_when_url_failed = (not cleaned_urls) or _has_searchable_text_beyond_urls(eval_message, detected_urls)
-        if detected_intent == "SEARCH" and active_tools and not succeeded_urls and allow_search_when_url_failed:
+        if detected_intent == "SEARCH" and active_tools and not auth_failed and not succeeded_urls and allow_search_when_url_failed:
             executed_world_time: Dict[str, Any] = {}
             # 雙軌目的地識別與關鍵字提煉 (gemini-3.1-flash-lite 上下文消解 + 本地雙軌保底)
             local_q, global_q, dest_meta = generate_dual_queries(
-                eval_message,
+                clean_search_eval,
                 history=history,
                 locale=locale,
                 trip_destination=trip_context_hint,
             )
             clean_q = str(dest_meta.get("clean_query") or "").strip()
             real_hist = _extract_real_history_lines(history, max_turns=2)
+            raw_choice = str(meta_dict.get("choice") or "").strip().lower()
+            raw_conf = meta_dict.get("confidence")
+            conf_too_low = (
+                isinstance(raw_conf, (int, float))
+                and not isinstance(raw_conf, bool)
+                and (not math.isfinite(raw_conf) or raw_conf < 0.55)
+            )
+            stage2a_decided = (
+                meta_dict.get("source") == "gemini-decision-1"
+                and not meta_dict.get("low_confidence_fallback")
+                and raw_choice != "other"
+                and not conf_too_low
+            )
             needs_lite_rewrite = (
-                bool(intent_meta.get("needs_query_rewrite"))
-                or bool(intent_meta.get("is_specific_landmark_inquiry"))
+                bool(meta_dict.get("needs_query_rewrite"))
+                or bool(meta_dict.get("is_specific_landmark_inquiry"))
                 or is_vague_search_query(clean_q)
                 or bool(real_hist)
-                or bool(trip_context_hint)
-                or len(clean_q) >= 12
+                or (not stage2a_decided and (bool(trip_context_hint) or len(clean_q) >= 12))
             )
             skip_web_search = False
-            extracted_landmark = ""
-            if needs_lite_rewrite and (api_key or client is not None):
-                lite_res = await extract_search_queries_with_lite(
-                    eval_message,
-                    history=history,
-                    trip_destination=trip_context_hint,
-                    locale=locale,
-                    api_key=api_key,
-                    genai_client=client,
+            search_query = local_q
+            prefetched_rewrite = (
+                intent_meta.get("prefetched_rewrite")
+                if isinstance(intent_meta, dict) and isinstance(intent_meta.get("prefetched_rewrite"), dict)
+                else None
+            )
+            prefetched_landmark = (
+                _sanitize_extracted_landmark(prefetched_rewrite.get("landmark_name"))
+                if prefetched_rewrite
+                else ""
+            )
+            extracted_landmark = prefetched_landmark
+            pref_local = (
+                prefetched_rewrite.get("local_query").strip()
+                if prefetched_rewrite and isinstance(prefetched_rewrite.get("local_query"), str)
+                else ""
+            )
+            can_reuse_prefetched = bool(
+                prefetched_rewrite is not None
+                and (
+                    prefetched_rewrite.get("should_search") is False
+                    or (
+                        bool(pref_local)
+                        and prefetched_rewrite.get("has_rewritten_query", True) is not False
+                    )
                 )
-                extracted_landmark = str(lite_res.get("landmark_name") or "").strip()
-                if lite_res.get("source") != "deterministic_fallback":
-                    print(
-                        f"🔎 [QueryRewrite] {lite_res.get('source')} -> "
-                        f"should_search={lite_res.get('should_search')} local={lite_res.get('local_query')!r} "
-                        f"landmark={extracted_landmark!r}"
-                    )
-                else:
-                    print(
-                        f"🔎 [QueryRewrite] deterministic_fallback -> "
-                        f"local={lite_res.get('local_query')!r} global={lite_res.get('global_query')!r}"
-                    )
-                if lite_res.get("should_search") is False and lite_res.get("source") != "deterministic_fallback":
+            )
+            if can_reuse_prefetched and prefetched_rewrite is not None:
+                print(
+                    f"🔎 [QueryRewrite] reused Stage 2b {prefetched_rewrite.get('source', 'unified_intent_rewrite')} -> "
+                    f"should_search={prefetched_rewrite.get('should_search')} "
+                    f"local={pref_local!r} landmark={extracted_landmark!r}"
+                )
+                if prefetched_rewrite.get("should_search") is False:
                     skip_web_search = True
                 else:
-                    local_q = lite_res.get("local_query") or local_q
-                    global_q = lite_res.get("global_query") or global_q
-                    dest_meta = lite_res.get("metadata") or dest_meta
-                    search_query = lite_res.get("search_query") or local_q
+                    pref_global = (
+                        prefetched_rewrite.get("global_query").strip()
+                        if isinstance(prefetched_rewrite.get("global_query"), str)
+                        else ""
+                    )
+                    pref_search = (
+                        prefetched_rewrite.get("search_query").strip()
+                        if isinstance(prefetched_rewrite.get("search_query"), str)
+                        else ""
+                    )
+                    pref_meta = prefetched_rewrite.get("metadata")
+                    local_q = pref_local or local_q
+                    global_q = pref_global or global_q
+                    dest_meta = pref_meta if isinstance(pref_meta, dict) and pref_meta else dest_meta
+                    search_query = pref_search or local_q
+            elif needs_lite_rewrite and (api_key or client is not None):
+                yield f'event: thinking\ndata: {json.dumps({"status": "distilling"})}\n\n'
+                await asyncio.sleep(0)
+                rw_t0 = time.monotonic()
+                try:
+                    lite_res = await extract_search_queries_with_lite(
+                        clean_search_eval,
+                        history=history,
+                        trip_destination=trip_context_hint,
+                        locale=locale,
+                        api_key=api_key,
+                        genai_client=client,
+                        precomputed_dual=(local_q, global_q, dest_meta),
+                    )
+                finally:
+                    summary_rewrite_ms = int(round((time.monotonic() - rw_t0) * 1000))
+                if isinstance(lite_res, dict) and lite_res.get("auth_failed"):
+                    auth_failed = True
+                    summary_auth_failed = True
+                    skip_web_search = True
+                    extracted_landmark = ""
+                    print("🔒 [QueryRewrite] 確鑿金鑰認證失敗，快速中止預檢索與地標豐富化")
+                else:
+                    extracted_landmark = str((lite_res or {}).get("landmark_name") or "").strip() or prefetched_landmark
+                    if (lite_res or {}).get("source") != "deterministic_fallback":
+                        print(
+                            f"🔎 [QueryRewrite] {lite_res.get('source')} -> "
+                            f"should_search={lite_res.get('should_search')} local={lite_res.get('local_query')!r} "
+                            f"landmark={extracted_landmark!r}"
+                        )
+                    else:
+                        print(
+                            f"🔎 [QueryRewrite] deterministic_fallback -> "
+                            f"local={lite_res.get('local_query')!r} global={lite_res.get('global_query')!r}"
+                        )
+                    if (lite_res or {}).get("should_search") is False and (lite_res or {}).get("source") != "deterministic_fallback":
+                        skip_web_search = True
+                    else:
+                        local_q = (lite_res or {}).get("local_query") or local_q
+                        global_q = (lite_res or {}).get("global_query") or global_q
+                        dest_meta = (lite_res or {}).get("metadata") or dest_meta
+                        search_query = (lite_res or {}).get("search_query") or local_q
             else:
+                matched_dest_label = str(dest_meta.get("matched_destination") or "").strip()
+                has_real_dest = bool(matched_dest_label) and matched_dest_label not in ("", "Local", "當地", "全球", "Global")
+                needs_dest_anchor = has_real_dest and (
+                    not clean_q or matched_dest_label.lower() not in clean_q.lower()
+                )
                 search_query = (
                     local_q
-                    if (is_vague_search_query(clean_q) and dest_meta.get("destination_code", "GLOBAL") != "GLOBAL")
-                    else (clean_q or eval_message)
+                    if (
+                        (is_vague_search_query(clean_q) and (dest_meta.get("destination_code", "GLOBAL") != "GLOBAL" or has_real_dest))
+                        or needs_dest_anchor
+                    )
+                    else (clean_q or clean_search_eval)
                 )
 
             dest_code = dest_meta.get("destination_code", "GLOBAL")
@@ -1948,12 +2160,82 @@ async def stream_chat_generator(
                     time_data = query_world_time(target_loc, locale=locale)
                     executed_world_time[target_loc] = time_data
 
+            # 🟢 Wave 5B 選項 A：空間意圖雙軌並行啟動（置於 primary_search 之前，獨立 task 不阻塞空回重搜與心跳，disconnect 時由 finally 取消回收）
+            spatial_eval = _extract_clean_user_text(eval_message, max_len=1000) or clean_search_eval
+            spatial_lower = spatial_eval.lower()
+            inferred_anchor = ""
+            if not skip_web_search and not executed_geo_results and _should_trigger_nearby_search(spatial_eval):
+                inferred_anchor = (
+                    dest_name
+                    if dest_name and dest_name not in ("當地", "Local", "全球", "Global")
+                    else (trip_city or ("Tokyo Station" if is_en_stream else "台北車站"))
+                )
+                anchor_candidates = [
+                    ("台北車站", "台北車站"), ("北車", "台北車站"), ("淺草寺", "淺草寺"), ("新宿", "新宿"),
+                    ("澀谷", "澀谷"), ("上野", "上野"), ("秋葉原", "秋葉原"), ("西門町", "西門町"),
+                    ("信義區", "信義區"), ("京都車站", "京都車站"), ("道頓堀", "道頓堀"),
+                    ("tokyo station", "Tokyo Station"), ("shinjuku", "Shinjuku"), ("shibuya", "Shibuya"),
+                    ("senso-ji", "Senso-ji"), ("asakusa", "Asakusa"), ("kyoto station", "Kyoto Station"),
+                    ("taipei main station", "Taipei Main Station"), ("ueno", "Ueno"),
+                    ("akihabara", "Akihabara"), ("dotonbori", "Dotonbori"),
+                ]
+                for possible_anchor, resolved_anchor in anchor_candidates:
+                    if possible_anchor in spatial_lower:
+                        inferred_anchor = resolved_anchor
+                        break
+
+                inferred_cat = "restaurant"
+                inferred_kw = ""
+                cat_mappings = [
+                    ("拉麵", "restaurant"), ("咖啡", "cafe"), ("藥妝", "pharmacy"), ("超商", "convenience"), ("景點", "attraction"),
+                    ("ramen", "restaurant"), ("restaurant", "restaurant"), ("food", "restaurant"),
+                    ("cafe", "cafe"), ("café", "cafe"), ("coffee", "cafe"),
+                    ("pharmacy", "pharmacy"), ("pharmacies", "pharmacy"), ("drugstore", "pharmacy"),
+                    ("convenience", "convenience"), ("attraction", "attraction"),
+                ]
+                for cat_word, mapped_cat in cat_mappings:
+                    if cat_word in spatial_lower:
+                        inferred_cat = mapped_cat
+                        inferred_kw = "pharmacy" if cat_word == "pharmacies" else ("cafe" if cat_word == "café" else cat_word)
+                        break
+
+                from services.poi_service import execute_resilient_nearby_search
+
+                async def _run_geo_search(
+                    _anchor: str = inferred_anchor,
+                    _cat: str = inferred_cat,
+                    _kw: str = inferred_kw,
+                ) -> List[Dict[str, Any]]:
+                    g_t0 = time.monotonic()
+                    try:
+                        res = await asyncio.wait_for(
+                            execute_resilient_nearby_search(
+                                _anchor,
+                                category=_cat,
+                                keyword=_kw,
+                                radius_meters=800,
+                                locale=locale,
+                            ),
+                            timeout=5.0,
+                        )
+                        return res if isinstance(res, list) else []
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        return []
+                    finally:
+                        geo_elapsed_holder["ms"] = int(round((time.monotonic() - g_t0) * 1000))
+
+                geo_task = asyncio.create_task(_run_geo_search())
+
             # 執行搜尋策略 (優先使用提煉後之 search_query；限制總擴充搜尋時間預算 <= 8.0s，primary 4.8s 嚴格包覆 CF 4.5s，並在二次重搜前發送 SSE 心跳)
             raw_search_results = []
             effective_search_query: Optional[str] = None
+            search_t0 = None
             if not skip_web_search:
                 effective_search_query = search_query
                 search_pipeline_ran = True
+                search_t0 = time.monotonic()
                 yield f'event: thinking\ndata: {json.dumps({"status": "searching", "query": search_query})}\n\n'
                 await asyncio.sleep(0)
                 search_deadline = time.monotonic() + 8.0
@@ -2034,6 +2316,9 @@ async def stream_chat_generator(
                             effective_search_query = global_q
                         raw_search_results = local_results + global_results
 
+            if search_t0 is not None:
+                summary_search_ms = int(round((time.monotonic() - search_t0) * 1000))
+
             # 🛡️ AC-2: 雜訊黑名單過濾 (剔除政治/警察/研討會/電玩雜訊) 與網域分類
             cleaned_search_data = classify_and_filter_results(
                 raw_search_results,
@@ -2060,57 +2345,22 @@ async def stream_chat_generator(
                     "badge": s_item.get("badge")
                 })
 
-            # 🟢 空間意圖雙軌補全：若使用者提問涉及具體設施/美食/周邊且未判定免搜網，啟動後台地理韌性檢索
-            eval_lower = eval_message.lower()
-            spatial_keywords = [
-                "附近", "周邊", "周圍", "拉麵", "美食", "必吃", "藥妝", "超商", "便利店", "咖啡", "景點", "小吃", "餐廳", "逛街",
-                "nearby", "around", "ramen", "food", "restaurant", "cafe", "coffee", "pharmacy", "drugstore", "convenience", "attraction", "spot", "eat", "snack"
-            ]
-            if not skip_web_search and not executed_geo_results and any(kw in eval_lower for kw in spatial_keywords):
-                inferred_anchor = (
-                    dest_name
-                    if dest_name and dest_name not in ("當地", "Local", "全球", "Global")
-                    else (trip_city or ("Tokyo Station" if is_en_stream else "台北車站"))
-                )
-                anchor_candidates = [
-                    ("台北車站", "台北車站"), ("北車", "台北車站"), ("淺草寺", "淺草寺"), ("新宿", "新宿"),
-                    ("澀谷", "澀谷"), ("上野", "上野"), ("秋葉原", "秋葉原"), ("西門町", "西門町"),
-                    ("信義區", "信義區"), ("京都車站", "京都車站"), ("道頓堀", "道頓堀"),
-                    ("tokyo station", "Tokyo Station"), ("shinjuku", "Shinjuku"), ("shibuya", "Shibuya"),
-                    ("senso-ji", "Senso-ji"), ("asakusa", "Asakusa"), ("kyoto station", "Kyoto Station"),
-                    ("taipei main station", "Taipei Main Station"), ("ueno", "Ueno"),
-                    ("akihabara", "Akihabara"), ("dotonbori", "Dotonbori"),
-                ]
-                for possible_anchor, resolved_anchor in anchor_candidates:
-                    if possible_anchor in eval_lower:
-                        inferred_anchor = resolved_anchor
-                        break
-
-                inferred_cat = "restaurant"
-                inferred_kw = ""
-                cat_mappings = [
-                    ("拉麵", "restaurant"), ("咖啡", "cafe"), ("藥妝", "pharmacy"), ("超商", "convenience"), ("景點", "attraction"),
-                    ("ramen", "restaurant"), ("restaurant", "restaurant"), ("food", "restaurant"),
-                    ("cafe", "cafe"), ("coffee", "cafe"), ("pharmacy", "pharmacy"), ("drugstore", "pharmacy"),
-                    ("convenience", "convenience"), ("attraction", "attraction"),
-                ]
-                for cat_word, mapped_cat in cat_mappings:
-                    if cat_word in eval_lower:
-                        inferred_cat = mapped_cat
-                        inferred_kw = cat_word
-                        break
-
-                from services.poi_service import execute_resilient_nearby_search
+            # 🟢 匯合並行啟動的空間 POI 地理檢索結果（於 retain_place_card_tools 判定與主串流工具卸載前完成）
+            if geo_task is not None:
                 try:
-                    geo_results = await asyncio.wait_for(
-                        execute_resilient_nearby_search(inferred_anchor, category=inferred_cat, keyword=inferred_kw, radius_meters=800, locale=locale),
-                        timeout=6.0,
-                    )
+                    geo_results = await geo_task
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
                     geo_results = []
-                if geo_results:
-                    executed_geo_results = geo_results
-                    executed_geo_anchor = inferred_anchor
+                else:
+                    if geo_results:
+                        executed_geo_results = geo_results
+                        executed_geo_anchor = inferred_anchor
+                finally:
+                    if geo_task.done():
+                        summary_geo_ms = geo_elapsed_holder.get("ms")
+                        geo_task = None
 
             # 🟢 雙軌在地與全球 Grounding 注入
             if candidate_sources:
@@ -2217,25 +2467,48 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     ))
         elif (
             detected_intent == "CHAT"
-            and bool(intent_meta.get("is_specific_landmark_inquiry"))
+            and bool(meta_dict.get("is_specific_landmark_inquiry"))
+            and not auth_failed
             and not is_pure_greeting
             and not cleaned_urls
             and (api_key or client is not None)
         ):
-            # Case 2: CHAT 意圖但為具名地標詢問（非問候、無外部 URL）— 限時 2.5s 抽取地標並執行 2.2s 三源豐富化
+            # Case 2: CHAT 意圖但為具名地標詢問（非問候、無外部 URL）— 若 Stage 2b 已預先抽取地標則直接複用，否則限時 2.5s 抽取並執行 2.2s 三源豐富化
             try:
-                chat_lite_res = await asyncio.wait_for(
-                    extract_search_queries_with_lite(
-                        eval_message,
-                        history=history,
-                        trip_destination=trip_context_hint,
-                        locale=locale,
-                        api_key=api_key,
-                        genai_client=client,
-                    ),
-                    timeout=2.5,
+                chat_prefetched = (
+                    meta_dict.get("prefetched_rewrite")
+                    if isinstance(meta_dict.get("prefetched_rewrite"), dict)
+                    else None
                 )
-                chat_landmark = str((chat_lite_res or {}).get("landmark_name") or "").strip()
+                chat_landmark = (
+                    _sanitize_extracted_landmark(chat_prefetched.get("landmark_name"))
+                    if chat_prefetched
+                    else ""
+                )
+                if not chat_landmark:
+                    yield f'event: thinking\ndata: {json.dumps({"status": "distilling"})}\n\n'
+                    await asyncio.sleep(0)
+                    chat_rw_t0 = time.monotonic()
+                    try:
+                        chat_lite_res = await asyncio.wait_for(
+                            extract_search_queries_with_lite(
+                                clean_search_eval,
+                                history=history,
+                                trip_destination=trip_context_hint,
+                                locale=locale,
+                                api_key=api_key,
+                                genai_client=client,
+                            ),
+                            timeout=2.5,
+                        )
+                    finally:
+                        summary_rewrite_ms = int(round((time.monotonic() - chat_rw_t0) * 1000))
+                    if isinstance(chat_lite_res, dict) and chat_lite_res.get("auth_failed"):
+                        auth_failed = True
+                        summary_auth_failed = True
+                        chat_landmark = ""
+                    else:
+                        chat_landmark = str((chat_lite_res or {}).get("landmark_name") or "").strip()
                 if chat_landmark:
                     landmark_prompt_note, poi_injected_sources = await _fetch_landmark_enrichment(
                         chat_landmark,
@@ -2257,6 +2530,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 ))
 
         # 嘗試路由陣列中的每個模型 (使用智慧路由：含多租戶熔斷與 Gemma 備援)
+        summary_pre_stream_ms = int(round((time.monotonic() - req_start_mono) * 1000))
         effective_routing = build_effective_routing(detected_intent, DAILY_ROUTING, api_key=api_key)
         stream_success = False
         full_text = ""
@@ -2360,6 +2634,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                 for txt in clean_texts:
                                     full_text += txt
                                     emitted_any_output = True
+                                    _mark_first_output()
                                     yield f'event: text\ndata: {json.dumps({"text": txt})}\n\n'
                                     await asyncio.sleep(0)
 
@@ -2401,6 +2676,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                         **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
                                     })
                                     emitted_any_output = True
+                                    _mark_first_output()
                                     yield f'event: tool\ndata: {json.dumps({"function_call": fc_payload})}\n\n'
                         break
                     except _MODEL_API_ERRORS as api_err:
@@ -2435,6 +2711,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 for txt in tail_texts:
                     full_text += txt
                     emitted_any_output = True
+                    _mark_first_output()
                     yield f'event: text\ndata: {json.dumps({"text": txt})}\n\n'
                     await asyncio.sleep(0)
 
@@ -2454,6 +2731,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
                     })
                     emitted_any_output = True
+                    _mark_first_output()
                     yield f'event: tool\ndata: {json.dumps({"function_call": synth_payload})}\n\n'
 
                 # 攔截 thought-only / 完全空白假性成功：觸發模型降級而非偽造成功回覆
@@ -2464,6 +2742,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     if emitted_any_output:
                         yield f'event: reset\ndata: {json.dumps({"reason": "empty_fallback", "model": candidate_model})}\n\n'
                         await asyncio.sleep(0)
+                    if i + 1 < len(effective_routing):
+                        summary_fallback_count += 1
                     yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                     full_text = ""
                     sources = copy.deepcopy(prefetched_sources)
@@ -2486,6 +2766,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 if isinstance(gen_error, _MODEL_API_ERRORS):
                     err_kind = classify_api_error(gen_error)
                     if err_kind == "auth_fail":
+                        summary_outcome = "auth_error"
+                        summary_auth_failed = summary_auth_failed or is_confirmed_key_auth_failure(gen_error)
                         auth_detail = (
                             "Your Google Gemini API Key is invalid or revoked. Please generate a new API key in Google AI Studio."
                             if is_en_stream
@@ -2494,6 +2776,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         yield f'event: error\ndata: {json.dumps({"message": "API_KEY_INVALID", "code": 401, "detail": auth_detail})}\n\n'
                         return
                     if err_kind == "bad_request":
+                        summary_outcome = "bad_request"
                         bad_detail = (
                             "Invalid chat request format or unsupported attachment."
                             if is_en_stream
@@ -2534,6 +2817,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         if is_en_stream
                         else "AI 回應串流中途連線逾時或中斷，已保留目前已顯示內容。"
                     )
+                    summary_outcome = "partial_error"
                     yield f'event: error\ndata: {json.dumps({"message": partial_detail, "code": partial_code, "detail": partial_detail, "partial_preserved": True})}\n\n'
                     return
 
@@ -2541,6 +2825,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     yield f'event: reset\ndata: {json.dumps({"reason": "fallback", "model": candidate_model})}\n\n'
                     await asyncio.sleep(0)
 
+                if i + 1 < len(effective_routing):
+                    summary_fallback_count += 1
                 yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                 full_text = ""  # 重置，避免拼接到殘片
                 sources = copy.deepcopy(prefetched_sources)  # 🛡️ 還原 prefetched sources，杜絕失敗輪次污染下一個模型
@@ -2551,6 +2837,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 continue
         
         if not stream_success:
+            summary_outcome = "all_models_failed"
             unavail_msg = "All AI models are currently unavailable" if is_en_stream else "所有模型均不可用"
             yield f'event: error\ndata: {json.dumps({"message": unavail_msg, "code": 503})}\n\n'
             return
@@ -2559,6 +2846,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
         if not full_text.strip() and collected_function_calls:
             accompanying_text = generate_dynamic_accompanying_text(collected_function_calls, is_en=is_en_stream)
             full_text = accompanying_text
+            _mark_first_output()
             yield f'event: text\ndata: {json.dumps({"text": accompanying_text})}\n\n'
             await asyncio.sleep(0)
 
@@ -2634,6 +2922,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 f"cleaned={search_cleaned_count} final={len(final_sources)}"
             )
 
+        summary_citations_final = len(final_sources)
+        summary_outcome = "ok"
         done_data = {
             "model_used": model_name,
             "raw_parts": raw_parts,
@@ -2643,9 +2933,48 @@ Live geographic coordinates have been verified above. When recommending nearby r
         yield f'event: done\ndata: {json.dumps(done_data)}\n\n'
         
     except Exception as e:
+        summary_outcome = "server_error"
         print(f"🔥 Stream Error: {e}")
         safe_stream_err = "A temporary streaming error occurred. Please try again." if is_en_stream else "串流處理發生暫時性錯誤，請稍後重試"
         yield f'event: error\ndata: {json.dumps({"message": safe_stream_err, "code": 500})}\n\n'
+    finally:
+        try:
+            if geo_task is not None:
+                if not geo_task.done():
+                    geo_task.cancel()
+                try:
+                    await asyncio.gather(geo_task, return_exceptions=True)
+                except BaseException:
+                    pass
+                if summary_geo_ms is None:
+                    summary_geo_ms = geo_elapsed_holder.get("ms")
+            if summary_search_ms is None and search_t0 is not None:
+                summary_search_ms = int(round((time.monotonic() - search_t0) * 1000))
+        finally:
+            try:
+                summary_payload = {
+                    "severity": "INFO",
+                    "event": "chat_stream_summary",
+                    "request_id": request_id,
+                    "outcome": summary_outcome,
+                    "router_mode": summary_router_mode,
+                    "intent": summary_intent,
+                    "source": summary_source,
+                    "confidence": summary_confidence,
+                    "auth_failed": bool(summary_auth_failed),
+                    "rewrite_ms": summary_rewrite_ms,
+                    "search_ms": summary_search_ms,
+                    "geo_ms": summary_geo_ms,
+                    "pre_stream_ms": summary_pre_stream_ms,
+                    "first_token_ttft_ms": summary_first_token_ttft_ms,
+                    "total_ms": int(round((time.monotonic() - req_start_mono) * 1000)),
+                    "fallback_count": summary_fallback_count,
+                    "citations_final": summary_citations_final,
+                    "api_key_present": api_key_present,
+                }
+                print(json.dumps(summary_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False), flush=True)
+            except Exception:
+                pass
 
 
 
@@ -2728,11 +3057,11 @@ Output the summary directly without titles or extra formatting:"""
 async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemini_key)):
     """
     🧪 Gemini API Key 健檢端點 (支援 2026 Google Auth Key 檢測)
-    使用雙模型 [DAILY_ROUTING[0], gemini-3.1-flash-lite] 極輕量探針；
-    單模型總預算 4.5s（含 400 降級重試共用剩餘時間，最壞 9.0s < 10s Vercel 代理上限）；
+    使用三模型 [DAILY_ROUTING[0], gemini-3.1-flash-lite, *WORKHORSE_ROUTING] 極輕量探針；
+    單模型上限 3.0s、總預算 8.5s（含 400 降級重試共用剩餘時間，< 10s Vercel 代理上限）；
     僅對暫態 5xx / timeout 切換備援，401 / 429 / 確切 bad_request 秒回不浪費時間。
     """
-    probe_models = list(dict.fromkeys([DAILY_ROUTING[0], "gemini-3.1-flash-lite"]))
+    probe_models = list(dict.fromkeys([DAILY_ROUTING[0], "gemini-3.1-flash-lite", *WORKHORSE_ROUTING]))
     base_cfg = types.GenerateContentConfig(
         max_output_tokens=16,
         thinking_config=types.ThinkingConfig(thinking_level="minimal", include_thoughts=False),
@@ -2744,10 +3073,15 @@ async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemin
         last_api_error: Optional[Exception] = None
         last_config_error: Optional[Exception] = None
         last_timed_out = False
+        overall_deadline = time.monotonic() + _TEST_KEY_OVERALL_BUDGET_SEC
 
         for probe_model in probe_models:
+            remaining_overall = overall_deadline - time.monotonic()
+            if remaining_overall <= 0.2:
+                last_timed_out = True
+                break
             safe_cfg = sanitize_config_for_model(base_cfg, probe_model, intent_type="INTENT_PARSE")
-            model_deadline = time.monotonic() + _TEST_KEY_MODEL_TIMEOUT_SEC
+            model_deadline = time.monotonic() + min(_TEST_KEY_MODEL_TIMEOUT_SEC, remaining_overall)
             try:
                 await asyncio.wait_for(
                     client.aio.models.generate_content(
@@ -2929,9 +3263,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
         
     # 將修復後的歷史與定錨結合
     full_history = dummy_history + processed_history
-    import random
-    import string
-    salt = ''.join(random.choices(string.ascii_letters + string.digits, k=8))
+    salt = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
     safe_message = f"<user_input_{salt}>\n{body.message}\n</user_input_{salt}>"
 
     # 🛡️ Wave 2: 廢除舊版 v3.7 pre-SSE 地標 Regex（改於 stream_chat_generator event:start 後以 Structured Output + wait_for 平行執行）
@@ -2957,7 +3289,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
     final_message = f"{itinerary_context}\n\n{enriched_message}"
 
     from services.intent_router import _fast_path_classify
-    fast_intent = _fast_path_classify(body.message)
+    fast_intent = _fast_path_classify(body.message, intent_hint=body.intent_hint)
     diagnosis_prompt = (
         get_diagnosis_prompt(locale_val)
         if fast_intent == "DIAGNOSIS"
@@ -2970,14 +3302,9 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
         salt=salt
     )
     
-    trip_context_hint = None
-    if isinstance(body.current_itinerary, dict):
-        hint_parts = [
-            str(body.current_itinerary.get("destination") or "").strip(),
-            str(body.current_itinerary.get("title") or "").strip(),
-        ]
-        joined_hint = " / ".join(p for p in hint_parts if p)
-        trip_context_hint = joined_hint[:120] if joined_hint else None
+    trip_context_hint, effective_focused_day = _extract_trip_context_params(
+        body.current_itinerary, body.focused_day
+    )
 
     return StreamingResponse(
         stream_chat_generator(
@@ -2990,6 +3317,8 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
             system_instruction=system_instruction_payload,
             locale=locale_val,
             trip_context_hint=trip_context_hint,
+            focused_day=effective_focused_day,
+            intent_hint=body.intent_hint,
             itinerary_for_pricing=body.current_itinerary,
             http_client=shared_client,
         ),

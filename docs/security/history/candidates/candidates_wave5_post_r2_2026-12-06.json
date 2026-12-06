@@ -1,0 +1,56 @@
+[
+  {
+    "id": "backend/services/model_manager.py:wave5_5a_strict_key_auth_failure_guard",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 1868,
+    "end_line": 1952,
+    "severity": "high",
+    "attack_vector": "auth_error_false_positive_or_body_omission",
+    "hypothesis": "_extract_api_error_text, classify_api_error, and is_confirmed_key_auth_failure might miss API_KEY_INVALID in .body of google.genai._interactions_errors.BadRequestError or GenAiError on HTTP 400, falsely classify HTTP 403 single-model PERMISSION_DENIED or safety 'blocked' as confirmed invalid key, or suffer unbounded memory concatenation on large error bodies."
+  },
+  {
+    "id": "backend/main.py:wave5_5b_spatial_substring_false_positive_and_serial_geo",
+    "file_path": "backend/main.py",
+    "start_line": 1605,
+    "end_line": 1636,
+    "severity": "medium",
+    "attack_vector": "regex_redos_zwsp_bypass_or_plural_misfire",
+    "hypothesis": "_SPATIAL_QUERY_RE, _SPATIAL_EXPLICIT_CUE_RE, _SPATIAL_OPERATIONAL_EXCLUSION_RE, or _should_trigger_nearby_search could exhibit catastrophic backtracking (ReDoS), falsely match substrings ('weather', 'seat', 'hotspot', 'spotlight'), or allow zero-width characters or plural operational nouns ('prices', 'reservations', 'queues', 'bookings', 'refunds', 'holidays', 'costs') to bypass exclusion."
+  },
+  {
+    "id": "backend/main.py:wave5_5c_weak_prng_salt_and_prompt_contradiction",
+    "file_path": "backend/main.py",
+    "start_line": 1236,
+    "end_line": 1246,
+    "severity": "medium",
+    "attack_vector": "predictable_prompt_delimiter_salt_and_tool_contradiction",
+    "hypothesis": "Prompt boundary delimiter salt (<user_input_{salt}>) at /api/chat (L1241) and /api/chat/stream (L3242) might still use non-cryptographic random.choices instead of CSPRNG secrets.choice, or SYSTEM_PROMPT (L902-950) might still instruct the model to actively call removed search_web."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave5_5d_conversation_history_spoof_tag_omission",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 111,
+    "end_line": 212,
+    "severity": "high",
+    "attack_vector": "xml_boundary_spoofing_and_quadratic_tag_bomb_dos",
+    "hypothesis": "_strip_spoofed_tags_fixed_point might allow interleaved <ac<conversation_history>tive_trip_context>, <con<active_trip_context>versation_history>, or <user_input_...> tags (closed or unclosed at EOF) to survive stripping, or allow 32KB deeply nested concentric tag bombs to trigger O(N^2) CPU stall on the single-worker Cloud Run event loop."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave5_5d_decision_nan_confidence_guard",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 555,
+    "end_line": 596,
+    "severity": "medium",
+    "attack_vector": "nan_confidence_threshold_bypass_and_invalid_json",
+    "hypothesis": "Non-finite confidence/noul values (NaN or Infinity) returned by gemini-decision-1 could bypass the conf < 0.55 IEEE-754 comparison (allowing choice='chat' with NaN confidence instead of safe SEARCH fallback) or leak non-RFC-8259 NaN into structured logs."
+  },
+  {
+    "id": "backend/main.py:wave5_5e_telemetry_geo_cancel_and_test_key_budget",
+    "file_path": "backend/main.py",
+    "start_line": 2912,
+    "end_line": 2956,
+    "severity": "medium",
+    "attack_vector": "unretrieved_task_exception_invalid_json_or_secret_leak",
+    "hypothesis": "The stream_chat_generator finally block might leak api_key or raw user text, emit non-RFC-8259 NaN/Infinity JSON breaking Cloud Logging structured parsing, fail to drain/retrieve exceptions from a completed geo_task or cancel an in-flight geo_task on disconnect, or drop geo_ms/search_ms on mid-search disconnect."
+  }
+]

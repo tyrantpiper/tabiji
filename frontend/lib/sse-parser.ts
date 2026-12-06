@@ -212,6 +212,8 @@ export function handleSSEEvent(event: SSEEvent, handlers: SSEHandlers): boolean 
     return isTerminal
 }
 
+export type ChatIntentHint = "diagnosis" | "search" | "itinerary" | "expense"
+
 /**
  * 串流聊天請求
  * 使用 fetch POST + ReadableStream (支援 BYOK Headers)
@@ -229,7 +231,8 @@ export async function streamChat(
     userId?: string,
     clientTime?: string,
     clientTimezone?: string,
-    locale?: string
+    locale?: string,
+    intentHint?: ChatIntentHint
 ): Promise<void> {
     const defaultTime = clientTime || new Date().toISOString()
     const defaultTz = clientTimezone || (typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Taipei")
@@ -262,7 +265,8 @@ export async function streamChat(
         // 🆕 即時時間與時區感知
         client_time: defaultTime,
         client_timezone: defaultTz,
-        locale: locale || "zh"
+        locale: locale || "zh",
+        ...(intentHint ? { intent_hint: intentHint } : {})
     });
 
     let response = await fetch(`${apiUrl}/api/chat/stream`, {

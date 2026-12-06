@@ -1,0 +1,29 @@
+[
+  {
+    "id": "backend/services/destination_taxonomy.py:wave4_post_r2_4a_cache_and_iso2",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 197,
+    "end_line": 370,
+    "severity": "high",
+    "attack_vector": "destination_routing_hijack_and_stale_cache",
+    "hypothesis": "After Round-2 remediation keying _COUNTRY_SCAN_CACHE on tuple(country_to_iso.keys()), same-length in-place dictionary mutation or CPython dict id() reuse still returns stale cached scan entries, or 2-letter ASCII ISO codes / uppercase ASCII substrings / lowercase ambiguous English nouns still hijack destination routing."
+  },
+  {
+    "id": "backend/services/intent_router.py:wave4_post_r2_4b_4d_4e_context_hint_and_mode",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 120,
+    "end_line": 415,
+    "severity": "high",
+    "attack_vector": "prompt_injection_nested_tag_and_hint_bypass",
+    "hypothesis": "After Round-2 remediation adding fixed-point _strip_spoofed_trip_context_tags with 512-char interior bound, nested <active_trip_context> tag reconstruction, >=61-char attribute/whitespace padding, unclosed tags, or >80-char inner context still bypass XML boundary isolation in _decision_classify, or _fast_path_classify intent_hint bypasses empty/URL/greeting guards or allows remove_itinerary, or ReDoS occurs in SPOOFED_TRIP_CONTEXT_TAG_RE."
+  },
+  {
+    "id": "frontend/components/chat-widget.tsx:wave4_post_r2_4d_pending_intent_hint_lifecycle",
+    "file_path": "frontend/components/chat-widget.tsx",
+    "start_line": 555,
+    "end_line": 595,
+    "severity": "medium",
+    "attack_vector": "stale_intent_hint_cross_turn_leak",
+    "hypothesis": "In ChatWidget handleSendMessage, pendingIntentHintRef is not cleared before the missing-API-key early return or allows a mismatched/edited user message to send a stale intent_hint."
+  }
+]

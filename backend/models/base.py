@@ -4,7 +4,7 @@ Extracted from main.py for better code organization
 V23.1 Strict Financial Standard
 """
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 
 
 # === 基本請求模型 ===
@@ -443,6 +443,7 @@ class ChatRequest(BaseModel):
     client_time: Optional[str] = None
     client_timezone: Optional[str] = None
     locale: Optional[str] = "zh"
+    intent_hint: Optional[Literal["diagnosis", "search", "itinerary", "expense"]] = None
 
 
 class SummarizeRequest(BaseModel):

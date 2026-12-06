@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-04T11:45:24Z",
+  "last_audit_date": "2026-12-06T15:00:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 491,
-    "audited_targets": 491,
+    "total_targets": 505,
+    "audited_targets": 505,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 251,
-    "dismissed_hypotheses": 187
+    "remediated_vulnerabilities": 261,
+    "dismissed_hypotheses": 191
   },
   "targets": [
     {
@@ -6358,6 +6358,244 @@
       "validator_details": "Pre-patch CONFIRMED by independent Security Sentinel runner.py --mode fast + Phase 0 isolated worktree Red proof (RC=1) and verified DISMISSED across final post-patch runner.py --mode fast rounds (2/2 + 4/4 DISMISSED) + FastAPI TestClient & stream_chat_generator Stage 2 E2E Mantis Block G suite: removed 'or detect_diagnosis_intent(body.message)' bypass at main.py:2962 and unused import at main.py:74 so chat_stream relies strictly on fast_intent == 'DIAGNOSIS' as single source of truth (preserving Steps 1-4 priority for REMOVE_ITINERARY/SEARCH/URL while stream_chat_generator:1747 dynamically injects Stage 2 DIAGNOSIS prompts exactly once).",
       "remediated_at": "2026-12-04T11:45:24Z",
       "resolution": "docs/security/history/patches/patch_candidate_wave3_track3_2026-12-04.diff"
+    },
+    {
+      "id": "backend/services/destination_taxonomy.py:wave4_4a_iso2_and_ascii_substring_hijack",
+      "target_type": "backend_destination_taxonomy",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "iso2_ascii_code_free_text_hijack",
+        "uppercase_ascii_substring_hijack",
+        "ambiguous_lowercase_en_country_noun",
+        "stale_country_scan_cache_aba_and_same_length_mutation",
+        "wave4_1b_trip_title_position_precedence_and_32kb_redos",
+        "wave4_1c_en_anti_cjk_3_branches_and_cross_country_mapping",
+        "wave4_1e_zh_operational_query_tail_pollution"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave4_ai_routing.md",
+      "validator_details": "Pre-patch CONFIRMED by independent runner.py --mode fast + Phase 0 worktree Red proof (RC=1); Post-Patch R1 caught stale _COUNTRY_SCAN_CACHE keyed on (id, len); Post-Patch R2 verified DISMISSED: added not name.isascii() in _match_taxonomy_in_text, skipped <=2-char ASCII keys in _get_country_scan_entries (leaving geocode_service.COUNTRY_TO_ISO intact), guarded _AMBIGUOUS_EN_COUNTRY_WORDS (uppercase-initial for query/history, exact slash-segment equality for trip_destination), preferred len(k) > 2 eng_name, keyed cache on tuple(country_to_iso.keys()), and exported __reset_country_scan_cache_for_testing(). Wave 4.1 follow-up (Pre-Patch CONFIRMED + Phase 0 Red RC=1 -> Post-Patch 5/5 DISMISSED via isolated wt-wave4-1-sandbox + Review Hardening Phase 0 Red RC=1 -> 5/5 DISMISSED via wt-wave4-1-review runner.py --mode fast): upgraded is_trip_dest matching with possessive linear O(N) _TRIP_SLASH_SEG_RE / _TRIP_SUBSEG_SPAN_RE (splitting ASCII/fullwidth separators & non-intra-word hyphens while keeping Timor-Leste & 5-day intact) / _TRIP_QUALIFIER_AFTER_RE / _TRIP_YEAR_BEFORE_RE / _TRIP_PREP_BEFORE_RE + 64-char slice word-boundary guards in _find_ambiguous_country_pos_in_trip_title and earliest-(match_pos, -len) tie-breaking (<10ms on 32KB; preserves Timor-Leste/Papua New Guinea/Taiwan and rejects food/word-split titles); added code-free city/territory-precedent _sanitize_en_dest_label ('日本東京'->'Tokyo', '中國香港'->'Hong Kong', '冰島'->'Iceland') + unified EN anti-CJK guard across all 3 branches of build_prefetched_rewrite_from_parsed (CJK-free user_msg fallback on all-CJK precomputed_dual, non-mutating out_meta with clean_query sync, empty-landmark None invariant, preserving user CJK 'Where is 淺草寺?'); and gated ZH local_keywords on exploratory/vague queries with expanded food/shopping terms.",
+      "remediated_at": "2026-12-06T09:15:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave4_2026-12-04.diff"
+    },
+    {
+      "id": "backend/services/destination_taxonomy.py:wave4_4a_4b_xml_sanitizer_and_trip_dest_injection",
+      "target_type": "backend_destination_taxonomy",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "xml_boundary_escape_active_trip_context",
+        "user_input_regex_redos"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave4_ai_routing.md",
+      "validator_details": "Pre-patch DISMISSED by independent runner.py --mode fast: unconditional angle-bracket entity escaping (< to &lt;, > to &gt;) already prevents raw XML tag escape, and [^>]{0,60} caps backtracking linearly. Added active_trip_context strip + {0,64} quantifier bound + [:32768] cap as defense-in-depth for 80-char trip context budget hygiene.",
+      "audited_at": "2026-12-04T14:40:00Z",
+      "resolution": "Verified safe by independent Sentinel validator; defense-in-depth strip added in Wave 4B."
+    },
+    {
+      "id": "backend/services/destination_taxonomy.py:wave4_4b_query_rewrite_hallucination_and_dest_guard",
+      "target_type": "backend_query_rewriter",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "untrusted_trip_destination_prompt_injection",
+        "omitted_subject_route_to_weather_hallucination"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave4_ai_routing.md",
+      "validator_details": "Pre-patch CONFIRMED by independent runner.py --mode fast: added <trip_destination> to ignore-instructions clauses in both EN and ZH extract_search_queries_with_lite sys_inst, added explicit anti-topic-hallucination rule (forbidding rewriting route/detour questions into weather forecasts), and narrowed should_search=false to purely conversational acknowledgment or existing-itinerary pacing/routing evaluation with zero external fact/price/hours/weather/news need.",
+      "remediated_at": "2026-12-04T14:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave4_2026-12-04.diff"
+    },
+    {
+      "id": "backend/services/intent_router.py:wave4_4b_4c_4d_4e_context_isolation_unified_rewrite_and_hint_guard",
+      "target_type": "backend_intent_classifier",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "nested_active_trip_context_tag_reconstruction",
+        "padded_and_unclosed_xml_tag_bypass",
+        "intent_hint_allowlist_and_guardrail_bypass",
+        "invalid_router_mode_fail_safe",
+        "malformed_unified_workhorse_json_and_timeout",
+        "polynomial_regex_redos",
+        "wave4_1a_unified_routing_and_1_2s_timeout_budget",
+        "wave4_1d_www_url_fastpath_spoofing_and_redos",
+        "wave4_1f_semantic_first_dual_outage_action_tool_recovery"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave4_ai_routing.md",
+      "validator_details": "Post-Patch R1 caught nested tag reconstruction and >=61-char attribute/whitespace padding bypass on single-pass SPOOFED_TRIP_CONTEXT_TAG_RE while dismissing 4C _workhorse_classify_with_meta JSON/timeout vector; Post-Patch R2 verified DISMISSED after introducing linear bounded SPOOFED_TRIP_CONTEXT_TAG_RE (512-char whitespace & interior caps) with fixed-point _strip_spoofed_trip_context_tags() (range(32), <=25 passes on <=500-char eval_text), dynamic <=80-char _build_active_trip_context_tag, strict 4-value _ALLOWED_INTENT_HINTS after empty/URL/<=30 greeting guards (rejecting remove_itinerary and non-strings), and ROUTER_MODE fail-safe to hybrid. Wave 4.1 follow-up (Pre-Patch CONFIRMED + Phase 0 Red RC=1 -> Post-Patch 5/5 DISMISSED via isolated wt-wave4-1-sandbox + Review Hardening Phase 0 Red RC=1 -> 5/5 DISMISSED via wt-wave4-1-review runner.py --mode fast): routed UNIFIED_INTENT_REWRITE to WORKHORSE_ROUTING in model_manager.py (leaving QUERY_REWRITE on QUERY_REWRITE_ROUTING and Gemma exclusion intact), tuned Stage 2b to call_timeout_scope(1.2) + 3.5s outer cap (leaving 1.1s for model 3), upgraded Step 1 URL guard to linear bounded RFC 1123 multi-label _FAST_PATH_URL_RE covering www.<1..16 labels>.<tld> (e.g. www.a.b.co.jp, www.shop.7-eleven.co.jp, sentence-final www.example.com.) while rejecting Japanese 'www.' laughter, invalid edge-hyphen hostnames, numeric TLDs, and subdomain/identifier tokens, and added degraded=True gated semantic_first_outage_fallback (intent_hint=None, allow_legacy_rules=True, scoped to _OUTAGE_FALLBACK_INTENTS) preserving action/diagnosis tools on Stage 2a+2b dual outage.",
+      "remediated_at": "2026-12-06T09:15:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave4_2026-12-04.diff"
+    },
+    {
+      "id": "backend/main.py:wave4_4b_4c_ungated_focused_day_and_unbound_search_query",
+      "target_type": "backend_api_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "unbound_local_search_query_on_skip_web_search",
+        "default_focused_day_leak_without_active_itinerary",
+        "landmark_only_stage3_premature_skip",
+        "unsanitized_prefetched_landmark_propagation"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave4_ai_routing.md",
+      "validator_details": "Pre-patch CONFIRMED by independent runner.py --mode fast; Post-Patch R1 verified DISMISSED: pre-initialized search_query = local_q before branch cascade, introduced shared _extract_trip_context_params() gating focused_day (non-bool int 1..365) on non-empty dict current_itinerary across /api/chat and /api/chat/stream, enforced has_rewritten_query / non-empty local_query check before skipping Stage 3 (preserving prefetched_landmark on fallback), and passed all prefetched landmark_name values through _sanitize_extracted_landmark().",
+      "remediated_at": "2026-12-04T14:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave4_2026-12-04.diff"
+    },
+    {
+      "id": "frontend/components/chat-widget.tsx:wave4_4d_pending_intent_hint_lifecycle",
+      "target_type": "frontend_chat_widget",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "stale_intent_hint_cross_turn_leak",
+        "missing_api_key_early_return_hint_retention",
+        "edited_prompt_hint_mismatch"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-04_wave4_ai_routing.md",
+      "validator_details": "Post-Patch R2 & R4 verified DISMISSED by independent runner.py --mode fast + 9-case Vitest RTL sentinel suite (frontend/__tests__/wave4-intent-hint-sentinel.test.tsx) + production Next.js 16 Chrome E2E: pendingIntentHintRef is read and reset to null before !apiKey and Deep Research early returns, strictly matched on input.trim() === pendingHint.text.trim(), cleared on manual onInputChange, Deep Research mode toggle, activeTripId switch, and retry click, and forwarded identically to streamChat (incl. 401 retry) and /api/chat fallback.",
+      "audited_at": "2026-12-04T14:40:00Z",
+      "resolution": "Verified safe in Wave 4D implementation and frontend/__tests__/wave4-intent-hint-sentinel.test.tsx."
+    },
+    {
+      "id": "backend/services/model_manager.py:wave5_5a_strict_key_auth_failure_guard",
+      "target_type": "backend_model_manager",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "http_403_single_model_false_positive",
+        "safety_blocked_false_positive",
+        "non_retryable_auth_error_dropped_401_status",
+        "generic_runtime_error_spoof",
+        "sdk_body_only_400_api_key_invalid_parity"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Post-Patch R1 & R2 verified DISMISSED by independent runner.py --mode fast (agy.exe --sandbox) + test_wave5_live_telemetry_hardening_sentinel.py: is_confirmed_key_auth_failure() restricts strictly to NonRetryableAuthError (unwrapping __cause__/__context__ for code==401; all 4 NonRetryableAuthError raises use explicit `from e`) and _MODEL_API_ERRORS with classify_api_error(err)=='auth_fail' plus code==401 or _STRICT_KEY_INVALID_TOKENS; _extract_api_error_text() also extracts bounded [:2048] .body payloads for _interactions_errors.BadRequestError and GenAiError parity on HTTP 400; HTTP 403 PERMISSION_DENIED, safety 'blocked', HTTP 429, and generic exceptions return False.",
+      "audited_at": "2026-12-06T15:00:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/services/intent_router.py:wave5_5a_invalid_key_search_amplification",
+      "target_type": "backend_intent_classifier",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "invalid_api_key_outbound_search_amplification",
+        "stage2b_redundant_auth_roundtrip",
+        "semantic_first_outage_regex_false_trigger",
+        "stage3_auth_fail_search_and_landmark_skip",
+        "cold_price_cache_stall_on_invalid_key_and_greeting"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Pre-patch CONFIRMED by independent runner.py --mode fast; Post-Patch verified DISMISSED: Stage 2a emits decision_auth_fail with auth_failed=True and short-circuits Stage 2b; Stage 2b emits auth_failed=True without degraded=True (blocking semantic_first emergency regex); Stage 3 returns {**base_result, 'auth_failed': True} preserving source='deterministic_fallback'; main.py gates _build_price_context (moved post-IntentRouter), URL scrape, SEARCH pre-retrieval, and CHAT landmark enrichment on not auth_failed (and skips pricing on pure greetings).",
+      "remediated_at": "2026-12-06T14:25:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/main.py:wave5_5b_spatial_substring_false_positive_and_serial_geo",
+      "target_type": "backend_api_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "english_substring_spatial_misfire_weather_seat_hotspot",
+        "english_plural_spatial_recall_and_category_mapping",
+        "operational_query_nearby_search_misfire_and_plurals",
+        "zwsp_invisible_char_exclusion_bypass",
+        "wrapped_system_context_spatial_pollution",
+        "spatial_regex_redos_single_worker",
+        "double_negative_stage3_rewrite_skip",
+        "precomputed_dual_validation_and_shallow_copy",
+        "parallel_geo_task_disconnect_cancellation"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Pre-patch Phase 0 Red-Light PoC confirmed (runner pre-patch subagent INCONCLUSIVE on malformed JSON output); Post-Patch R1 & R2 verified DISMISSED by independent runner.py --mode fast (agy.exe --sandbox) + pytest: _should_trigger_nearby_search() strips invisible format chars via _sanitize_invisible_chars(text[:1000]), enforces English word boundaries (\\b) while preserving plurals/café (foods?/restaurants?/caf[eé]s?/pharmac(?:y|ies)/drugstores?/attractions?/spots?/snacks?), and excludes operational queries including plurals (queues?/wait times?/hours?/holidays?/tickets?/prices?/costs?/reservations?/bookings?/cancellations?/cancelling/refunds?) unless explicit spatial cues appear; spatial/anchor/category extraction reads _extract_clean_user_text(eval_message, max_len=1000) so wrapped system context never pollutes nearby_search; cat_mappings adds pharmacies/café; geo_task launches in parallel before primary_search with 5.0s timeout and cancels/drains on both aclose() and outer asyncio.Task cancellation.",
+      "remediated_at": "2026-12-06T15:00:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/services/poi_service.py:wave5_5b_overpass_unbounded_failure_counter",
+      "target_type": "backend_poi_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "unbounded_transient_failure_counter_retention",
+        "strict_greater_than_600s_boundary",
+        "none_vs_zero_sentinel_legacy_probe_compat",
+        "half_open_probe_cancel_timestamp_refresh"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Pre-patch CONFIRMED by independent runner.py --mode fast; Post-Patch verified DISMISSED: added OVERPASS_FAILURE_WINDOW_SEC=600.0, _overpass_last_failure_at Optional[float]=None sentinel, and _maybe_decay_overpass_failures(now) with strict '>' invoked in both _record_overpass_transient_failure() and search_overpass() prior to acquired_probe; resets to None on success and __reset_overpass_state_for_testing(); refreshes non-None timestamp on unsuccessful probe cooldown renewal.",
+      "remediated_at": "2026-12-06T14:25:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/main.py:wave5_5c_weak_prng_salt_and_prompt_contradiction",
+      "target_type": "backend_api_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "non_cryptographic_random_choices_delimiter_salt",
+        "system_prompt_removed_tool_contradiction",
+        "dead_chat_intent_prompt_cleanup",
+        "diagnosis_stream_token_truncation"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Pre-patch CONFIRMED by independent runner.py --mode fast; Post-Patch verified DISMISSED across /api/chat salt (R2 confirmed secrets.choice), /api/chat/stream salt (R3 DISMISSED), and SYSTEM_PROMPT/SYSTEM_PROMPT_EN (R3 DISMISSED) + test_wave5_live_telemetry_hardening_sentinel.py: replaced random.choices delimiter salt generation at /api/chat and /api/chat/stream with CSPRNG secrets.choice (top-level import secrets, removed redundant inline imports), removed active search_web instructions from SYSTEM_PROMPT/SYSTEM_PROMPT_EN, deleted unused CHAT_INTENT_PROMPT, and respected get_generation_config('DIAGNOSIS').max_output_tokens (8192) on DIAGNOSIS streams.",
+      "remediated_at": "2026-12-06T15:00:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/services/intent_router.py:wave5_5d_conversation_history_spoof_tag_omission",
+      "target_type": "backend_intent_classifier",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "raw_conversation_history_tag_spoofing",
+        "interleaved_cross_tag_reconstruction",
+        "dangling_truncated_html_entity",
+        "unbounded_history_turn_and_char_budget",
+        "possessive_quantifier_redos_defense",
+        "32kb_concentric_tag_bomb_quadratic_dos"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Pre-patch CONFIRMED by independent runner.py --mode fast; Post-Patch R1 verified DISMISSED; Round 2 upgraded _strip_spoofed_tags_fixed_point() with <=8 fast regex passes + O(N) flat-stack reducer for deep >8-layer concentric tag bombs (reducing 32KB bomb latency from 153.3ms/65.6ms to 9.0ms/6.2ms; verified via 4,000-case differential fuzzing with 0 residual tags and 0 diffs vs naive fixed-point + pytest 600-case regression; R2/R3 static agy.exe timed out at 180s on stack loop and recorded INCONCLUSIVE).",
+      "remediated_at": "2026-12-06T15:00:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/services/intent_router.py:wave5_5d_decision_nan_confidence_guard",
+      "target_type": "backend_intent_classifier",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "nan_confidence_ieee754_threshold_bypass",
+        "non_finite_rfc8259_json_telemetry_corruption"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Reproduced in Round 2 adversarial review (choice='chat', confidence=NaN bypassed conf<0.55 returning CHAT and emitting invalid JSON NaN); Post-Patch R2 verified DISMISSED by independent runner.py --mode fast (agy.exe --sandbox) + test_exploit_5e_nan_confidence_early_disconnect_done_geo_and_fallback_count: added _finite_prob() in _decision_classify() coercing non-finite float values to 0.0, plus math.isfinite() check and json.dumps(..., allow_nan=False) in main.py.",
+      "remediated_at": "2026-12-06T15:00:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/main.py:wave5_5e_telemetry_geo_cancel_and_test_key_budget",
+      "target_type": "backend_api_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "api_key_or_user_message_telemetry_leak",
+        "finally_block_exception_masking",
+        "in_flight_geo_task_disconnect_leak",
+        "completed_geo_task_unretrieved_exception_and_lost_metrics",
+        "early_post_start_disconnect_missing_summary",
+        "rfc8259_allow_nan_false_json",
+        "fallback_count_last_model_off_by_one",
+        "test_key_3_model_vercel_10s_proxy_budget"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-06_wave5.md",
+      "validator_details": "Post-Patch R1 & R2 verified DISMISSED by independent runner.py --mode fast (agy.exe --sandbox) + test_wave5_live_telemetry_hardening_sentinel.py: try/finally covers event:start through stream completion/disconnect, emits strict RFC-8259 single-line JSON (allow_nan=False, zero api_key or raw user message text), preserves initial first_token_ttft_ms across event:reset, avoids off-by-one fallback_count on final model failure, cancels unfinished and unconditionally gathers completed geo_task (retrieving exceptions and preserving geo_ms/search_ms on mid-search disconnect), and /api/ai/test-key enforces 3.0s/model with 8.5s overall monotonic deadline across [DAILY_ROUTING[0], gemini-3.1-flash-lite, *WORKHORSE_ROUTING].",
+      "audited_at": "2026-12-06T15:00:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
     }
   ],
   "known_design_intents": {
