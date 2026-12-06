@@ -1648,3 +1648,117 @@ def test_option_a_finding3_and_finding4_spatial_narrowing_and_exploratory_plural
     # Finding #4: _EXPLORATORY_QUERY_RE matches EN plurals and accented café(s)
     for token in ("foods", "restaurants", "cafes", "café", "cafés"):
         assert destination_taxonomy._EXPLORATORY_QUERY_RE.search(f"tokyo {token}") is not None, f"Missing match for {token!r}"
+
+
+@pytest.mark.asyncio
+async def test_adversarial_regression_bare_venue_hours_cross_turn_anchor_and_stage3_fallback():
+    # 1. Bare venue-hours queries MUST be excluded (prevents false geo_task + pure tool-call hijack),
+    # while 24-hour/open 24 hours/duration idioms & invisible-prefix spatial queries stay enabled.
+    must_exclude_hours = [
+        "Ichiran ramen hours in Shinjuku",
+        "what are the hours for Ichiran ramen?",
+        "Shinjuku cafe hours",
+        "pharmacy hours in Osaka",
+        "24-hour pharmacy opening hours in Tokyo",
+        "Tokyo restaurant business hour",
+    ]
+    for q in must_exclude_hours:
+        assert backend_main._should_trigger_nearby_search(q) is False, f"Bare operational hours not excluded: {q!r}"
+
+    must_keep_spatial = [
+        "24-hour pharmacy in Tokyo",
+        "pharmacy open 24 hours in Osaka",
+        "24 hours ramen in Shinjuku",
+        "happy hour cafe in Tokyo",
+        "1 hour layover ramen in Shibuya",
+        "after hours ramen in Shinjuku",
+        "Book cafe in Tokyo",
+        ("\u200b" * 1200) + "24-hour pharmacy in Tokyo",
+    ]
+    for q in must_keep_spatial:
+        assert backend_main._should_trigger_nearby_search(q) is True, f"Legitimate spatial query excluded: {q!r}"
+
+    # 2. Cross-turn spatial follow-up ("那附近有什麼拉麵推薦？") MUST inherit Stage 3 resolved anchor ("淺草寺"), not city "東京"
+    captured_anchors: List[str] = []
+
+    async def _cap_geo(anchor, **kwargs):
+        captured_anchors.append(anchor)
+        return [{"name": "Asakusa Ramen", "category": "restaurant", "lat": 35.7148, "lng": 139.7967, "distance_m": 120}]
+
+    mock_stage3_cross = AsyncMock(return_value={
+        "should_search": True,
+        "local_query": "東京 淺草寺 附近拉麵推薦",
+        "global_query": "Tokyo Senso-ji nearby ramen",
+        "search_query": "東京 淺草寺 附近拉麵推薦",
+        "landmark_name": "",
+        "metadata": {"destination_code": "JP", "matched_destination": "東京", "local_region": "jp-jp", "global_region": "us-en"},
+        "source": "gemini-3.1-flash-lite",
+    })
+    fc_cross = _make_stream_client(stream_text="推薦淺草寺附近拉麵。")
+    with patch("main._get_main_genai_client", return_value=fc_cross), \
+         patch("main.extract_search_queries_with_lite", mock_stage3_cross), \
+         patch("main.execute_web_search", AsyncMock(return_value=[])), \
+         patch("services.poi_service.execute_resilient_nearby_search", side_effect=_cap_geo):
+        _ = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_fresh_key("adv-cross-anchor"),
+                history=[
+                    {"role": "user", "content": "淺草寺值得去嗎？"},
+                    {"role": "model", "content": "淺草寺是東京必去古寺。"},
+                ],
+                message="那附近有什麼拉麵推薦？",
+                raw_user_message="那附近有什麼拉麵推薦？",
+                locale="zh",
+                trip_context_hint="2026 東京自由行",
+            )
+        ]
+    assert captured_anchors == ["淺草寺"], f"Expected Stage 3 anchor '淺草寺', got {captured_anchors!r}"
+
+    # Explicit current-turn anchor ("新宿") MUST take precedence over Stage 3 text
+    captured_anchors.clear()
+    with patch("main._get_main_genai_client", return_value=_make_stream_client(stream_text="ok")), \
+         patch("main.extract_search_queries_with_lite", mock_stage3_cross), \
+         patch("main.execute_web_search", AsyncMock(return_value=[])), \
+         patch("services.poi_service.execute_resilient_nearby_search", side_effect=_cap_geo):
+        _ = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_fresh_key("adv-explicit-anchor"),
+                history=[],
+                message="新宿附近拉麵推薦",
+                raw_user_message="新宿附近拉麵推薦",
+                locale="zh",
+                trip_context_hint="2026 東京自由行",
+            )
+        ]
+    assert captured_anchors == ["新宿"], f"Explicit current-turn anchor must win, got {captured_anchors!r}"
+
+    # 3. Stage 3 deterministic_fallback & build_prefetched_rewrite_from_parsed MUST preserve destination anchoring
+    # for BOTH taxonomy cities AND GLOBAL long-tail countries (including vague queries).
+    fallback_cases = [
+        ("羽田機場利木津巴士時刻表", "2026 東京自由行", "zh", "東京"),
+        ("藍湖溫泉接駁巴士時刻表", "冰島環島之旅", "zh", "冰島"),
+        ("這家", "冰島環島之旅", "zh", "冰島"),
+        ("airport shuttle schedule", "Iceland Ring Road", "en", "Iceland"),
+    ]
+    for msg, trip_dest, loc, expected_anchor in fallback_cases:
+        res_fb = await destination_taxonomy.extract_search_queries_with_lite(
+            user_msg=msg,
+            locale=loc,
+            trip_destination=trip_dest,
+            api_key="",
+            genai_client=None,
+        )
+        assert res_fb["source"] == "deterministic_fallback"
+        assert expected_anchor in res_fb["search_query"], (
+            f"Stage 3 fallback dropped anchor {expected_anchor!r} for ({trip_dest!r}, {msg!r}): got {res_fb['search_query']!r}"
+        )
+
+    res_landmark_only = destination_taxonomy.build_prefetched_rewrite_from_parsed(
+        {"should_search": True, "local_query": "", "landmark_name": "Blue Lagoon"},
+        user_msg="藍湖溫泉接駁巴士時刻表",
+        trip_destination="冰島環島之旅",
+        locale="zh",
+        preserve_empty_local_query=False,
+    )
+    assert res_landmark_only is not None
+    assert "冰島" in res_landmark_only["search_query"]

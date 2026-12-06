@@ -1,5 +1,5 @@
 diff --git a/backend/main.py b/backend/main.py
-index ec4f545..eaf235d 100644
+index ec4f545..932cc79 100644
 --- a/backend/main.py
 +++ b/backend/main.py
 @@ -12,6 +12,7 @@ if sys.stdout and hasattr(sys.stdout, 'buffer') and 'pytest' not in sys.modules:
@@ -40,7 +40,15 @@ index ec4f545..eaf235d 100644
      GREETING_PATTERN,
      PRAISE_PATTERN,
  )
-@@ -110,13 +114,36 @@ from utils.deps import (
+@@ -97,6 +101,7 @@ from services.destination_taxonomy import (
+     generate_dual_queries,
+     extract_search_queries_with_lite,
+     is_vague_search_query,
++    _resolve_anchored_fallback_query,
+     _extract_real_history_lines,
+     _sanitize_extracted_landmark,
+     classify_and_filter_results,
+@@ -110,13 +115,36 @@ from utils.deps import (
      create_threadsafe_supabase_client,
      close_fallback_supabase_client,
  )
@@ -78,7 +86,7 @@ index ec4f545..eaf235d 100644
  _URL_DETECT_RE = re.compile(
      r'https?://[^\s<>"。，、；：！？（）【】《》「」『』]+'
      r'|(?<![A-Za-z0-9_.-])www\.[^\s<>"。，、；：！？（）【】《》「」『』]+'
-@@ -878,13 +905,13 @@ SYSTEM_PROMPT = """
+@@ -878,13 +906,13 @@ SYSTEM_PROMPT = """
  當用戶在對話中表達以下意圖時，你必須**主動且立刻**調用對應的函數工具：
  1.  **新增景點/餐廳到行程**：當用戶說「幫我把東京鐵塔加到第一天行程」、「把這家拉麵店存到 day 2」等。
      *   👉 必須調用 `add_itinerary_item`，**必填**欄位：`day`, `place_name`, `category`, `lat`, `lng`, `desc`。
@@ -94,7 +102,7 @@ index ec4f545..eaf235d 100644
  
  【記帳工具 add_expense 嚴格禁令】：
  - 僅當使用者明確表達「記帳」、「幫我記下來」、「記一筆」、「花了某金額」等明確的記帳動作指令時，才可調用 `add_expense`。
-@@ -920,7 +947,7 @@ You are an expert AI Travel Companion embedded in the Tabiji Travel App. Beyond
+@@ -920,7 +948,7 @@ You are an expert AI Travel Companion embedded in the Tabiji Travel App. Beyond
  ### Tool Calling Guidelines
  - Add to itinerary: Call `add_itinerary_item` with `day`, `place_name`, `category`, `lat`, `lng`, `desc`.
  - Record expense: Call `add_expense` with `day`, `title`, `amount`, `currency` ONLY when the user explicitly requests recording/adding an expense.
@@ -103,7 +111,7 @@ index ec4f545..eaf235d 100644
  """
  
  def build_chat_system_instruction(locale: str = "zh", diagnosis_prompt: Optional[str] = None, salt: str = "") -> str:
-@@ -1211,16 +1238,28 @@ Please answer the user's question based on the live data above."""
+@@ -1211,16 +1239,28 @@ Please answer the user's question based on the live data above."""
              if price_context:
                  print(f"💰 注入即時票價上下文")
          
@@ -136,7 +144,7 @@ index ec4f545..eaf235d 100644
          intent_type = resolved_intent
          
          if intent_type == "DIAGNOSIS":
-@@ -1563,7 +1602,39 @@ def generate_dynamic_accompanying_text(fcs: List[Dict[str, Any]], is_en: bool =
+@@ -1563,7 +1603,45 @@ def generate_dynamic_accompanying_text(fcs: List[Dict[str, Any]], is_en: bool =
  # ==================== [NEW] SSE Streaming Chat API ====================
  
  _LANDMARK_ENRICH_TIMEOUT_SEC = 2.2
@@ -153,10 +161,15 @@ index ec4f545..eaf235d 100644
 +    r"附近|周邊|周圍|推薦|必吃|哪裡有|\b(?:nearby|around|recommend\w{0,16})\b",
 +    re.IGNORECASE,
 +)
++_SPATIAL_DURATION_HOUR_PHRASE_RE = re.compile(
++    r"\b(?:\d{1,3}[ \t-]?hours?|(?:open[ \t]+)?24[ \t-]?hours?|"
++    r"(?:happy|rush|peak|off-peak|golden|after|late|extended|extra|few|couple|several|many)[ \t-]+hours?)\b",
++    re.IGNORECASE,
++)
 +_SPATIAL_OPERATIONAL_EXCLUSION_RE = re.compile(
 +    r"排隊|等候|等待時間|幾點開|幾點關|營業時間|公休|休館|門票|票價|預約|訂位|取消|退票|退款|"
 +    r"\b(?:queues?|wait(?:ing)?[ \t]+times?|"
-+    r"(?:opening|business|closing|operating|store|shop)[ \t]+hours?|hours?[ \t]+of[ \t]+operation|"
++    r"(?:opening|business|closing|operating|store|shop)[ \t]+hour|hours|"
 +    r"closed|holidays?|tickets?(?:[ \t]+prices?)?|prices?|costs?|reserv(?:e|ations?)|"
 +    r"bookings?|book[ \t]+(?:a|an|the|tables?|seats?|tickets?|hotels?|rooms?|online|in[ \t]+advance)|(?:how|need)[ \t]+to[ \t]+book|"
 +    r"cancel(?:lations?|led|ed|ling|ing)?|refunds?)\b",
@@ -165,19 +178,20 @@ index ec4f545..eaf235d 100644
 +
 +
 +def _should_trigger_nearby_search(text: str) -> bool:
-+    """線性 O(N) 空間檢索閘道：剝除隱形控制字元、英文關鍵字強制詞界 \\b（涵蓋常見複數與 café），並排除純排隊/營業時間/門票/價格/預約/取消問句（除非含明確周邊探索詞）。"""
++    """線性 O(N) 空間檢索閘道：先剝除隱形控制字元再切片、英文關鍵字強制詞界 \\b（涵蓋常見複數與 café），遮罩 24-hour/open 24 hours/duration 慣用語後排除純排隊/營業時間/門票/價格/預約/取消問句（除非含明確周邊探索詞）。"""
 +    if not text or not isinstance(text, str):
 +        return False
-+    bounded = _sanitize_invisible_chars(text[:1000])
++    bounded = _sanitize_invisible_chars(text)[:1000]
 +    if not bounded or not _SPATIAL_QUERY_RE.search(bounded):
 +        return False
-+    if _SPATIAL_OPERATIONAL_EXCLUSION_RE.search(bounded) and not _SPATIAL_EXPLICIT_CUE_RE.search(bounded):
++    exclusion_target = _SPATIAL_DURATION_HOUR_PHRASE_RE.sub(" ", bounded)
++    if _SPATIAL_OPERATIONAL_EXCLUSION_RE.search(exclusion_target) and not _SPATIAL_EXPLICIT_CUE_RE.search(bounded):
 +        return False
 +    return True
  
  
  async def _fetch_landmark_enrichment(
-@@ -1638,6 +1709,8 @@ async def stream_chat_generator(
+@@ -1638,6 +1716,8 @@ async def stream_chat_generator(
      system_instruction: Optional[str] = None,
      locale: str = "zh",
      trip_context_hint: Optional[str] = None,
@@ -186,7 +200,7 @@ index ec4f545..eaf235d 100644
      itinerary_for_pricing: Optional[dict] = None,
      http_client: Any = None,
  ):
-@@ -1647,36 +1720,56 @@ async def stream_chat_generator(
+@@ -1647,36 +1727,56 @@ async def stream_chat_generator(
      """
      
      # [FIRE] Step 1: TTFB Bypass - 立即發送 start 事件
@@ -270,7 +284,7 @@ index ec4f545..eaf235d 100644
  
          # 初始化 Client (支援單元測試 mock main.genai.Client，正式環境共用連線池)
          client = _get_main_genai_client(api_key)
-@@ -1713,15 +1806,46 @@ async def stream_chat_generator(
+@@ -1713,15 +1813,46 @@ async def stream_chat_generator(
                  eval_message,
                  api_key=api_key,
                  genai_client=client,
@@ -318,7 +332,7 @@ index ec4f545..eaf235d 100644
          
          if is_pure_greeting:
              active_tools = None
-@@ -1749,7 +1873,11 @@ async def stream_chat_generator(
+@@ -1749,7 +1880,11 @@ async def stream_chat_generator(
              effective_sys_inst = (effective_sys_inst + "\n\n" + get_diagnosis_prompt(locale)).strip()
  
          stream_config = genai.types.GenerateContentConfig(
@@ -331,7 +345,7 @@ index ec4f545..eaf235d 100644
              temperature=1.0,
              tools=active_tools,
              system_instruction=effective_sys_inst or system_instruction,
-@@ -1773,7 +1901,7 @@ async def stream_chat_generator(
+@@ -1773,7 +1908,7 @@ async def stream_chat_generator(
          succeeded_urls = set()
          failed_urls: List[tuple[str, str]] = []
          grounding_context_text = ""
@@ -340,7 +354,7 @@ index ec4f545..eaf235d 100644
              for target_url in cleaned_urls[:2]:
                  yield f'event: thinking\ndata: {json.dumps({"status": "reading", "url": target_url})}\n\n'
                  await asyncio.sleep(0)
-@@ -1864,60 +1992,144 @@ async def stream_chat_generator(
+@@ -1864,60 +1999,137 @@ async def stream_chat_generator(
          landmark_prompt_note = ""
          poi_injected_sources: List[Dict[str, Any]] = []
          allow_search_when_url_failed = (not cleaned_urls) or _has_searchable_text_beyond_urls(eval_message, detected_urls)
@@ -500,24 +514,19 @@ index ec4f545..eaf235d 100644
 +                        dest_meta = (lite_res or {}).get("metadata") or dest_meta
 +                        search_query = (lite_res or {}).get("search_query") or local_q
              else:
-+                matched_dest_label = str(dest_meta.get("matched_destination") or "").strip()
-+                has_real_dest = bool(matched_dest_label) and matched_dest_label not in ("", "Local", "當地", "全球", "Global")
-+                needs_dest_anchor = has_real_dest and (
-+                    not clean_q or matched_dest_label.lower() not in clean_q.lower()
-+                )
-                 search_query = (
-                     local_q
+-                search_query = (
+-                    local_q
 -                    if (is_vague_search_query(clean_q) and dest_meta.get("destination_code", "GLOBAL") != "GLOBAL")
 -                    else (clean_q or eval_message)
-+                    if (
-+                        (is_vague_search_query(clean_q) and (dest_meta.get("destination_code", "GLOBAL") != "GLOBAL" or has_real_dest))
-+                        or needs_dest_anchor
-+                    )
-+                    else (clean_q or clean_search_eval)
++                search_query = _resolve_anchored_fallback_query(
++                    clean_q,
++                    local_q,
++                    dest_meta,
++                    clean_search_eval,
                  )
  
              dest_code = dest_meta.get("destination_code", "GLOBAL")
-@@ -1948,12 +2160,82 @@ async def stream_chat_generator(
+@@ -1948,12 +2160,90 @@ async def stream_chat_generator(
                      time_data = query_world_time(target_loc, locale=locale)
                      executed_world_time[target_loc] = time_data
  
@@ -540,10 +549,18 @@ index ec4f545..eaf235d 100644
 +                    ("taipei main station", "Taipei Main Station"), ("ueno", "Ueno"),
 +                    ("akihabara", "Akihabara"), ("dotonbori", "Dotonbori"),
 +                ]
++                matched_anchor = False
 +                for possible_anchor, resolved_anchor in anchor_candidates:
 +                    if possible_anchor in spatial_lower:
 +                        inferred_anchor = resolved_anchor
++                        matched_anchor = True
 +                        break
++                if not matched_anchor:
++                    resolved_spatial_lower = f"{search_query or ''} {extracted_landmark or ''}".lower()
++                    for possible_anchor, resolved_anchor in anchor_candidates:
++                        if possible_anchor in resolved_spatial_lower:
++                            inferred_anchor = resolved_anchor
++                            break
 +
 +                inferred_cat = "restaurant"
 +                inferred_kw = ""
@@ -600,7 +617,7 @@ index ec4f545..eaf235d 100644
                  yield f'event: thinking\ndata: {json.dumps({"status": "searching", "query": search_query})}\n\n'
                  await asyncio.sleep(0)
                  search_deadline = time.monotonic() + 8.0
-@@ -2034,6 +2316,9 @@ async def stream_chat_generator(
+@@ -2034,6 +2324,9 @@ async def stream_chat_generator(
                              effective_search_query = global_q
                          raw_search_results = local_results + global_results
  
@@ -610,7 +627,7 @@ index ec4f545..eaf235d 100644
              # 🛡️ AC-2: 雜訊黑名單過濾 (剔除政治/警察/研討會/電玩雜訊) 與網域分類
              cleaned_search_data = classify_and_filter_results(
                  raw_search_results,
-@@ -2060,57 +2345,22 @@ async def stream_chat_generator(
+@@ -2060,57 +2353,22 @@ async def stream_chat_generator(
                      "badge": s_item.get("badge")
                  })
  
@@ -681,7 +698,7 @@ index ec4f545..eaf235d 100644
  
              # 🟢 雙軌在地與全球 Grounding 注入
              if candidate_sources:
-@@ -2217,25 +2467,48 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2217,25 +2475,48 @@ Live geographic coordinates have been verified above. When recommending nearby r
                      ))
          elif (
              detected_intent == "CHAT"
@@ -743,7 +760,7 @@ index ec4f545..eaf235d 100644
                  if chat_landmark:
                      landmark_prompt_note, poi_injected_sources = await _fetch_landmark_enrichment(
                          chat_landmark,
-@@ -2257,6 +2530,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2257,6 +2538,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                  ))
  
          # 嘗試路由陣列中的每個模型 (使用智慧路由：含多租戶熔斷與 Gemma 備援)
@@ -751,7 +768,7 @@ index ec4f545..eaf235d 100644
          effective_routing = build_effective_routing(detected_intent, DAILY_ROUTING, api_key=api_key)
          stream_success = False
          full_text = ""
-@@ -2360,6 +2634,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2360,6 +2642,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                  for txt in clean_texts:
                                      full_text += txt
                                      emitted_any_output = True
@@ -759,7 +776,7 @@ index ec4f545..eaf235d 100644
                                      yield f'event: text\ndata: {json.dumps({"text": txt})}\n\n'
                                      await asyncio.sleep(0)
  
-@@ -2401,6 +2676,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2401,6 +2684,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                          **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
                                      })
                                      emitted_any_output = True
@@ -767,7 +784,7 @@ index ec4f545..eaf235d 100644
                                      yield f'event: tool\ndata: {json.dumps({"function_call": fc_payload})}\n\n'
                          break
                      except _MODEL_API_ERRORS as api_err:
-@@ -2435,6 +2711,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2435,6 +2719,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                  for txt in tail_texts:
                      full_text += txt
                      emitted_any_output = True
@@ -775,7 +792,7 @@ index ec4f545..eaf235d 100644
                      yield f'event: text\ndata: {json.dumps({"text": txt})}\n\n'
                      await asyncio.sleep(0)
  
-@@ -2454,6 +2731,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2454,6 +2739,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                          **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
                      })
                      emitted_any_output = True
@@ -783,7 +800,7 @@ index ec4f545..eaf235d 100644
                      yield f'event: tool\ndata: {json.dumps({"function_call": synth_payload})}\n\n'
  
                  # 攔截 thought-only / 完全空白假性成功：觸發模型降級而非偽造成功回覆
-@@ -2464,6 +2742,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2464,6 +2750,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                      if emitted_any_output:
                          yield f'event: reset\ndata: {json.dumps({"reason": "empty_fallback", "model": candidate_model})}\n\n'
                          await asyncio.sleep(0)
@@ -792,7 +809,7 @@ index ec4f545..eaf235d 100644
                      yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                      full_text = ""
                      sources = copy.deepcopy(prefetched_sources)
-@@ -2486,6 +2766,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2486,6 +2774,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                  if isinstance(gen_error, _MODEL_API_ERRORS):
                      err_kind = classify_api_error(gen_error)
                      if err_kind == "auth_fail":
@@ -801,7 +818,7 @@ index ec4f545..eaf235d 100644
                          auth_detail = (
                              "Your Google Gemini API Key is invalid or revoked. Please generate a new API key in Google AI Studio."
                              if is_en_stream
-@@ -2494,6 +2776,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2494,6 +2784,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                          yield f'event: error\ndata: {json.dumps({"message": "API_KEY_INVALID", "code": 401, "detail": auth_detail})}\n\n'
                          return
                      if err_kind == "bad_request":
@@ -809,7 +826,7 @@ index ec4f545..eaf235d 100644
                          bad_detail = (
                              "Invalid chat request format or unsupported attachment."
                              if is_en_stream
-@@ -2534,6 +2817,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2534,6 +2825,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                          if is_en_stream
                          else "AI 回應串流中途連線逾時或中斷，已保留目前已顯示內容。"
                      )
@@ -817,7 +834,7 @@ index ec4f545..eaf235d 100644
                      yield f'event: error\ndata: {json.dumps({"message": partial_detail, "code": partial_code, "detail": partial_detail, "partial_preserved": True})}\n\n'
                      return
  
-@@ -2541,6 +2825,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2541,6 +2833,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                      yield f'event: reset\ndata: {json.dumps({"reason": "fallback", "model": candidate_model})}\n\n'
                      await asyncio.sleep(0)
  
@@ -826,7 +843,7 @@ index ec4f545..eaf235d 100644
                  yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                  full_text = ""  # 重置，避免拼接到殘片
                  sources = copy.deepcopy(prefetched_sources)  # 🛡️ 還原 prefetched sources，杜絕失敗輪次污染下一個模型
-@@ -2551,6 +2837,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2551,6 +2845,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                  continue
          
          if not stream_success:
@@ -834,7 +851,7 @@ index ec4f545..eaf235d 100644
              unavail_msg = "All AI models are currently unavailable" if is_en_stream else "所有模型均不可用"
              yield f'event: error\ndata: {json.dumps({"message": unavail_msg, "code": 503})}\n\n'
              return
-@@ -2559,6 +2846,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2559,6 +2854,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
          if not full_text.strip() and collected_function_calls:
              accompanying_text = generate_dynamic_accompanying_text(collected_function_calls, is_en=is_en_stream)
              full_text = accompanying_text
@@ -842,7 +859,7 @@ index ec4f545..eaf235d 100644
              yield f'event: text\ndata: {json.dumps({"text": accompanying_text})}\n\n'
              await asyncio.sleep(0)
  
-@@ -2634,6 +2922,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2634,6 +2930,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                  f"cleaned={search_cleaned_count} final={len(final_sources)}"
              )
  
@@ -851,7 +868,7 @@ index ec4f545..eaf235d 100644
          done_data = {
              "model_used": model_name,
              "raw_parts": raw_parts,
-@@ -2643,9 +2933,48 @@ Live geographic coordinates have been verified above. When recommending nearby r
+@@ -2643,9 +2941,48 @@ Live geographic coordinates have been verified above. When recommending nearby r
          yield f'event: done\ndata: {json.dumps(done_data)}\n\n'
          
      except Exception as e:
@@ -900,7 +917,7 @@ index ec4f545..eaf235d 100644
  
  
  
-@@ -2728,11 +3057,11 @@ Output the summary directly without titles or extra formatting:"""
+@@ -2728,11 +3065,11 @@ Output the summary directly without titles or extra formatting:"""
  async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemini_key)):
      """
      🧪 Gemini API Key 健檢端點 (支援 2026 Google Auth Key 檢測)
@@ -915,7 +932,7 @@ index ec4f545..eaf235d 100644
      base_cfg = types.GenerateContentConfig(
          max_output_tokens=16,
          thinking_config=types.ThinkingConfig(thinking_level="minimal", include_thoughts=False),
-@@ -2744,10 +3073,15 @@ async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemin
+@@ -2744,10 +3081,15 @@ async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemin
          last_api_error: Optional[Exception] = None
          last_config_error: Optional[Exception] = None
          last_timed_out = False
@@ -932,7 +949,7 @@ index ec4f545..eaf235d 100644
              try:
                  await asyncio.wait_for(
                      client.aio.models.generate_content(
-@@ -2929,9 +3263,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
+@@ -2929,9 +3271,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
          
      # 將修復後的歷史與定錨結合
      full_history = dummy_history + processed_history
@@ -943,7 +960,7 @@ index ec4f545..eaf235d 100644
      safe_message = f"<user_input_{salt}>\n{body.message}\n</user_input_{salt}>"
  
      # 🛡️ Wave 2: 廢除舊版 v3.7 pre-SSE 地標 Regex（改於 stream_chat_generator event:start 後以 Structured Output + wait_for 平行執行）
-@@ -2957,7 +3289,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
+@@ -2957,7 +3297,7 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
      final_message = f"{itinerary_context}\n\n{enriched_message}"
  
      from services.intent_router import _fast_path_classify
@@ -952,7 +969,7 @@ index ec4f545..eaf235d 100644
      diagnosis_prompt = (
          get_diagnosis_prompt(locale_val)
          if fast_intent == "DIAGNOSIS"
-@@ -2970,14 +3302,9 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
+@@ -2970,14 +3310,9 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
          salt=salt
      )
      
@@ -970,7 +987,7 @@ index ec4f545..eaf235d 100644
  
      return StreamingResponse(
          stream_chat_generator(
-@@ -2990,6 +3317,8 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
+@@ -2990,6 +3325,8 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
              system_instruction=system_instruction_payload,
              locale=locale_val,
              trip_context_hint=trip_context_hint,
@@ -1001,7 +1018,7 @@ index c15fd72..a6983bd 100644
  
  class SummarizeRequest(BaseModel):
 diff --git a/backend/services/destination_taxonomy.py b/backend/services/destination_taxonomy.py
-index 7ab1899..54a5a0f 100644
+index 7ab1899..211951c 100644
 --- a/backend/services/destination_taxonomy.py
 +++ b/backend/services/destination_taxonomy.py
 @@ -119,11 +119,17 @@ _INVISIBLE_CONTROL_CHARS_RE = re.compile(
@@ -1410,7 +1427,7 @@ index 7ab1899..54a5a0f 100644
              global_query = f"{clean_text} travel reddit recommendations tips".strip()
  
      return local_query, global_query, metadata
-@@ -598,6 +839,236 @@ def _sanitize_extracted_landmark(raw: Any) -> str:
+@@ -598,6 +839,254 @@ def _sanitize_extracted_landmark(raw: Any) -> str:
      return cleaned
  
  
@@ -1440,6 +1457,29 @@ index 7ab1899..54a5a0f 100644
 +            pass
 +        pos = brace_idx + 1
 +    return None
++
++
++_GENERIC_DESTINATION_LABELS = frozenset({"", "Local", "當地", "全球", "Global"})
++
++
++def _resolve_anchored_fallback_query(
++    clean_q: str,
++    local_q: str,
++    dest_meta: Dict[str, Any],
++    raw_fallback: str = "",
++) -> str:
++    """當 Stage 3 跳過或退回確定性保底時，為真實目的地（含 taxonomy 城市與 GLOBAL 長尾國家）保留 local_q 目的地錨定。"""
++    matched_dest_label = str(dest_meta.get("matched_destination") or "").strip()
++    has_real_dest = bool(matched_dest_label) and matched_dest_label not in _GENERIC_DESTINATION_LABELS
++    needs_dest_anchor = has_real_dest and (
++        not clean_q or matched_dest_label.lower() not in clean_q.lower()
++    )
++    if (
++        (is_vague_search_query(clean_q) and (dest_meta.get("destination_code", "GLOBAL") != "GLOBAL" or has_real_dest))
++        or needs_dest_anchor
++    ):
++        return local_q or clean_q or raw_fallback
++    return clean_q or local_q or raw_fallback
 +
 +
 +def build_prefetched_rewrite_from_parsed(
@@ -1489,12 +1529,7 @@ index 7ab1899..54a5a0f 100644
 +    is_en = str(locale or "zh").strip().lower().startswith("en")
 +    en_no_user_cjk = is_en and not _HAS_CJK_RE.search(str(user_msg or ""))
 +    clean_q = str(dest_meta.get("clean_query") or "").strip()
-+    dest_code = dest_meta.get("destination_code", "GLOBAL")
-+    fallback_search_q = (
-+        local_q
-+        if (is_vague_search_query(clean_q) and dest_code != "GLOBAL")
-+        else (clean_q or local_q or user_msg)
-+    )
++    fallback_search_q = _resolve_anchored_fallback_query(clean_q, local_q, dest_meta, user_msg)
 +    base_dest = dest_meta.get("matched_destination") or ""
 +
 +    safe_user_fallback = clean_conversational_query(str(user_msg or "")).strip() if en_no_user_cjk else ""
@@ -1647,7 +1682,7 @@ index 7ab1899..54a5a0f 100644
  async def extract_search_queries_with_lite(
      user_msg: str,
      history: Optional[List[dict]] = None,
-@@ -605,17 +1076,28 @@ async def extract_search_queries_with_lite(
+@@ -605,24 +1094,30 @@ async def extract_search_queries_with_lite(
      locale: str = "zh",
      api_key: Optional[str] = None,
      genai_client: Any = None,
@@ -1680,9 +1715,17 @@ index 7ab1899..54a5a0f 100644
 +            trip_destination=trip_destination,
 +        )
      clean_q = str(dest_meta.get("clean_query") or "").strip()
-     dest_code = dest_meta.get("destination_code", "GLOBAL")
-     fallback_search_q = (
-@@ -650,28 +1132,31 @@ async def extract_search_queries_with_lite(
+-    dest_code = dest_meta.get("destination_code", "GLOBAL")
+-    fallback_search_q = (
+-        local_q
+-        if (is_vague_search_query(clean_q) and dest_code != "GLOBAL")
+-        else (clean_q or local_q or user_msg)
+-    )
++    fallback_search_q = _resolve_anchored_fallback_query(clean_q, local_q, dest_meta, user_msg)
+ 
+     effective_key = api_key or (os.getenv("GEMINI_API_KEY") or "").strip()
+     base_result = {
+@@ -650,28 +1145,31 @@ async def extract_search_queries_with_lite(
              "You are a travel web-search query distillation engine for an English-interface travel assistant. "
              "Resolve pronouns and follow-up questions (e.g. 'what about the latest update?', 'what are its opening hours?') using <trip_destination> and <conversation_history>. "
              f"Current calendar year is {current_year}. Represent recency using {current_year} (NEVER hallucinate 2024 or 2025), and NEVER include vague filler words like 'latest info', 'recent updates', or 'which one' in local_query/global_query. "
@@ -1719,7 +1762,7 @@ index 7ab1899..54a5a0f 100644
          f"<trip_destination>{safe_dest or '(unknown)'}</trip_destination>\n"
          f"<conversation_history>\n{hist_block}\n</conversation_history>\n"
          f"<user_query>{safe_user_msg}</user_query>"
-@@ -688,6 +1173,7 @@ async def extract_search_queries_with_lite(
+@@ -688,6 +1186,7 @@ async def extract_search_queries_with_lite(
              _clean_json_text,
              _MODEL_API_ERRORS,
              classify_api_error,
@@ -1727,7 +1770,7 @@ index 7ab1899..54a5a0f 100644
          )
  
          client = genai_client if genai_client is not None else get_cached_client(effective_key)
-@@ -714,110 +1200,33 @@ async def extract_search_queries_with_lite(
+@@ -714,110 +1213,33 @@ async def extract_search_queries_with_lite(
                              return None
                          continue
                      cleaned_json = _clean_json_text(raw_text)

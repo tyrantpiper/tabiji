@@ -101,6 +101,7 @@ from services.destination_taxonomy import (
     generate_dual_queries,
     extract_search_queries_with_lite,
     is_vague_search_query,
+    _resolve_anchored_fallback_query,
     _extract_real_history_lines,
     _sanitize_extracted_landmark,
     classify_and_filter_results,
@@ -1614,10 +1615,15 @@ _SPATIAL_EXPLICIT_CUE_RE = re.compile(
     r"附近|周邊|周圍|推薦|必吃|哪裡有|\b(?:nearby|around|recommend\w{0,16})\b",
     re.IGNORECASE,
 )
+_SPATIAL_DURATION_HOUR_PHRASE_RE = re.compile(
+    r"\b(?:\d{1,3}[ \t-]?hours?|(?:open[ \t]+)?24[ \t-]?hours?|"
+    r"(?:happy|rush|peak|off-peak|golden|after|late|extended|extra|few|couple|several|many)[ \t-]+hours?)\b",
+    re.IGNORECASE,
+)
 _SPATIAL_OPERATIONAL_EXCLUSION_RE = re.compile(
     r"排隊|等候|等待時間|幾點開|幾點關|營業時間|公休|休館|門票|票價|預約|訂位|取消|退票|退款|"
     r"\b(?:queues?|wait(?:ing)?[ \t]+times?|"
-    r"(?:opening|business|closing|operating|store|shop)[ \t]+hours?|hours?[ \t]+of[ \t]+operation|"
+    r"(?:opening|business|closing|operating|store|shop)[ \t]+hour|hours|"
     r"closed|holidays?|tickets?(?:[ \t]+prices?)?|prices?|costs?|reserv(?:e|ations?)|"
     r"bookings?|book[ \t]+(?:a|an|the|tables?|seats?|tickets?|hotels?|rooms?|online|in[ \t]+advance)|(?:how|need)[ \t]+to[ \t]+book|"
     r"cancel(?:lations?|led|ed|ling|ing)?|refunds?)\b",
@@ -1626,13 +1632,14 @@ _SPATIAL_OPERATIONAL_EXCLUSION_RE = re.compile(
 
 
 def _should_trigger_nearby_search(text: str) -> bool:
-    """線性 O(N) 空間檢索閘道：剝除隱形控制字元、英文關鍵字強制詞界 \\b（涵蓋常見複數與 café），並排除純排隊/營業時間/門票/價格/預約/取消問句（除非含明確周邊探索詞）。"""
+    """線性 O(N) 空間檢索閘道：先剝除隱形控制字元再切片、英文關鍵字強制詞界 \\b（涵蓋常見複數與 café），遮罩 24-hour/open 24 hours/duration 慣用語後排除純排隊/營業時間/門票/價格/預約/取消問句（除非含明確周邊探索詞）。"""
     if not text or not isinstance(text, str):
         return False
-    bounded = _sanitize_invisible_chars(text[:1000])
+    bounded = _sanitize_invisible_chars(text)[:1000]
     if not bounded or not _SPATIAL_QUERY_RE.search(bounded):
         return False
-    if _SPATIAL_OPERATIONAL_EXCLUSION_RE.search(bounded) and not _SPATIAL_EXPLICIT_CUE_RE.search(bounded):
+    exclusion_target = _SPATIAL_DURATION_HOUR_PHRASE_RE.sub(" ", bounded)
+    if _SPATIAL_OPERATIONAL_EXCLUSION_RE.search(exclusion_target) and not _SPATIAL_EXPLICIT_CUE_RE.search(bounded):
         return False
     return True
 
@@ -2118,18 +2125,11 @@ async def stream_chat_generator(
                         dest_meta = (lite_res or {}).get("metadata") or dest_meta
                         search_query = (lite_res or {}).get("search_query") or local_q
             else:
-                matched_dest_label = str(dest_meta.get("matched_destination") or "").strip()
-                has_real_dest = bool(matched_dest_label) and matched_dest_label not in ("", "Local", "當地", "全球", "Global")
-                needs_dest_anchor = has_real_dest and (
-                    not clean_q or matched_dest_label.lower() not in clean_q.lower()
-                )
-                search_query = (
-                    local_q
-                    if (
-                        (is_vague_search_query(clean_q) and (dest_meta.get("destination_code", "GLOBAL") != "GLOBAL" or has_real_dest))
-                        or needs_dest_anchor
-                    )
-                    else (clean_q or clean_search_eval)
+                search_query = _resolve_anchored_fallback_query(
+                    clean_q,
+                    local_q,
+                    dest_meta,
+                    clean_search_eval,
                 )
 
             dest_code = dest_meta.get("destination_code", "GLOBAL")
@@ -2179,10 +2179,18 @@ async def stream_chat_generator(
                     ("taipei main station", "Taipei Main Station"), ("ueno", "Ueno"),
                     ("akihabara", "Akihabara"), ("dotonbori", "Dotonbori"),
                 ]
+                matched_anchor = False
                 for possible_anchor, resolved_anchor in anchor_candidates:
                     if possible_anchor in spatial_lower:
                         inferred_anchor = resolved_anchor
+                        matched_anchor = True
                         break
+                if not matched_anchor:
+                    resolved_spatial_lower = f"{search_query or ''} {extracted_landmark or ''}".lower()
+                    for possible_anchor, resolved_anchor in anchor_candidates:
+                        if possible_anchor in resolved_spatial_lower:
+                            inferred_anchor = resolved_anchor
+                            break
 
                 inferred_cat = "restaurant"
                 inferred_kw = ""

@@ -867,6 +867,29 @@ def _parse_first_json_dict(raw_text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+_GENERIC_DESTINATION_LABELS = frozenset({"", "Local", "當地", "全球", "Global"})
+
+
+def _resolve_anchored_fallback_query(
+    clean_q: str,
+    local_q: str,
+    dest_meta: Dict[str, Any],
+    raw_fallback: str = "",
+) -> str:
+    """當 Stage 3 跳過或退回確定性保底時，為真實目的地（含 taxonomy 城市與 GLOBAL 長尾國家）保留 local_q 目的地錨定。"""
+    matched_dest_label = str(dest_meta.get("matched_destination") or "").strip()
+    has_real_dest = bool(matched_dest_label) and matched_dest_label not in _GENERIC_DESTINATION_LABELS
+    needs_dest_anchor = has_real_dest and (
+        not clean_q or matched_dest_label.lower() not in clean_q.lower()
+    )
+    if (
+        (is_vague_search_query(clean_q) and (dest_meta.get("destination_code", "GLOBAL") != "GLOBAL" or has_real_dest))
+        or needs_dest_anchor
+    ):
+        return local_q or clean_q or raw_fallback
+    return clean_q or local_q or raw_fallback
+
+
 def build_prefetched_rewrite_from_parsed(
     parsed: Any,
     *,
@@ -914,12 +937,7 @@ def build_prefetched_rewrite_from_parsed(
     is_en = str(locale or "zh").strip().lower().startswith("en")
     en_no_user_cjk = is_en and not _HAS_CJK_RE.search(str(user_msg or ""))
     clean_q = str(dest_meta.get("clean_query") or "").strip()
-    dest_code = dest_meta.get("destination_code", "GLOBAL")
-    fallback_search_q = (
-        local_q
-        if (is_vague_search_query(clean_q) and dest_code != "GLOBAL")
-        else (clean_q or local_q or user_msg)
-    )
+    fallback_search_q = _resolve_anchored_fallback_query(clean_q, local_q, dest_meta, user_msg)
     base_dest = dest_meta.get("matched_destination") or ""
 
     safe_user_fallback = clean_conversational_query(str(user_msg or "")).strip() if en_no_user_cjk else ""
@@ -1099,12 +1117,7 @@ async def extract_search_queries_with_lite(
             trip_destination=trip_destination,
         )
     clean_q = str(dest_meta.get("clean_query") or "").strip()
-    dest_code = dest_meta.get("destination_code", "GLOBAL")
-    fallback_search_q = (
-        local_q
-        if (is_vague_search_query(clean_q) and dest_code != "GLOBAL")
-        else (clean_q or local_q or user_msg)
-    )
+    fallback_search_q = _resolve_anchored_fallback_query(clean_q, local_q, dest_meta, user_msg)
 
     effective_key = api_key or (os.getenv("GEMINI_API_KEY") or "").strip()
     base_result = {
