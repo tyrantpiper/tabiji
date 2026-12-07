@@ -54,4 +54,7 @@
 - **RFC 1123 Host Gate & Single-Worker Linear Regex**: 單核 Cloud Run (`--workers 1 --timeout 0`) 下公開路徑正則必線性化且設輸入上限（`512`/`2048`），主機白名單一律套用 RFC 1035/1123 DNS 標籤驗證與 `http/https` 協定閘道，杜絕前導點／userinfo／ReDoS 繞過。
 - **Scalar-Safe Trigger No-Op & Deadlock-Free Atomic Reorder**: `webhook_cleanup_cloudinary()` 必先驗 `jsonb_typeof` 避開 `'null'::jsonb` 拋 `22023` 與字串化 JSONB 漏刪；批次排序以 `ORDER BY id FOR NO KEY UPDATE` 預鎖、交易內授權重驗、INT4 界線與分離 `sort_order`/`time_slot` 去重 CTE 消滅 N+1 與 `40P01`。
 - **HTTP Health Startup Probe & URL-Granularity 404 Cleanup**: Cloud Run 須以精確 `GET/HEAD /health` 豁免中介層搭配 `--cpu-boost` HTTP Probe 防半啟動降頻停頓，新 Secret 須 Per-Secret `secretAccessor`＋Python 純 bytes＋`--no-traffic --tag` 零停機鎖版；線上 404 媒體清理必採 URL 粒度過濾與 `assert_zero_live_url_loss` 防混合列好圖遭物理銷毀。
+- **Dual-Track Semantic-First Routing (`AD-279`)**: 以 `ROUTER_MODE=hybrid|semantic_first` 雙軌灰度，Stage 2a `gemini-decision-1`（含單行 `<active_trip_context>` + 淨化 `history`）搭配 `intent_hint` 與拆表隔離 2 字母 ISO 國碼，保留舊正則作雙 AI 全掛救援。
+- **Chunked-ID Push Prune & 20s `pg_net` (`AD-277`)**: `pg_net` 逾時 20s；Edge 推播 12 路併發 / 3s 單筆 / 14s 總預算，`404/410` 以主鍵 `id` `CHUNK=20` 分批刪除防 HTTP 414。
+- **Silent Empty-Search Masking (`FP-154`)**: Cloudflare Worker `errors=0` 可遮蔽 DDG `202` CAPTCHA 78.4% 空搜，稽核必查 `console.warn`；免費搜尋改走官方免卡 API 池（Tavily Bearer + Firecrawl v2 + Exa/Linkup），禁 GAS 同步代理。
 
