@@ -264,8 +264,8 @@ async def test_chat_stream_praise_warm_response_no_search_no_leak():
     mock_client.aio.models.generate_content_stream = AsyncMock(return_value=mock_stream_gen())
 
     with patch("google.genai.Client", return_value=mock_client), \
-         patch("services.web_search_engine.execute_web_search") as mock_search, \
-         patch("services.web_search_engine.fetch_jina_reader") as mock_jina:
+         patch("main.execute_web_search", new_callable=AsyncMock, return_value=[]) as mock_search, \
+         patch("main.fetch_jina_reader", new_callable=AsyncMock, return_value={}) as mock_jina:
         
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             async with client.stream("POST", "/api/chat/stream", json=payload, headers=headers) as res:
@@ -339,8 +339,8 @@ async def test_chat_stream_midstream_json_interception_and_trailing_text():
     mock_client.aio.models.generate_content_stream = AsyncMock(return_value=mock_stream_gen())
 
     with patch("google.genai.Client", return_value=mock_client), \
-         patch("services.web_search_engine.execute_web_search"), \
-         patch("services.web_search_engine.fetch_jina_reader"):
+         patch("main.execute_web_search", new_callable=AsyncMock, return_value=[]), \
+         patch("main.fetch_jina_reader", new_callable=AsyncMock, return_value={}):
         
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             async with client.stream("POST", "/api/chat/stream", json=payload, headers=headers) as res:

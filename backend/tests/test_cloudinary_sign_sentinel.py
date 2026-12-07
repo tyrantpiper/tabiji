@@ -454,13 +454,16 @@ def test_attack_preauth_ip_limiter_blocks_unauth_flood_before_supabase_fallback(
     now_ts = int(time.time())
     payload = {"paramsToSign": {"timestamp": now_ts, "folder": "ryan_travel/covers"}}
 
-    # 5 unauthenticated requests with non-tabiji-core opaque tokens from same rightmost GFE IP
+    # 5 unauthenticated requests with non-tabiji-core external JWTs from same rightmost GFE IP
     # while rotating spoofable CF-Connecting-IP and leftmost XFF
+    ext_secret = "external-oauth-secret-cloudinary-flood-test-32b"
+    ext_issuer = "https://external.supabase.co/auth/v1"
     for i in range(5):
+        ext_jwt = _mint_session_jwt(f"external-user-{i}", secret=ext_secret, issuer=ext_issuer)
         resp = client.post(
             "/api/sign-cloudinary",
             headers={
-                "Authorization": f"Bearer opaque-external-token-{i}",
+                "Authorization": f"Bearer {ext_jwt}",
                 "CF-Connecting-IP": f"198.51.100.{i + 1}",
                 "X-Forwarded-For": f"203.0.113.{i + 1}, 34.100.200.5",
             },
@@ -471,10 +474,11 @@ def test_attack_preauth_ip_limiter_blocks_unauth_flood_before_supabase_fallback(
     assert mock_supabase.auth.get_user.call_count == 5
 
     # 6th request from the same rightmost GFE IP MUST return 429 BEFORE supabase.auth.get_user()
+    flood_jwt = _mint_session_jwt("external-user-flood", secret=ext_secret, issuer=ext_issuer)
     blocked = client.post(
         "/api/sign-cloudinary",
         headers={
-            "Authorization": "Bearer opaque-external-token-flood",
+            "Authorization": f"Bearer {flood_jwt}",
             "CF-Connecting-IP": "198.51.100.99",
             "X-Forwarded-For": "203.0.113.99, 34.100.200.5",
         },
@@ -487,10 +491,11 @@ def test_attack_preauth_ip_limiter_blocks_unauth_flood_before_supabase_fallback(
         assert word not in detail_429
 
     # Different rightmost GFE IP is isolated into its own bucket
+    other_jwt = _mint_session_jwt("external-user-other-ip", secret=ext_secret, issuer=ext_issuer)
     other_ip_resp = client.post(
         "/api/sign-cloudinary",
         headers={
-            "Authorization": "Bearer opaque-external-token-other-ip",
+            "Authorization": f"Bearer {other_jwt}",
             "X-Forwarded-For": "203.0.113.1, 34.100.200.99",
         },
         json=payload,
@@ -563,12 +568,15 @@ def test_attack_multi_header_xff_and_inflated_xff_cannot_bypass_preauth_limit(mo
     now_ts = int(time.time())
     payload = {"paramsToSign": {"timestamp": now_ts, "folder": "ryan_travel/covers"}}
 
+    ext_secret = "external-oauth-secret-cloudinary-xff-test-32b!!"
+    ext_issuer = "https://external.supabase.co/auth/v1"
     for i in range(5):
+        ext_jwt = _mint_session_jwt(f"external-multi-xff-{i}", secret=ext_secret, issuer=ext_issuer)
         req = client.build_request(
             "POST",
             "/api/sign-cloudinary",
             headers=[
-                ("Authorization", f"Bearer opaque-multi-xff-{i}"),
+                ("Authorization", f"Bearer {ext_jwt}"),
                 ("X-Forwarded-For", f"198.51.100.{i + 1}, " + (", " * 500) + f"203.0.113.{i + 1}"),
                 ("X-Forwarded-For", "34.100.200.5"),
             ],
@@ -579,11 +587,12 @@ def test_attack_multi_header_xff_and_inflated_xff_cannot_bypass_preauth_limit(mo
 
     assert mock_supabase.auth.get_user.call_count == 5
 
+    flood_jwt = _mint_session_jwt("external-multi-xff-flood", secret=ext_secret, issuer=ext_issuer)
     blocked_req = client.build_request(
         "POST",
         "/api/sign-cloudinary",
         headers=[
-            ("Authorization", "Bearer opaque-multi-xff-flood"),
+            ("Authorization", f"Bearer {flood_jwt}"),
             ("X-Forwarded-For", "198.51.100.250"),
             ("X-Forwarded-For", "34.100.200.5, "),
         ],

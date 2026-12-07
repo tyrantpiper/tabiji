@@ -1,4 +1,62 @@
+import os
+import sys
 import pytest
+
+# 🛡️ 全域測試環境隔離：在任何測試模組 import `main`（觸發 `load_dotenv()`）或
+# `services.web_search_engine`（讀取預設 CF Worker URL）之前，將線上 Supabase 與
+# Cloudflare Search Proxy 連線變數鎖定為空字串（`load_dotenv(override=False)` 不會覆蓋已存在之空字串）。
+_ISOLATED_PROD_ENV_VARS = (
+    "SUPABASE_URL",
+    "SUPABASE_KEY",
+    "CF_WORKER_SEARCH_URL",
+    "CF_PROXY_SECRET",
+)
+for _env_key in _ISOLATED_PROD_ENV_VARS:
+    os.environ[_env_key] = ""
+
+
+def _clear_supabase_state_for_testing() -> None:
+    """Close/clear fallback Supabase pools and any leaked `app.state.supabase` (including dual `backend.*` imports)."""
+    for deps_name in ("utils.deps", "backend.utils.deps"):
+        deps_mod = sys.modules.get(deps_name)
+        reset_fn = getattr(deps_mod, "__reset_supabase_fallback_for_testing", None)
+        if callable(reset_fn):
+            reset_fn()
+    for main_name in ("main", "backend.main"):
+        main_mod = sys.modules.get(main_name)
+        mod_app = getattr(main_mod, "app", None)
+        state = getattr(mod_app, "state", None)
+        if state is not None and getattr(state, "supabase", None) is not None:
+            http_client = getattr(state, "supabase_http_client", None)
+            if http_client is not None:
+                try:
+                    http_client.close()
+                except Exception:
+                    pass
+                state.supabase_http_client = None
+            state.supabase = None
+
+
+@pytest.fixture(autouse=True)
+def _isolate_prod_supabase_and_cf_env(monkeypatch):
+    """
+    Globally isolate production Supabase and Cloudflare Search Proxy config from `backend/.env`
+    and `web_search_engine` module-level defaults across every test, while allowing individual
+    tests to opt into mock endpoints via `monkeypatch.setenv(...)` or `app.dependency_overrides`.
+    """
+    from services import web_search_engine  # noqa: F401
+    from utils import deps as _deps  # noqa: F401
+
+    for key in _ISOLATED_PROD_ENV_VARS:
+        monkeypatch.setenv(key, "")
+    for wse_name in ("services.web_search_engine", "backend.services.web_search_engine"):
+        wse_mod = sys.modules.get(wse_name)
+        if wse_mod is not None:
+            monkeypatch.setattr(wse_mod, "CF_WORKER_SEARCH_URL", "")
+            monkeypatch.setattr(wse_mod, "CF_PROXY_SECRET", "")
+    _clear_supabase_state_for_testing()
+    yield
+    _clear_supabase_state_for_testing()
 
 
 @pytest.fixture(autouse=True)

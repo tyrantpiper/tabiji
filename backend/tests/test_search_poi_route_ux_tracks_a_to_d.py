@@ -591,9 +591,20 @@ async def test_track_d_memory_service_and_deps_threadpool_and_keepalive():
         deps_tp_calls.append(fn)
         return await orig_deps_tp(fn, *args, **kwargs)
 
+    import jwt as pyjwt
+
+    external_oauth_jwt = pyjwt.encode(
+        {
+            "sub": "11111111-1111-4111-8111-111111111111",
+            "iss": "https://example.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
+        "external-oauth-secret-key-0123456789abcdef",
+        algorithm="HS256",
+    )
     with patch.object(deps, "get_supabase", return_value=mock_auth_sb), \
          patch.object(deps, "run_in_threadpool", side_effect=spy_deps_tp):
-        uid = await deps.get_verified_user(auth_header="Bearer external-oauth-token")
+        uid = await deps.get_verified_user(auth_header=f"Bearer {external_oauth_jwt}")
     assert uid == "11111111-1111-4111-8111-111111111111"
     assert len(deps_tp_calls) == 1
 

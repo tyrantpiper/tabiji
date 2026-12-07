@@ -58,6 +58,11 @@ UUID_V4_REGEX = re.compile(
     re.IGNORECASE
 )
 
+# RFC 7515 compact JWS: strictly three non-empty unpadded base64url segments (linear O(n), no backtracking)
+_COMPACT_JWS_RE = re.compile(r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\Z')
+_MAX_COMPACT_JWS_LENGTH = 16384
+_LOCAL_JWT_ISSUERS = frozenset({"tabiji-core", "tabiji-oauth-code"})
+
 
 def get_session_secret() -> str:
     """
@@ -205,7 +210,15 @@ async def get_verified_user(
     if not auth_header or not isinstance(auth_header, str) or not auth_header.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing or invalid authentication token")
 
-    token = auth_header.split(" ")[1].strip()
+    token = auth_header[7:].rstrip(" \t")
+    # 🛡️ 快速排除非三段式 RFC 7515 Compact JWS（如 tbj_rec_* 恢復碼、UUID、空區段、尾端夾帶字元、非 base64url/代理字元、超長 token），避免白打 Supabase Auth 403 bad_jwt
+    if (
+        not token
+        or len(token) > _MAX_COMPACT_JWS_LENGTH
+        or token.count(".") != 2
+        or not _COMPACT_JWS_RE.match(token)
+    ):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
     secret = get_session_secret()
 
     # 1. 本地高速記憶體驗證 (0.05ms)
@@ -222,6 +235,8 @@ async def get_verified_user(
 
         if token_type == "device_session" and UUID_V4_REGEX.match(sub):
             return sub
+    except RecursionError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
     except jwt.PyJWTError:
         pass
 
@@ -238,22 +253,33 @@ async def get_verified_user(
 
         if token_type in ["device_session", "session", "mcp_session"] and UUID_V4_REGEX.match(sub):
             return sub
+        if not payload.get("iss") or payload.get("iss") in _LOCAL_JWT_ISSUERS:
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+    except HTTPException:
+        raise
+    except RecursionError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
     except jwt.PyJWTError:
         pass
 
     # 2. Supabase 官方 Token 相容校驗 (若未來串接 OAuth)
-    # 若為本系統自簽 Session JWT (iss == "tabiji-core") 且上方驗簽/效期已失敗，直接快速失敗避免衝擊 Supabase Auth
+    # 若為本系統自簽 JWT (iss in _LOCAL_JWT_ISSUERS) 且上方驗簽/效期已失敗，
+    # 缺少/使用 alg=none，或無法解析為合法 JWT header/payload JSON（如 foo.bar.baz），直接快速失敗避免衝擊 Supabase Auth
     try:
+        unverified_header = jwt.get_unverified_header(token)
+        alg = unverified_header.get("alg") if isinstance(unverified_header, dict) else None
+        if not isinstance(alg, str) or not alg.strip() or alg.strip().lower() == "none":
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
         unverified_payload = jwt.decode(
             token,
             options={"verify_signature": False, "verify_exp": False}
         )
-        if isinstance(unverified_payload, dict) and unverified_payload.get("iss") == "tabiji-core":
+        if not isinstance(unverified_payload, dict) or unverified_payload.get("iss") in _LOCAL_JWT_ISSUERS:
             raise HTTPException(status_code=401, detail="Invalid or expired token")
     except HTTPException:
         raise
-    except jwt.PyJWTError:
-        pass
+    except (jwt.PyJWTError, RecursionError):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     try:
         supabase: Optional[Client] = get_supabase(request)
