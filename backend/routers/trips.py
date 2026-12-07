@@ -45,7 +45,8 @@ from models.base import (
     AddDayRequest,
     ReorderRequest,
     ExpenseResponse,      # 🆕 Data Parity
-    ReceiptDiagnostics    # 🆕 Data Parity
+    ReceiptDiagnostics,   # 🆕 Data Parity
+    validate_cover_image_url,
 )
 from .expenses import normalize_items, check_trip_access  # 🆕 Data Parity + BOLA Guard
 from services.link_resolver import resolve_google_maps_link
@@ -89,6 +90,23 @@ _EXACT_MAP_HOSTS = frozenset({
     "ul.waze.com",
 })
 _BING_HOSTS = frozenset({"bing.com", "www.bing.com", "cn.bing.com"})
+
+
+def _resolve_validated_cover_image(
+    raw_cover: Optional[str],
+    *,
+    fallback_title: Optional[str] = None,
+) -> Optional[str]:
+    """驗證封面圖 URL（僅允許 http:// 或 https://）；空值時依需求回退目的地預設封面。"""
+    try:
+        clean_cover = validate_cover_image_url(raw_cover)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if clean_cover is not None:
+        return clean_cover
+    if fallback_title is not None:
+        return resolve_destination_cover_url(fallback_title)
+    return None
 
 
 def _is_safe_http_url(url: Optional[str]) -> bool:
@@ -1233,8 +1251,8 @@ async def create_manual_trip(
         room_code = generate_room_code()
         pub_id = generate_public_id()
         
-        # 🛡️ 封面保底：若無自訂封面，自動依行程標題解析高畫質風景封面
-        clean_cover = request.cover_image.strip() if (request.cover_image and request.cover_image.strip()) else resolve_destination_cover_url(request.title)
+        # 🛡️ 封面保底與協定驗證：僅允許 http(s)://，空值自動依行程標題解析高畫質風景封面
+        clean_cover = _resolve_validated_cover_image(request.cover_image, fallback_title=request.title)
 
         trip_data = {
             "title": request.title,
@@ -1334,7 +1352,7 @@ def update_trip_cover(
         if not member_check.data:
             raise HTTPException(status_code=403, detail="您沒有權限修改此行程封面")
 
-        clean_cover = request.cover_image.strip() if (request.cover_image and request.cover_image.strip()) else None
+        clean_cover = _resolve_validated_cover_image(request.cover_image)
         supabase.table("itineraries").update({"cover_image": clean_cover}).eq("id", trip_id).execute()
         return {"status": "success", "cover_image": clean_cover}
     except HTTPException:
@@ -1584,6 +1602,9 @@ async def save_itinerary(
         except Exception:
             end_date = start_date
         
+        # 1.5 先驗證封面 URL，避免 model_construct() 等繞過呼叫在拒絕前浪費外部地理編碼 I/O
+        cover_image = _resolve_validated_cover_image(request.cover_image, fallback_title=request.title)
+
         # 2. 建立主行程 (Parent) - 寫入前先執行逐日空間錨點校驗與非破壞性自癒，並自動補齊 daily_locations
         from services.geocode_service import verify_and_heal_itinerary_coords
         raw_save_items = [
@@ -1606,7 +1627,6 @@ async def save_itinerary(
             },
         )
         merged_save_daily_locs = resolved_save_daily_locs or {}
-        cover_image = request.cover_image.strip() if (request.cover_image and request.cover_image.strip()) else resolve_destination_cover_url(request.title)
 
         trip_data = {
             "title": request.title,

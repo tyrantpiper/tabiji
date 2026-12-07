@@ -140,6 +140,106 @@ function escapeHtml(text: string): string {
         .replace(/'/g, '&#039;')
 }
 
+const MAX_COVER_URL_LENGTH = 2048
+const SAFE_COVER_DNS_HOST_RE =
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
+const CANONICAL_PORT_RE = /^[1-9][0-9]{0,4}$/
+
+function hasUnsafeCoverUrlChars(value: string): boolean {
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i)
+        if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true
+        if (code === 0x5c || code === 0x22 || code === 0x27 || code === 0x3c || code === 0x3e || code === 0xfeff) {
+            return true
+        }
+        if (code >= 0xd800 && code <= 0xdbff) {
+            const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+            if (next < 0xdc00 || next > 0xdfff) return true
+            i++
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+            return true
+        }
+    }
+    return false
+}
+
+function trimAsciiSpaces(value: string): string {
+    let start = 0
+    let end = value.length
+    while (start < end && value.charCodeAt(start) === 0x20) start++
+    while (end > start && value.charCodeAt(end - 1) === 0x20) end--
+    return value.slice(start, end)
+}
+
+/**
+ * 🛡️ 驗證並正規化 PDF 封面圖片 URL
+ * 與後端 validate_cover_image_url() 對齊：原始長度 <=2048、僅修剪 ASCII 空白、
+ * 拒絕控制字元/孤立代理對/BOM/引號/角括號/反斜線/任何空白/userinfo(@)/非正規埠號/非 RFC 1123 主機。
+ */
+export function sanitizePdfImageUrl(raw?: string | null): string | null {
+    if (typeof raw !== "string" || raw.length > MAX_COVER_URL_LENGTH) return null
+    if (hasUnsafeCoverUrlChars(raw)) return null
+    const trimmed = trimAsciiSpaces(raw)
+    if (!trimmed || /\s/.test(trimmed)) return null
+
+    const lower = trimmed.toLowerCase()
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
+
+    const afterScheme = trimmed.indexOf("://")
+    const rest = trimmed.slice(afterScheme + 3)
+    const authorityEnd = rest.search(/[/?#]/)
+    const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd)
+    if (!authority || authority.includes("@")) return null
+
+    const isBracketedIpv6 = authority.startsWith("[")
+    let rawHostPart: string
+    let rawPortPart: string | null = null
+
+    if (isBracketedIpv6) {
+        const closeIdx = authority.indexOf("]")
+        if (closeIdx === -1) return null
+        rawHostPart = authority.slice(0, closeIdx + 1)
+        if (closeIdx + 1 < authority.length) {
+            if (authority.charCodeAt(closeIdx + 1) !== 0x3a) return null
+            rawPortPart = authority.slice(closeIdx + 2)
+        }
+    } else {
+        const colonIdx = authority.indexOf(":")
+        if (colonIdx !== -1) {
+            if (authority.indexOf(":", colonIdx + 1) !== -1) return null
+            rawHostPart = authority.slice(0, colonIdx)
+            rawPortPart = authority.slice(colonIdx + 1)
+        } else {
+            rawHostPart = authority
+        }
+    }
+
+    if (!rawHostPart) return null
+    if (rawPortPart !== null) {
+        if (!CANONICAL_PORT_RE.test(rawPortPart)) return null
+        const portNum = Number(rawPortPart)
+        if (portNum < 1 || portNum > 65535) return null
+    }
+
+    try {
+        const parsed = new URL(trimmed)
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
+        if (!parsed.hostname || parsed.username || parsed.password) return null
+        if (isBracketedIpv6) {
+            if (!parsed.hostname.startsWith("[") || !parsed.hostname.endsWith("]")) return null
+            return parsed.href
+        }
+        const cleanHost =
+            parsed.hostname.endsWith(".") && rawHostPart.endsWith(".")
+                ? parsed.hostname.slice(0, -1)
+                : parsed.hostname
+        if (!cleanHost || cleanHost.length > 253 || !SAFE_COVER_DNS_HOST_RE.test(cleanHost)) return null
+        return parsed.href
+    } catch {
+        return null
+    }
+}
+
 /**
  * 🆕 建立封面頁容器
  */
@@ -153,6 +253,8 @@ function createCoverContainer(data: TripPDFData): HTMLDivElement {
         text-align: center;
     `
 
+    const safeCoverImage = sanitizePdfImageUrl(data.coverImage)
+
     container.innerHTML = `
         <h1 style="font-size: 36px; font-weight: bold; color: #1e293b; margin-bottom: 24px;">
             ${escapeHtml(data.title)}
@@ -160,7 +262,7 @@ function createCoverContainer(data: TripPDFData): HTMLDivElement {
         <p style="font-size: 18px; color: #64748b; margin-bottom: 40px;">
             ${escapeHtml(data.startDate)} - ${escapeHtml(data.endDate)}
         </p>
-        ${data.coverImage ? `<img src="${data.coverImage}" crossorigin="anonymous" style="max-width: 80%; max-height: 400px; object-fit: cover; border-radius: 12px; margin-bottom: 40px;" />` : ''}
+        ${safeCoverImage ? `<img src="${escapeHtml(safeCoverImage)}" crossorigin="anonymous" style="max-width: 80%; max-height: 400px; object-fit: cover; border-radius: 12px; margin-bottom: 40px;" />` : ''}
         <p style="font-size: 14px; color: #94a3b8; margin-top: auto; padding-top: 60px;">
             Generated by Tabiji App | ${new Date().toLocaleDateString()}
         </p>
@@ -178,7 +280,7 @@ function createDayContainer(dayData: TripPDFData['days'][0]): HTMLDivElement {
     const activities = (dayData.activities || []).map(act => `
         <div style="background-color: #f8fafc; padding: 14px; border-radius: 6px; border-left: 4px solid #3b82f6; margin-bottom: 10px;">
             <div style="font-weight: bold; font-size: 15px; color: #1e293b;">
-                ${escapeHtml(act.time)} ${CATEGORY_ICONS[act.category] || '📍'} ${escapeHtml(act.place)}
+                ${escapeHtml(act.time)} ${Object.prototype.hasOwnProperty.call(CATEGORY_ICONS, act.category) ? CATEGORY_ICONS[act.category] : '📍'} ${escapeHtml(act.place)}
             </div>
             ${act.desc ? `<div style="font-size: 13px; color: #64748b; margin-top: 6px; padding-left: 10px;">${escapeHtml(act.desc)}</div>` : ''}
             ${act.memo ? `<div style="font-size: 12px; color: #b45309; margin-top: 6px; padding-left: 10px; font-style: italic;">💡 ${escapeHtml(act.memo)}</div>` : ''}
@@ -198,7 +300,7 @@ function createDayContainer(dayData: TripPDFData['days'][0]): HTMLDivElement {
 
     container.innerHTML = `
         <h2 style="font-size: 24px; font-weight: bold; color: #1e293b; border-bottom: 3px solid #3b82f6; padding-bottom: 12px; margin-bottom: 20px;">
-            Day ${dayData.day} - ${escapeHtml(dayData.date)}
+            Day ${escapeHtml(String(dayData.day ?? ''))} - ${escapeHtml(dayData.date)}
         </h2>
         ${dayData.location ? `<p style="font-size: 15px; color: #64748b; margin-bottom: 20px;">📍 ${escapeHtml(dayData.location)}</p>` : ''}
         ${activities.length > 0 ? activities : '<p style="color: #94a3b8; font-style: italic;">無安排活動</p>'}

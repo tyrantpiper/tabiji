@@ -9,3 +9,4 @@ __pycache__/
 *.md
 seed_trip.py
 _append_code.py
+tests/

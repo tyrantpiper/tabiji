@@ -1,12 +1,12 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-06T15:00:00Z",
+  "last_audit_date": "2026-12-07T03:47:07Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 505,
-    "audited_targets": 505,
+    "total_targets": 510,
+    "audited_targets": 510,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 261,
+    "remediated_vulnerabilities": 266,
     "dismissed_hypotheses": 191
   },
   "targets": [
@@ -2318,12 +2318,17 @@
       "trust_boundary": "client_ui_render",
       "vectors_checked": [
         "pdf_generator_untrusted_html_injection",
+        "cover_image_stored_dom_xss",
+        "url_scheme_validation",
+        "html_attribute_escaping",
         "event_bubbling_penetration",
         "leaving_trip_spinner_leak"
       ],
-      "status": "SECURE",
-      "last_checked_commit": "HEAD",
-      "validator_details": "Physical Sentinel subagent verified: TripList acts as pure UI presentation container delegating to pdf-generator with try-catch toast boundaries; all 6 core capabilities intact."
+      "status": "REMEDIATED",
+      "last_checked_commit": "8d933d7",
+      "remediated_at": "2026-12-07T03:47:07Z",
+      "resolution": "Enforced in frontend/lib/pdf-generator.ts (sanitizePdfImageUrl + escapeHtml) and frontend/__tests__/pdf-generator-cover-xss-sentinel.test.ts",
+      "validator_details": "Re-evaluated from prior SECURE entry: TripList delegates PDF export to frontend/lib/pdf-generator.ts where createCoverContainer() interpolated data.coverImage directly into container.innerHTML without URL scheme checks or HTML escaping (Stored DOM XSS). Remediated by adding sanitizePdfImageUrl() (strict http(s)://, raw length <=2048 checked before scanning, ASCII-space-only trimming, RFC 1123/IPv6 host check with single ASCII trailing root-dot support, canonical port 1..65535 without leading zeros, rejecting control chars, lone UTF-16 surrogates, BOM, quotes, angle brackets, backslashes, Unicode/internal whitespace, userinfo @, and multi-trailing-dot hosts) combined with escapeHtml() on <img src>, plus defense-in-depth escapeHtml(String(dayData.day ?? '')) and own-property CATEGORY_ICONS lookup in createDayContainer()."
     },
     {
       "id": "frontend/app/globals.css:tabiji_brand_tokens",
@@ -2718,11 +2723,15 @@
       "trust_boundary": "client_to_backend_api",
       "vectors_checked": [
         "schema_validation",
-        "null_type_handling"
+        "null_type_handling",
+        "cover_image_url_scheme_validation",
+        "xss_attribute_breakout_and_authority_confusion"
       ],
-      "status": "SECURE",
-      "last_checked_commit": "HEAD",
-      "validator_details": "Patched: SaveItineraryRequest now accepts Optional[str] = None cover_image; UpdateCoverRequest accepts Optional[str] = None."
+      "status": "REMEDIATED",
+      "last_checked_commit": "8d933d7",
+      "remediated_at": "2026-12-07T03:47:07Z",
+      "resolution": "Enforced in backend/models/base.py (validate_cover_image_url), backend/routers/trips.py (_resolve_validated_cover_image), and backend/tests/test_cover_image_xss_validation_sentinel.py",
+      "validator_details": "Re-evaluated from prior SECURE entry: SaveItineraryRequest, CreateManualTripRequest, and UpdateCoverRequest previously accepted arbitrary non-empty strings for cover_image without URL scheme validation. Remediated via shared validate_cover_image_url() field_validator across all three models (strict http:// or https://, raw length <=2048 checked before scanning, ASCII-space-only trimming, RFC 1123/IDNA/unscoped IP host check rejecting IPv6 zone IDs and bracket/IP-version mismatch, canonical port 1..65535 check, rejecting control chars, lone UTF-16 surrogates, BOM, quotes, angle brackets, backslashes, Unicode/internal whitespace, and userinfo @; normalizing None/empty/ASCII-spaces to None) plus handler-level _resolve_validated_cover_image() defense-in-depth in backend/routers/trips.py (create_manual_trip, update_trip_cover, and save_itinerary before external geocode healing)."
     },
     {
       "id": "backend/routers/trips.py:update_trip_cover",
@@ -6596,6 +6605,72 @@
       "validator_details": "Post-Patch R1 & R2 verified DISMISSED by independent runner.py --mode fast (agy.exe --sandbox) + test_wave5_live_telemetry_hardening_sentinel.py: try/finally covers event:start through stream completion/disconnect, emits strict RFC-8259 single-line JSON (allow_nan=False, zero api_key or raw user message text), preserves initial first_token_ttft_ms across event:reset, avoids off-by-one fallback_count on final model failure, cancels unfinished and unconditionally gathers completed geo_task (retrieving exceptions and preserving geo_ms/search_ms on mid-search disconnect), and /api/ai/test-key enforces 3.0s/model with 8.5s overall monotonic deadline across [DAILY_ROUTING[0], gemini-3.1-flash-lite, *WORKHORSE_ROUTING].",
       "audited_at": "2026-12-06T15:00:00Z",
       "resolution": "docs/security/history/patches/patch_candidate_wave5_2026-12-06.diff"
+    },
+    {
+      "id": "backend/main.py:codeql_175_chat_stream_summary_api_key_present",
+      "target_type": "backend_api_route",
+      "trust_boundary": "internal_telemetry_logging",
+      "vectors_checked": [
+        "codeql_175_py_clear_text_logging_sensitive_data"
+      ],
+      "status": "DISMISSED",
+      "last_checked_commit": "8d933d7",
+      "audited_at": "2026-12-07T03:42:00Z",
+      "resolution": "GitHub CodeQL alert #175 dismissed as false positive (api_key_present key name retained)",
+      "validator_details": "Verified via SARIF analysis 2330479671 and backend/main.py:1745,2981-2983: all 4 taint flows originate at ControlFlowNode for bool() (`api_key_present = bool(isinstance(api_key, str) and api_key.strip())`). Only boolean True/False is logged in summary_payload at L2983; zero secret material is emitted."
+    },
+    {
+      "id": "backend/tests/test_wave5_live_telemetry_hardening_sentinel.py:codeql_176_wiki_mock_uri_assertion",
+      "target_type": "backend_test_suite",
+      "trust_boundary": "test_only_fixture",
+      "vectors_checked": [
+        "codeql_176_py_incomplete_url_substring_sanitization"
+      ],
+      "status": "DISMISSED",
+      "last_checked_commit": "8d933d7",
+      "audited_at": "2026-12-07T03:42:00Z",
+      "resolution": "GitHub CodeQL alert #176 dismissed as used in tests",
+      "validator_details": "Verified at backend/tests/test_wave5_live_telemetry_hardening_sentinel.py:200,216: substring check `'zh.wikipedia.org' in ev` asserts presence of a hardcoded mock fixture URI inside stream_chat_generator SSE events; not a production URL sanitization guard."
+    },
+    {
+      "id": "frontend/package-lock.json:dependabot_125_126_dompurify_3_5_1",
+      "target_type": "frontend_supply_chain",
+      "trust_boundary": "dependency_resolution",
+      "vectors_checked": [
+        "dependabot_125_dompurify_safe_for_templates_bypass",
+        "dependabot_126_dompurify_nested_form_template_bypass"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "beef1a5",
+      "remediated_at": "2026-12-07T03:41:46Z",
+      "resolution": "Merged GitHub Dependabot PR #44 (commit beef1a5da6df3c7a3e6766e9f25632f2849857bb): dompurify 3.4.17 -> 3.5.1 in frontend/package.json and frontend/package-lock.json",
+      "validator_details": "Verified zero unrelated package downgrades in PR #44 diff and confirmed GitHub Dependabot alerts #125 and #126 transitioned to state=fixed at 2026-12-07T03:41:56Z with CI green."
+    },
+    {
+      "id": "frontend/package-lock.json:dependabot_127_minimatch_11_0_10",
+      "target_type": "frontend_supply_chain",
+      "trust_boundary": "dependency_resolution",
+      "vectors_checked": [
+        "dependabot_127_minimatch_proto_key_cache_bypass"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "fc5508d",
+      "remediated_at": "2026-12-07T03:46:59Z",
+      "resolution": "Rebased and merged GitHub Dependabot PR #45 (commit fc5508d716921fd91cdd29b0456daddab500b67f): minimatch 11.0.9 -> 11.0.10 in frontend/package-lock.json",
+      "validator_details": "Verified rebased PR #45 (head ab197eb1f3ed67208a197708c1bdf40a46fd4def) passed all CI checks (Agent Meltdown Defense, Frontend Quality Checks, Backend Quality Checks, Vercel) and updated both 11.0.9 lockfile entries without downgrades; confirmed GitHub Dependabot alert #127 transitioned to state=fixed at 2026-12-07T03:47:07Z."
+    },
+    {
+      "id": "backend/.dockerignore:exclude_tests_dir",
+      "target_type": "container_build_hygiene",
+      "trust_boundary": "build_context_to_cloud_run_image",
+      "vectors_checked": [
+        "test_suite_packaged_into_production_image"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "8d933d7",
+      "remediated_at": "2026-12-07T03:47:07Z",
+      "resolution": "Added tests/ to backend/.dockerignore and regression check in backend/tests/test_cover_image_xss_validation_sentinel.py",
+      "validator_details": "Excluded backend/tests/ from Docker build context so COPY . . in backend/Dockerfile omits test suites and fixtures from the Cloud Run production container image."
     }
   ],
   "known_design_intents": {

@@ -3,8 +3,95 @@ Pydantic Models for Ryan Travel API
 Extracted from main.py for better code organization
 V23.1 Strict Financial Standard
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any, Literal
+from urllib.parse import urlparse
+import ipaddress
+import re
+
+
+_MAX_COVER_IMAGE_URL_LENGTH = 2048
+_UNSAFE_COVER_IMAGE_CHARS = frozenset(('\\', '"', "'", '<', '>', '\ufeff'))
+_SAFE_COVER_DNS_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+
+def validate_cover_image_url(value: Optional[str]) -> Optional[str]:
+    """Validate optional trip cover_image URL (strictly http:// or https://, XSS/authority safe)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("cover_image must be a string")
+    if len(value) > _MAX_COVER_IMAGE_URL_LENGTH:
+        raise ValueError("cover_image URL exceeds maximum length of 2048 characters")
+    if any(
+        ord(ch) < 32
+        or 127 <= ord(ch) <= 159
+        or 0xD800 <= ord(ch) <= 0xDFFF
+        or ch in _UNSAFE_COVER_IMAGE_CHARS
+        for ch in value
+    ):
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    cleaned = value.strip(" ")
+    if not cleaned:
+        return None
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+    if not cleaned.lower().startswith(("http://", "https://")):
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    try:
+        parsed = urlparse(cleaned)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("cover_image must be a valid http:// or https:// URL") from exc
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+    if port is not None and (port < 1 or port > 65535):
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    netloc = parsed.netloc or ""
+    if parsed.username is not None or parsed.password is not None or "@" in netloc:
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    raw_host = (parsed.hostname or "").lower()
+    if not raw_host:
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    is_bracketed_ipv6 = netloc.startswith("[")
+    expected_host_part = f"[{raw_host}]" if is_bracketed_ipv6 else raw_host
+    expected_netloc = expected_host_part if port is None else f"{expected_host_part}:{port}"
+    if netloc.lower() != expected_netloc:
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    clean_host = raw_host[:-1] if raw_host.endswith(".") else raw_host
+    if not clean_host or clean_host.startswith(".") or clean_host.endswith(".") or ".." in clean_host:
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+    if "%" in clean_host:
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    try:
+        parsed_ip = ipaddress.ip_address(clean_host)
+    except ValueError:
+        if is_bracketed_ipv6 or ":" in clean_host:
+            raise ValueError("cover_image must be a valid http:// or https:// URL")
+    else:
+        if is_bracketed_ipv6 != (parsed_ip.version == 6) or getattr(parsed_ip, "scope_id", None) is not None:
+            raise ValueError("cover_image must be a valid http:// or https:// URL")
+        return cleaned
+
+    try:
+        ascii_host = clean_host if clean_host.isascii() else clean_host.encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise ValueError("cover_image must be a valid http:// or https:// URL") from exc
+
+    if len(ascii_host) > 253 or not _SAFE_COVER_DNS_HOST_RE.fullmatch(ascii_host):
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+
+    return cleaned
 
 
 # === 基本請求模型 ===
@@ -266,6 +353,11 @@ class SaveItineraryRequest(BaseModel):
     public_id: Optional[str] = None
     currency: Optional[str] = "TWD"
 
+    @field_validator("cover_image")
+    @classmethod
+    def _validate_cover_image(cls, v: Optional[str]) -> Optional[str]:
+        return validate_cover_image_url(v)
+
 
 class JoinTripRequest(BaseModel):
     """加入行程請求"""
@@ -282,6 +374,11 @@ class CreateManualTripRequest(BaseModel):
     creator_name: str
     user_id: str
     cover_image: Optional[str] = None
+
+    @field_validator("cover_image")
+    @classmethod
+    def _validate_cover_image(cls, v: Optional[str]) -> Optional[str]:
+        return validate_cover_image_url(v)
 
 
 class UpdateItemRequest(BaseModel):
@@ -393,6 +490,11 @@ class CloneTripRequest(BaseModel):
 class UpdateCoverRequest(BaseModel):
     """更新封面圖請求"""
     cover_image: Optional[str] = None
+
+    @field_validator("cover_image")
+    @classmethod
+    def _validate_cover_image(cls, v: Optional[str]) -> Optional[str]:
+        return validate_cover_image_url(v)
 
 
 class UpdateLocationRequest(BaseModel):
