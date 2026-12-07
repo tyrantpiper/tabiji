@@ -130,8 +130,8 @@ async def test_get_verified_user_fast_fails_non_jwt_shape_before_decode_and_supa
         ),
         pytest.param(
             f"{_b64url_json({'alg': 'RS256', 'typ': 'JWT'})}."
-            f"{base64.urlsafe_b64encode(b'{\"a\":' + b'[' * 5000 + b']' * 5000 + b'}').rstrip(b'=').decode('ascii')}."
-            "sig",
+            + base64.urlsafe_b64encode(b'{"a":' + b"[" * 5000 + b"]" * 5000 + b"}").rstrip(b"=").decode("ascii")
+            + ".sig",
             id="deeply_nested_json_recursion_guard",
         ),
     ],
