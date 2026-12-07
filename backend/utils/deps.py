@@ -1,3 +1,4 @@
+import base64
 import os
 import re
 import threading
@@ -61,7 +62,45 @@ UUID_V4_REGEX = re.compile(
 # RFC 7515 compact JWS: strictly three non-empty unpadded base64url segments (linear O(n), no backtracking)
 _COMPACT_JWS_RE = re.compile(r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\Z')
 _MAX_COMPACT_JWS_LENGTH = 16384
+_MAX_JWT_JSON_DEPTH = 32
 _LOCAL_JWT_ISSUERS = frozenset({"tabiji-core", "tabiji-oauth-code"})
+
+
+def _b64url_decode_segment(segment: str) -> Optional[bytes]:
+    """Decode an unpadded base64url JWS segment, returning None on invalid length/padding."""
+    rem = len(segment) % 4
+    if rem == 1:
+        return None
+    padded = segment if rem == 0 else f"{segment}{'=' * (4 - rem)}"
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        return None
+
+
+def _json_nesting_exceeds(raw: bytes, max_depth: int = _MAX_JWT_JSON_DEPTH) -> bool:
+    """Linear O(n) UTF-8-safe JSON container nesting depth check (respects quoted strings & escapes)."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for b in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif b == 0x5C:  # '\\'
+                escaped = True
+            elif b == 0x22:  # '"'
+                in_string = False
+        elif b == 0x22:  # '"'
+            in_string = True
+        elif b in (0x7B, 0x5B):  # '{', '['
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif b in (0x7D, 0x5D):  # '}', ']'
+            if depth > 0:
+                depth -= 1
+    return False
 
 
 def get_session_secret() -> str:
@@ -219,6 +258,12 @@ async def get_verified_user(
         or not _COMPACT_JWS_RE.match(token)
     ):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+    # 🛡️ 跨 Python 版本（含 3.14 放寬 C-stack 遞迴限制）之 O(n) JSON 巢狀深度守衛，避免深層陣列/物件消耗 GC 並穿透至 Supabase Auth
+    header_seg, payload_seg, _ = token.split(".", 2)
+    for _seg in (header_seg, payload_seg):
+        _raw = _b64url_decode_segment(_seg)
+        if _raw is not None and _json_nesting_exceeds(_raw):
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
     secret = get_session_secret()
 
     # 1. 本地高速記憶體驗證 (0.05ms)

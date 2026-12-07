@@ -248,15 +248,87 @@ async def test_get_verified_user_benign_local_and_external_jwt_paths(monkeypatch
 
     # 4. External RS256 3-segment JWT (e.g. Supabase GoTrue OAuth) -> delegates to supabase.auth.get_user
     uid_ext = str(uuid.uuid4())
+    ext_sig = base64.urlsafe_b64encode(b"synthetic-rsa-signature-bytes").rstrip(b"=").decode("ascii")
     ext_rs256_jwt = (
         f"{_b64url_json({'alg': 'RS256', 'typ': 'JWT'})}."
         f"{_b64url_json({'sub': uid_ext, 'iss': 'https://example.supabase.co/auth/v1', 'exp': now + 3600})}."
-        "synthetic_rsa_signature_segment"
+        f"{ext_sig}"
     )
     mock_sb.auth.get_user.return_value = SimpleNamespace(user=SimpleNamespace(id=uid_ext))
     resolved = await deps.get_verified_user(request=mock_request, auth_header=f"Bearer {ext_rs256_jwt}")
     assert resolved == uid_ext
     mock_sb.auth.get_user.assert_called_once_with(ext_rs256_jwt)
+
+
+@pytest.mark.asyncio
+async def test_get_verified_user_enforces_deterministic_json_nesting_depth_guard(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Mantis Block G: deterministic O(n) depth guard rejects >32 nesting across Python 3.11-3.14+ without harming benign strings."""
+    mock_sb = MagicMock()
+    mock_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(supabase=mock_sb)))
+    sig = base64.urlsafe_b64encode(b"canonical-rs256-sig").rstrip(b"=").decode("ascii")
+    rs256_hdr = _b64url_json({"alg": "RS256", "typ": "JWT"})
+    max_depth = deps._MAX_JWT_JSON_DEPTH
+
+    # Exploit: header or payload exceeding max_depth (33 & 5001) fast-fails BEFORE jwt.decode and Supabase
+    over_nested_payload = (
+        base64.urlsafe_b64encode(b'{"a":' + b"[" * max_depth + b"]" * max_depth + b"}")
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    over_nested_header = (
+        base64.urlsafe_b64encode(b'{"alg":"RS256","x":' + b"[" * max_depth + b"]" * max_depth + b"}")
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    deep_5k_payload = (
+        base64.urlsafe_b64encode(b'{"a":' + b"[" * 5000 + b"]" * 5000 + b"}")
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    decode_spy = MagicMock(side_effect=AssertionError("jwt.decode must not run when JSON nesting exceeds max_depth"))
+    monkeypatch.setattr(deps.jwt, "decode", decode_spy)
+    for bad_jwt in (
+        f"{rs256_hdr}.{over_nested_payload}.{sig}",
+        f"{over_nested_header}.{_b64url_json({'sub': '1'})}.{sig}",
+        f"{rs256_hdr}.{deep_5k_payload}.{sig}",
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await deps.get_verified_user(request=mock_request, auth_header=f"Bearer {bad_jwt}")
+        assert exc_info.value.status_code == 401
+    decode_spy.assert_not_called()
+    mock_sb.auth.get_user.assert_not_called()
+
+    # Restore jwt.decode for benign controls
+    monkeypatch.undo()
+    uid_ext = str(uuid.uuid4())
+    mock_sb.auth.get_user.return_value = SimpleNamespace(user=SimpleNamespace(id=uid_ext))
+
+    # Benign 1: exact boundary nesting depth (1 outer object + 31 nested arrays == 32) passes to Supabase
+    boundary_payload = (
+        base64.urlsafe_b64encode(b'{"a":' + b"[" * (max_depth - 1) + b"]" * (max_depth - 1) + b"}")
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    boundary_jwt = f"{rs256_hdr}.{boundary_payload}.{sig}"
+    assert await deps.get_verified_user(request=mock_request, auth_header=f"Bearer {boundary_jwt}") == uid_ext
+
+    # Benign 2: brackets, escaped quotes, trailing escaped backslash, and CJK UTF-8 inside JSON string values
+    tricky_payload = _b64url_json(
+        {
+            "sub": uid_ext,
+            "iss": "https://example.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+            "user_metadata": {
+                "nickname": "東京旅途\\",
+                "bio": '"quoted" ' + ("[{]}" * 40),
+            },
+        }
+    )
+    tricky_jwt = f"{rs256_hdr}.{tricky_payload}.{sig}"
+    assert await deps.get_verified_user(request=mock_request, auth_header=f"Bearer {tricky_jwt}") == uid_ext
+    assert mock_sb.auth.get_user.call_count == 2
 
 
 def test_conftest_isolates_prod_supabase_and_cf_env_against_dotenv(tmp_path):
