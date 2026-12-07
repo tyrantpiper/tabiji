@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-07T03:47:07Z",
+  "last_audit_date": "2026-12-07T06:20:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
     "total_targets": 510,
@@ -2325,10 +2325,10 @@
         "leaving_trip_spinner_leak"
       ],
       "status": "REMEDIATED",
-      "last_checked_commit": "8d933d7",
-      "remediated_at": "2026-12-07T03:47:07Z",
+      "last_checked_commit": "2eb3061",
+      "remediated_at": "2026-12-07T06:20:00Z",
       "resolution": "Enforced in frontend/lib/pdf-generator.ts (sanitizePdfImageUrl + escapeHtml) and frontend/__tests__/pdf-generator-cover-xss-sentinel.test.ts",
-      "validator_details": "Re-evaluated from prior SECURE entry: TripList delegates PDF export to frontend/lib/pdf-generator.ts where createCoverContainer() interpolated data.coverImage directly into container.innerHTML without URL scheme checks or HTML escaping (Stored DOM XSS). Remediated by adding sanitizePdfImageUrl() (strict http(s)://, raw length <=2048 checked before scanning, ASCII-space-only trimming, RFC 1123/IPv6 host check with single ASCII trailing root-dot support, canonical port 1..65535 without leading zeros, rejecting control chars, lone UTF-16 surrogates, BOM, quotes, angle brackets, backslashes, Unicode/internal whitespace, userinfo @, and multi-trailing-dot hosts) combined with escapeHtml() on <img src>, plus defense-in-depth escapeHtml(String(dayData.day ?? '')) and own-property CATEGORY_ICONS lookup in createDayContainer()."
+      "validator_details": "Re-evaluated from prior SECURE entry: TripList delegates PDF export to frontend/lib/pdf-generator.ts where createCoverContainer() interpolated data.coverImage directly into container.innerHTML without URL scheme checks or HTML escaping (Stored DOM XSS). Remediated by adding sanitizePdfImageUrl() (strict http(s)://, raw length <=2048 checked before scanning, ASCII-space-only trimming, RFC 1123/canonical IPv4/IPv6 host check with single ASCII trailing root-dot support for DNS only, canonical port 1..65535 without leading zeros, rejecting control chars, lone UTF-16 surrogates, BOM, quotes, angle brackets, backslashes, Unicode/internal whitespace, userinfo @, percent-encoded hosts, invisible format chars U+00AD/U+200B-U+200D, non-canonical/numeric/hex IPv4 obfuscations, trailing-dot IP literals, and multi-trailing-dot hosts) combined with escapeHtml() on <img src>, plus defense-in-depth escapeHtml(String(dayData.day ?? '')) and own-property CATEGORY_ICONS lookup in createDayContainer()."
     },
     {
       "id": "frontend/app/globals.css:tabiji_brand_tokens",
@@ -2728,10 +2728,10 @@
         "xss_attribute_breakout_and_authority_confusion"
       ],
       "status": "REMEDIATED",
-      "last_checked_commit": "8d933d7",
-      "remediated_at": "2026-12-07T03:47:07Z",
-      "resolution": "Enforced in backend/models/base.py (validate_cover_image_url), backend/routers/trips.py (_resolve_validated_cover_image), and backend/tests/test_cover_image_xss_validation_sentinel.py",
-      "validator_details": "Re-evaluated from prior SECURE entry: SaveItineraryRequest, CreateManualTripRequest, and UpdateCoverRequest previously accepted arbitrary non-empty strings for cover_image without URL scheme validation. Remediated via shared validate_cover_image_url() field_validator across all three models (strict http:// or https://, raw length <=2048 checked before scanning, ASCII-space-only trimming, RFC 1123/IDNA/unscoped IP host check rejecting IPv6 zone IDs and bracket/IP-version mismatch, canonical port 1..65535 check, rejecting control chars, lone UTF-16 surrogates, BOM, quotes, angle brackets, backslashes, Unicode/internal whitespace, and userinfo @; normalizing None/empty/ASCII-spaces to None) plus handler-level _resolve_validated_cover_image() defense-in-depth in backend/routers/trips.py (create_manual_trip, update_trip_cover, and save_itinerary before external geocode healing)."
+      "last_checked_commit": "2eb3061",
+      "remediated_at": "2026-12-07T06:20:00Z",
+      "resolution": "Enforced in backend/models/base.py (validate_cover_image_url), backend/routers/trips.py (_resolve_validated_cover_image), backend/main.py (request_validation_exception_handler), and backend/tests/test_cover_image_xss_validation_sentinel.py",
+      "validator_details": "Re-evaluated from prior SECURE entry: SaveItineraryRequest, CreateManualTripRequest, and UpdateCoverRequest previously accepted arbitrary non-empty strings for cover_image without URL scheme validation. Remediated via shared validate_cover_image_url() field_validator across all three models (strict http:// or https://, raw length <=2048 checked before scanning, ASCII-space-only trimming, RFC 1123/IDNA/unscoped canonical IP host check rejecting IPv6 zone IDs, bracket/IP-version mismatch, trailing-dot IP literals, percent-encoded hosts, invisible format chars U+00AD/U+200B-U+200D, and non-canonical numeric/hex final labels such as integer/octal/hex/shorthand/overflow IPv4, canonical port 1..65535 check, rejecting control chars, lone UTF-16 surrogates, BOM, quotes, angle brackets, backslashes, Unicode/internal whitespace, and userinfo @; normalizing None/empty/ASCII-spaces to None), handler-level _resolve_validated_cover_image() defense-in-depth in backend/routers/trips.py, and custom RequestValidationError handler in backend/main.py sanitizing lone surrogates/bytes/non-finite floats/deep nesting so malformed JSON always returns HTTP 422 with CORS and security headers intact instead of HTTP 500."
     },
     {
       "id": "backend/routers/trips.py:update_trip_cover",

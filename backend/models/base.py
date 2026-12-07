@@ -12,9 +12,11 @@ import re
 
 _MAX_COVER_IMAGE_URL_LENGTH = 2048
 _UNSAFE_COVER_IMAGE_CHARS = frozenset(('\\', '"', "'", '<', '>', '\ufeff'))
+_INVISIBLE_COVER_HOST_CHARS = frozenset(('\u00ad', '\u200b', '\u200c', '\u200d'))
 _SAFE_COVER_DNS_HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
 )
+_NUMERIC_OR_HEX_LABEL_RE = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
 
 
 def validate_cover_image_url(value: Optional[str]) -> Optional[str]:
@@ -70,7 +72,7 @@ def validate_cover_image_url(value: Optional[str]) -> Optional[str]:
     clean_host = raw_host[:-1] if raw_host.endswith(".") else raw_host
     if not clean_host or clean_host.startswith(".") or clean_host.endswith(".") or ".." in clean_host:
         raise ValueError("cover_image must be a valid http:// or https:// URL")
-    if "%" in clean_host:
+    if "%" in clean_host or any(ch in _INVISIBLE_COVER_HOST_CHARS for ch in clean_host):
         raise ValueError("cover_image must be a valid http:// or https:// URL")
 
     try:
@@ -79,7 +81,11 @@ def validate_cover_image_url(value: Optional[str]) -> Optional[str]:
         if is_bracketed_ipv6 or ":" in clean_host:
             raise ValueError("cover_image must be a valid http:// or https:// URL")
     else:
-        if is_bracketed_ipv6 != (parsed_ip.version == 6) or getattr(parsed_ip, "scope_id", None) is not None:
+        if (
+            raw_host.endswith(".")
+            or is_bracketed_ipv6 != (parsed_ip.version == 6)
+            or getattr(parsed_ip, "scope_id", None) is not None
+        ):
             raise ValueError("cover_image must be a valid http:// or https:// URL")
         return cleaned
 
@@ -89,6 +95,8 @@ def validate_cover_image_url(value: Optional[str]) -> Optional[str]:
         raise ValueError("cover_image must be a valid http:// or https:// URL") from exc
 
     if len(ascii_host) > 253 or not _SAFE_COVER_DNS_HOST_RE.fullmatch(ascii_host):
+        raise ValueError("cover_image must be a valid http:// or https:// URL")
+    if _NUMERIC_OR_HEX_LABEL_RE.fullmatch(ascii_host.rsplit(".", 1)[-1]):
         raise ValueError("cover_image must be a valid http:// or https:// URL")
 
     return cleaned

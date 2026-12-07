@@ -43,6 +43,8 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from utils.limiter import limiter
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from dotenv import load_dotenv
@@ -346,6 +348,45 @@ app = FastAPI(
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+def _sanitize_validation_value(value: Any, _depth: int = 0) -> Any:
+    """Recursively sanitize FastAPI RequestValidationError payloads for strict RFC-8259 UTF-8 JSON."""
+    if _depth > 32:
+        return "<truncated>"
+    if isinstance(value, str):
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).decode("utf-8", errors="replace")
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {
+            (
+                k.encode("utf-8", errors="replace").decode("utf-8")
+                if isinstance(k, str)
+                else str(k).encode("utf-8", errors="replace").decode("utf-8")
+            ): _sanitize_validation_value(v, _depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple, set)):
+        return [_sanitize_validation_value(item, _depth + 1) for item in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
+    """Ensure malformed inputs (e.g. lone UTF-16 surrogates, non-finite floats) return 422 with CORS/security headers instead of 500."""
+    pre_sanitized = _sanitize_validation_value(exc.errors())
+    encoded = jsonable_encoder(
+        pre_sanitized,
+        custom_encoder={
+            bytes: lambda v: v.decode("utf-8", errors="replace"),
+            float: lambda v: str(v) if not math.isfinite(v) else v,
+        },
+    )
+    return JSONResponse(status_code=422, content={"detail": _sanitize_validation_value(encoded)})
+
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):

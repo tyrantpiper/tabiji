@@ -90,6 +90,27 @@ describe('Security Sentinel: PDF Generator coverImage Stored DOM XSS Defense', (
             'https://evil.com\u3002/cover.jpg',
             'https://evil.com\uff0e/cover.jpg',
             'https://evil.com\uff61/cover.jpg',
+            'https://1.2.3.256/cover.jpg',
+            'https://999.999.999.999/cover.jpg',
+            'https://08.0.0.1/cover.jpg',
+            'https://0177.0.0.1/cover.jpg',
+            'https://2130706433/cover.jpg',
+            'https://0x7f000001/cover.jpg',
+            'https://0x/cover.jpg',
+            'https://127.1/cover.jpg',
+            'https://1.2.3.4.5/cover.jpg',
+            'https://1.2.3.4./cover.jpg',
+            'https://1.2.3\u30024/cover.jpg',
+            'https://\uff11.\uff12.\uff13.\uff14/cover.jpg',
+            'https://example.123/cover.jpg',
+            'https://example.0x/cover.jpg',
+            'https://example.0x1/cover.jpg',
+            'https://example%2ecom/cover.jpg',
+            'https://ex%61mple.com/cover.jpg',
+            'https://foo\u200dbar.com/cover.jpg',
+            'https://foo\u200cbar.com/cover.jpg',
+            'https://\u200bexample.com/cover.jpg',
+            'https://ex\u00adample.com/cover.jpg',
             'https://-evil.com/cover.jpg',
             'https://evil-.com/cover.jpg',
             'https://evil!host/cover.jpg',
@@ -146,6 +167,10 @@ describe('Security Sentinel: PDF Generator coverImage Stored DOM XSS Defense', (
                 'https://example.com/img@2x.png?a=1&b=a@b'
             )
             expect(sanitizePdfImageUrl('https://example.com./cover.jpg')).toBe('https://example.com./cover.jpg')
+            expect(sanitizePdfImageUrl('https://1.2.3.4/cover.jpg')).toBe('https://1.2.3.4/cover.jpg')
+            expect(sanitizePdfImageUrl('https://123.example.com/cover.jpg')).toBe('https://123.example.com/cover.jpg')
+            expect(sanitizePdfImageUrl('https://example.123a/cover.jpg')).toBe('https://example.123a/cover.jpg')
+            expect(sanitizePdfImageUrl('https://example.0xg/cover.jpg')).toBe('https://example.0xg/cover.jpg')
             expect(sanitizePdfImageUrl('https://example.com:443/cover.jpg')).toBe('https://example.com/cover.jpg')
             expect(sanitizePdfImageUrl('https://example.com:65535/cover.jpg')).toBe(
                 'https://example.com:65535/cover.jpg'

@@ -144,6 +144,9 @@ const MAX_COVER_URL_LENGTH = 2048
 const SAFE_COVER_DNS_HOST_RE =
     /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
 const CANONICAL_PORT_RE = /^[1-9][0-9]{0,4}$/
+const INVISIBLE_COVER_HOST_RE = /[\u00ad\u200b-\u200d]/
+const CANONICAL_IPV4_RE = /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/
+const NUMERIC_OR_HEX_LABEL_RE = /^(?:[0-9]+|0[xX][0-9a-fA-F]*)$/
 
 function hasUnsafeCoverUrlChars(value: string): boolean {
     for (let i = 0; i < value.length; i++) {
@@ -214,7 +217,7 @@ export function sanitizePdfImageUrl(raw?: string | null): string | null {
         }
     }
 
-    if (!rawHostPart) return null
+    if (!rawHostPart || rawHostPart.includes("%") || INVISIBLE_COVER_HOST_RE.test(rawHostPart)) return null
     if (rawPortPart !== null) {
         if (!CANONICAL_PORT_RE.test(rawPortPart)) return null
         const portNum = Number(rawPortPart)
@@ -234,6 +237,14 @@ export function sanitizePdfImageUrl(raw?: string | null): string | null {
                 ? parsed.hostname.slice(0, -1)
                 : parsed.hostname
         if (!cleanHost || cleanHost.length > 253 || !SAFE_COVER_DNS_HOST_RE.test(cleanHost)) return null
+        const rawCleanHost = rawHostPart.endsWith(".") ? rawHostPart.slice(0, -1) : rawHostPart
+        const rawLastLabel = rawCleanHost.split(/[.\u3002\uff0e\uff61]/).pop() ?? ""
+        const cleanLastLabel = cleanHost.split(".").pop() ?? ""
+        if (NUMERIC_OR_HEX_LABEL_RE.test(rawLastLabel) || NUMERIC_OR_HEX_LABEL_RE.test(cleanLastLabel)) {
+            if (rawHostPart.endsWith(".") || !CANONICAL_IPV4_RE.test(rawHostPart) || parsed.hostname !== rawHostPart) {
+                return null
+            }
+        }
         return parsed.href
     } catch {
         return null

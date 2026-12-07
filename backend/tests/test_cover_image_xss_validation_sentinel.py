@@ -103,6 +103,27 @@ MALICIOUS_COVER_URLS = [
     "https://evil.com\u3002/cover.jpg",
     "https://evil.com\uff0e/cover.jpg",
     "https://evil.com\uff61/cover.jpg",
+    "https://1.2.3.256/cover.jpg",
+    "https://999.999.999.999/cover.jpg",
+    "https://08.0.0.1/cover.jpg",
+    "https://0177.0.0.1/cover.jpg",
+    "https://2130706433/cover.jpg",
+    "https://0x7f000001/cover.jpg",
+    "https://0x/cover.jpg",
+    "https://127.1/cover.jpg",
+    "https://1.2.3.4.5/cover.jpg",
+    "https://1.2.3.4./cover.jpg",
+    "https://1.2.3\u30024/cover.jpg",
+    "https://\uff11.\uff12.\uff13.\uff14/cover.jpg",
+    "https://example.123/cover.jpg",
+    "https://example.0x/cover.jpg",
+    "https://example.0x1/cover.jpg",
+    "https://example%2ecom/cover.jpg",
+    "https://ex%61mple.com/cover.jpg",
+    "https://foo\u200dbar.com/cover.jpg",
+    "https://foo\u200cbar.com/cover.jpg",
+    "https://\u200bexample.com/cover.jpg",
+    "https://ex\u00adample.com/cover.jpg",
     "https://example.com/\ud800.jpg",
     "https://example.com/\udfff.jpg",
     "https://",
@@ -160,6 +181,18 @@ BENIGN_COVER_URLS = [
     (
         "https://example.com./cover.jpg",
         "https://example.com./cover.jpg",
+    ),
+    (
+        "https://123.example.com/cover.jpg",
+        "https://123.example.com/cover.jpg",
+    ),
+    (
+        "https://example.123a/cover.jpg",
+        "https://example.123a/cover.jpg",
+    ),
+    (
+        "https://example.0xg/cover.jpg",
+        "https://example.0xg/cover.jpg",
     ),
     (
         "https://example.com/🗼.jpg",
@@ -454,17 +487,61 @@ async def test_exploit_direct_handler_save_itinerary_rejects_unvalidated_model_c
     sb.table().insert.assert_not_called()
 
 
-def test_exploit_lone_surrogate_cover_rejected_before_db_write(mock_supabase):
+def test_exploit_lone_surrogate_and_non_finite_json_return_422_with_cors_headers(mock_supabase):
     app.dependency_overrides[get_supabase] = lambda: mock_supabase
     app.dependency_overrides[get_verified_user] = lambda: "00000000-0000-4000-8000-000000000001"
-    test_client = TestClient(app, raise_server_exceptions=False)
+    test_client = TestClient(app)
+    origin = "https://travel-pwa-five.vercel.app"
+    headers = {"Content-Type": "application/json", "Origin": origin}
     try:
-        res = test_client.patch(
-            "/api/trips/trip-1/cover",
-            content=b'{"cover_image": "https://example.com/\\ud800.jpg"}',
-            headers={"Content-Type": "application/json"},
+        for raw_body in (
+            b'{"cover_image": "https://example.com/\\ud800.jpg"}',
+            b'{"cover_image": "https://example.com/\\udfff.jpg"}',
+            b'{"cover_image": ["\\ud800"]}',
+            b'{"cover_image": {"\\ud800": 1}}',
+            b'{"cover_image": NaN}',
+            b'{"cover_image": Infinity}',
+            b'{"cover_image": -Infinity}',
+        ):
+            res = test_client.patch("/api/trips/trip-1/cover", content=raw_body, headers=headers)
+            assert res.status_code == 422, f"Expected 422 for {raw_body!r}, got {res.status_code}: {res.text}"
+            assert res.headers.get("access-control-allow-origin") == origin
+            assert res.headers.get("x-content-type-options") == "nosniff"
+            payload = res.json()
+            assert isinstance(payload.get("detail"), list) and len(payload["detail"]) >= 1
+            assert payload["detail"][0]["loc"][-1] == "cover_image"
+
+        # Also verify create-manual and save-itinerary return strict 422 on lone surrogate
+        res_manual = test_client.post(
+            "/api/trips/create-manual",
+            content=(
+                b'{"title":"Tokyo","start_date":"2026-10-15","end_date":"2026-10-19",'
+                b'"creator_name":"Ryan","user_id":"00000000-0000-4000-8000-000000000001",'
+                b'"cover_image":"https://example.com/\\ud800.jpg"}'
+            ),
+            headers=headers,
         )
-        assert res.status_code >= 400
+        assert res_manual.status_code == 422
+        assert res_manual.headers.get("access-control-allow-origin") == origin
+
+        res_save = test_client.post(
+            "/api/trips/save-itinerary",
+            content=(
+                b'{"title":"Tokyo","creator_name":"Ryan",'
+                b'"user_id":"00000000-0000-4000-8000-000000000001",'
+                b'"cover_image":"https://example.com/\\ud800.jpg"}'
+            ),
+            headers=headers,
+        )
+        assert res_save.status_code == 422
+        assert res_save.headers.get("access-control-allow-origin") == origin
+
+        # Deeply nested malformed payload returns bounded 422 instead of RecursionError 500
+        deep_body = b'{"cover_image": ' + (b"[" * 80) + b'"\\ud800"' + (b"]" * 80) + b"}"
+        res_deep = test_client.patch("/api/trips/trip-1/cover", content=deep_body, headers=headers)
+        assert res_deep.status_code == 422
+        assert res_deep.headers.get("access-control-allow-origin") == origin
+
         mock_supabase.table.assert_not_called()
     finally:
         app.dependency_overrides.clear()
