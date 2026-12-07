@@ -34,6 +34,8 @@
 - **冷啟動零閃爍夜幕協調防線**: manifest.json 與 themeColor 鎖定為 #162832，硬骨架透過 standalone 媒體查詢自適應，水合掛載時無縫交棒。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **Chrome 個人分頁快照殘留 tbj_rec_* 至子代理人日誌與 Unsplash crossOrigin 首載快取異常觀察 (FP-162)**: @mcp:chrome 實測若切至已登入固定測試帳號「個人」分頁並執行快照，會將 49 碼 tbj_rec_* 明文寫入孫層子代理人 Brain 目錄（如 294e47c4、2d5bc185），完測必切回行程首頁並於刪對話時複查清理整個子樹。另 Chrome 首次以 crossOrigin='anonymous' 載入預設東京 Unsplash 封面曾遇 net::ERR_FAILED，經 fetch(..., { mode: 'cors' }) 後即轉 200 並無污染輸出 canvas（疑與瀏覽器既有 no-cors 快取或 SW 互動有關），含真實行程匯出 PDF 時須確認封面圖穩定入檔。
+
 - **Serwist BackgroundSync 路由漏傳 method 導致死路由與雙重排隊**: 在 Serwist 中註冊 BackgroundSync 插件若未顯式傳入 HTTP method，預設僅攔截 GET 請求，導致線上命中率 0% 且與前端本機 SyncQueue 邊界重疊。離線重試佇列必須保持單一權威源，嚴禁未經測試掛載空泛 SW BackgroundSync。
 
 - **FP-007 (開發模式 SW 污染)**: npm run dev 預設阻斷 Service Worker 註冊以保護 HMR。測試離線走 npm run build && npm start。

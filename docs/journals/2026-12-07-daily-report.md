@@ -1,6 +1,8 @@
-# 📅 Daily Report - 2026-12-07 (Wave 4/4.1/5 雙軌語意優先路由與單行遙測、Cloud Run `00264-wuk` 切換 `semantic_first`、27 專案業界對標、零元免卡搜尋 API 池／GAS RSS 實證與本機 JWT 快篩／測試環境隔離修復)
+# 📅 Daily Report - 2026-12-07 (Part 1: Wave 4/4.1/5 路由與 `00264-wuk` 切換 `semantic_first` ／ Part 2: CI 對齊 Python 3.14、JWT $O(n)$ 深度守衛、5 筆 GitHub 告警歸零、`cover_image` Stored DOM XSS 與 `422` 安全異常處理)
 
-> **時間範圍**: `2026-12-04 20:52 ~ 2026-12-07 03:30` (UTC+8)
+> **時間範圍**:
+> - **Part 1（上午）**: `2026-12-04 20:52 ~ 2026-12-07 10:11` (UTC+8, `c22bb96..4089194`, 3 commits + `65be104` 日報提交)
+> - **Part 2（午間–下午）**: `2026-12-07 10:14 ~ 2026-12-07 14:34` (UTC+8, `65be104..e0ef2e6`, 7 commits, `13 files changed, +1,375/-34`)
 > **納入 Commits (`c22bb96..4089194`, 共 3 筆程式碼 Commits)**:
 > - `11c9416` (`2026-12-07 00:45:35`): `feat(ai-routing): ship wave 4-5 routing, fast-fail auth & telemetry`（`27 files, +11,394/-417`）
 > - `034151e` (`2026-12-07 01:10:35`): `fix(ai-routing): close bare-hours spatial hijack, cross-turn anchor & Stage 3 fallback gaps`（`5 files, +273/-95`）
@@ -86,7 +88,7 @@
 - **Supabase 孤兒測試行程**：`c1ba0577-7897-4b1a-b1a5-f0e391701f63`（owner `00000000-0000-4000-8000-000000000099`，含 12 筆 `itinerary_items`，須人類明確同意後清理）。
 - **NotebookLM 筆記本 ID**：`ff91f78d-55a7-4b56-b6b4-c1153de77a7a`（49 來源、`notes: []`）、`0db90fb8-b0b5-4f44-bcbd-f0f4fd38977d`（3 來源）。
 - **陳舊 Git 分支**：本機 `pr-32`、`dependabot/npm_and_yarn/frontend/npm_and_yarn-04ea4eba1b`、`dependabot/npm_and_yarn/frontend/npm_and_yarn-3ac77625be`；遠端 `origin/dependabot/npm_and_yarn/frontend/npm_and_yarn-98399ed92c`、`origin/dependabot/pip/backend/ddgs-gte-9.16.1`。
-- **Open Dependabot PR**：`#43`（`npm-dependencies` 3 項更新，須守 `maplibre-gl 6.9.0` / `tailwind-merge 3.7.0` 保護線）、`#44`（`dompurify 3.4.17→3.5.1`）。
+- **Open Dependabot PR**：`#43`（`npm-dependencies` 3 項更新，須守 `maplibre-gl 6.9.0` / `tailwind-merge 3.7.0` 保護線）、`[RESOLVED in beef1a5]` `#44`（`dompurify 3.4.17→3.5.1`，已關閉 `#125`/`#126`）、`[RESOLVED in fc5508d]` `#45`（`minimatch 11.0.9→11.0.10`，已關閉 `#127`）。
 - **未確認手動 Dashboard 設定**：
   - Vercel `Ignored Build Step`：`[ -n "$VERCEL_GIT_PREVIOUS_SHA" ] && git cat-file -e "$VERCEL_GIT_PREVIOUS_SHA^{commit}" 2>/dev/null && git diff --quiet "$VERCEL_GIT_PREVIOUS_SHA" HEAD -- :/frontend`
   - UptimeRobot：停用直打 `.run.app/api/health/deep` 重複探針。
@@ -112,9 +114,60 @@
 - **FP-157（本機 `pytest` 洩漏線上 Supabase `403 bad_jwt`／CF Worker `401` 與測試金鑰拆分拼接外溢陷阱）**：`conftest.py` 未全域隔離 `backend/.env`、`deps.py` 未先驗 RFC 7515 三段式 Compact JWS 即打 Supabase Auth（`36` 筆 `403`）、`test_sentinel_ai_stream_guardrail.py` mock 錯 `services.web_search_engine`（應為 `main`）致打線上 proxy（`33` 筆 `401`）；本機 `uvicorn` 未設 `SUPABASE_URL=""` 誤寫孤兒行程 `c1ba0577`；另嚴禁在指令中拆分拼接真實測試金鑰或傳遞至子代理人，避免擴散至多個本地 Brain 目錄。
 
 ### 🎯 Next Steps
-1. 已提交 `4089194`（6 檔）＋本輪兩份日報／記憶注入／兩份 `docs/research/` 調研文件。
-2. 親赴 Google 主控台撤銷測試金鑰 `[REDACTED]`（SHA-256 `85f72b2d`），刪除主對話後複查上述 6 個子代理人 Brain 目錄是否一併清除。
+1. 已提交 `4089194`（6 檔）＋上午日報／記憶注入（`65be104`）＋ Part 2 全數 7 筆程式碼／依賴提交（`c977abb..e0ef2e6`）。
+2. 親赴 Google 主控台撤銷測試金鑰 `[REDACTED]`（SHA-256 `85f72b2d`），並於刪除上午對話（`cc64dc3c`）後確認其 6 個子代理人 Brain 目錄皆已清理（本輪含 `tbj_rec_*` 快照之 `294e47c4`、`2d5bc185` 已於 `14:41` 實體刪除）。
 3. 擇期拍板 `tabidachi-search-proxy` 零元免卡 API 備援池（Option A / B），並於啟用 Firecrawl 前完成 `/v2/search` 升級（`2026-12-10 15:00 UTC` 關停 `v1`）。
+4. 使用 `AD-254` 固定測試池中既有含行程帳號（勿碰 `00003`）實機點擊「匯出 PDF」，驗證 Unsplash `crossOrigin="anonymous"` 在既有 `no-cors` 快取下是否穩定入檔。
+5. 另案審查 Dependabot PR `#43`（`maplibre-gl 6.9.0 → 6.19.0` 搭配 `copy-maplibre-worker.mjs`）與讀取端 `getTripCoverUrl()` / `share/[shareCode]/page.tsx` `http(s)` 縱深防禦。
+
+---
+
+## 3. Part 2 增量紀要（`2026-12-07 10:14 ~ 14:34 UTC+8` | `65be104..e0ef2e6`）
+
+> **納入 Commits（共 7 筆，`13 files changed, +1,375/-34`）**:
+> - `c977abb` (`10:35:03`): `fix(test): avoid PEP 701 f-string backslash for Python 3.11 compat`（`+2/-2`）
+> - `6c850eb` (`10:35:03`): `ci(backend): align pytest workflow Python version to 3.14`（`+1/-1`）
+> - `8d933d7` (`10:49:20`): `fix(auth): enforce O(n) JWT JSON depth guard and canonical test sig`（`2 files, +118/-1`）
+> - `beef1a5` (`11:41:45`): `chore(deps): bump dompurify from 3.4.17 to 3.5.1 in /frontend (#44)`（`2 files, +4/-4`）
+> - `fc5508d` (`11:46:58`): `chore(deps): bump minimatch from 11.0.9 to 11.0.10 in /frontend (#45)`（`1 file, +6/-6`）
+> - `2eb3061` (`13:42:05`): `fix(security): validate cover_image URLs and exclude backend tests`（`7 files, +1,082/-20`）
+> - `e0ef2e6` (`14:20:11`): `fix(security): sanitize 422 validation errors and align cover_image host rules`（`6 files, +180/-18`）
+>
+> **終態 Quality Gate 與五雲實測（`@ e0ef2e6`）**:
+> - **GitHub Actions**: `CI` `47762952113` ✅、`Deploy Backend to Cloud Run` `47762952081` ✅（**`antigravity-backend-00268-v8k`** 100% 流量）、`Push on main`（CodeQL）`47762951403` ✅、Vercel ✅（雙網域 `/sw.js` 皆為 `e0ef2e6`）。
+> - **自動化測試演進**:
+>   - Backend Pytest: `1,539` (`4089194`) ➔ `1,540` (`8d933d7`) ➔ `1,646` (`2eb3061`) ➔ **`1,670 passed, 5 skipped`（CI Python 3.14.10，`78.08s`）**
+>   - Frontend Vitest: `1,315` (`11c9416`) ➔ `1,390` (`2eb3061`) ➔ **`144 檔 / 1,411 passed | 4 skipped`（`dompurify@3.5.1`）**；`tsc --noEmit` (`0`)、`eslint` (`0`)、`next build` (`0`)、`npm audit --omit=dev` (`0`)。
+> - **GitHub 安全告警（即時 `gh api`）**: Code Scanning **`0` open**（`#175` `false positive`、`#176` `used in tests`）、Dependabot **`0` open**（`#125`/`#126`/`#127` 皆 `fixed`）、Secret Scanning **`0` open**。
+> - **Security Ledger**: **`505 ➔ 510 targets`**（`266 remediated, 53 verified/unresolved, 191 dismissed/safe`，2 筆原 `SECURE` 升格 `REMEDIATED` + 新增 5 筆：`+3 REMEDIATED, +2 DISMISSED`，`EXIT 0`）。
+> - **OCI 容器實體層 & Supabase 唯讀聚合**:
+>   - Artifact Registry `00268-v8k`（`sha256:c342decfcd6be070d...`）：`entries=122`、`app/tests=0`、`env/git=0`、`has_custom_rve_handler=True`。
+>   - `public.itineraries` 共 `176` 列：`null=59`、`empty=2`、`unsplash=111`、`cloudinary=4`、**`xss_char=0` / `over_2048=0` / `ctrl_char=0`**（零 PII 輸出）。
+
+### 🟢 Part 2 Features & Fixes
+- **修復 CI Python 3.11 收集失敗並對齊 CI 至 Python 3.14（`c977abb`, `6c850eb`）**：消除本機 `3.12.8` / CI `3.11.18` / Cloud Run `3.14-slim` 之三方漂移；全量 76 個直接／間接套件確認皆有 Python 3.14 Linux x86_64 binary wheel。
+- **補齊跨版本 JWT JSON 深度守衛與 canonical base64url 測試簽章（`8d933d7`）**：切上 `Python 3.14.10` + `PyJWT 2.15.1` 後立刻揪出 2 個潛伏問題（5,000 層 `[` 不再觸發 `RecursionError`；手寫假簽章尾位元非零），於 [deps.py](file:///d:/Project/tabiji/travel-pwa/backend/utils/deps.py#L64-L106) 加入 $O(n)$ `_json_nesting_exceeds()`（`_MAX_JWT_JSON_DEPTH = 32`）並保留既有 3 處 `except RecursionError:`。
+- **5 筆 GitHub Open 告警實證歸零（`beef1a5`, `fc5508d`）**：以 SARIF `2330479671` 證實 `#175` 僅記錄布林 `api_key_present`、`#176` 為純測試 mock 斷言；合併 PR `#44`（`dompurify 3.4.17→3.5.1`）與 rebase 後之 PR `#45`（`minimatch 11.0.9→11.0.10`）；同步 `security-coverage-ledger.json`（`510 targets`）。
+- **根治稽核順手揪出之 `cover_image` Stored DOM XSS 並排除 `tests/` 打包（`2eb3061`）**：前後端雙層強制 `http(s)://` + RFC 1123/IPv6 + `escapeHtml()`，同步修正 `createDayContainer()` `dayData.day` 轉義與 `CATEGORY_ICONS` `hasOwnProperty` 查表；`save_itinerary()` 驗證前移至 `verify_and_heal_itinerary_coords()` 之前；[backend/.dockerignore](file:///d:/Project/tabiji/travel-pwa/backend/.dockerignore) 新增 `tests/`。
+- **線上 `@mcp:chrome` 實機修補 `422` 異常處理與前後端主機規則對齊（`e0ef2e6`）**：於 [backend/main.py](file:///d:/Project/tabiji/travel-pwa/backend/main.py#L353-L389) 註冊自訂 `RequestValidationError` handler 根除孤立 surrogate / `NaN` `500` 及 CORS 標頭剝除；前後端同步拒絕混淆 IPv4（整數／十六進位／八進位／簡寫／尾點）、非法數字或十六進位 TLD、隱形 IDNA2003 字元與前端主機 `%` 編碼。
+  - **線上實彈遙測（`00268-v8k` + Vercel `e0ef2e6`）**：`422` 畸形 JSON `8/8`、惡意／混淆主機 `28/28` + 建立/存檔 `12/12` 全 `422`、良性對照 `15/15` 過驗證達 `403`（零 DB 寫入）；Chrome V8 直跑線上 chunk `sanitizePdfImageUrl` `47/47` 惡意拒絕、`11/11` 良性通過；lazy chunk `1s944vavv-sqj.js` 實為 `dompurify 3.5.1`；無痕 `isolatedContext` 0 console error / 0 自動建帳。
+
+### 🏛️ Part 2 Architecture Decisions
+- **AD-284（CI 與 Cloud Run Python 3.14 版本對齊、PEP-701 Token 掃描與 `PyJWT` Canonical 測試簽章契約）**：[ci.yml](file:///d:/Project/tabiji/travel-pwa/.github/workflows/ci.yml#L89) 鎖定 `'3.14'` 與 Cloud Run [Dockerfile](file:///d:/Project/tabiji/travel-pwa/backend/Dockerfile#L2) 一致；跨版本語法檢核不可單靠 Python 3.12+ `ast.parse(feature_version=(3,11))`，必輔以 `tokenize` (`FSTRING_START`/`FSTRING_END`) 與原始位元組切片；測試合成 JWT 簽章一律使用 `base64.urlsafe_b64encode(...).rstrip(b"=")` 滿足 `PyJWT >= 2.15.1`（`GHSA-hxm8-2xgr-2p9m`）；[backend/.dockerignore](file:///d:/Project/tabiji/travel-pwa/backend/.dockerignore) 必排除 `tests/` 並以 OCI 映像層實證。
+- **AD-285（跨 Python 版本確定性 $O(n)$ JWT JSON 巢狀深度守衛契約）**：[deps.py](file:///d:/Project/tabiji/travel-pwa/backend/utils/deps.py#L64-L106) 於 `jwt.decode` 前以單次線性 UTF-8 安全位元組掃描 `_json_nesting_exceeds()`（`_MAX_JWT_JSON_DEPTH = 32`，追蹤 `0x22` 引號與 `0x5C` 跳脫）短路拒收深層巢狀 header/payload（回 `401`），取代對直譯器 C-stack `RecursionError` 之單點依賴（並保留 3 處 `except RecursionError:` 作縱深防禦）。
+- **AD-286（`cover_image` 前後端同構 URL 驗證、PDF DOM 轉義與 RFC-8259 安全 `422` 異常處理契約）**：`validate_cover_image_url()`（後端）與 `sanitizePdfImageUrl()`（前端）共享嚴格契約：掃描前 $O(1)$ 原始長度 `<=2048`、僅修剪 ASCII 空白 (`0x20`)、禁控制字元／孤立 surrogate／BOM／Unicode 空白／`\"'<>\\`／`@`／主機 `%`／IDNA2003 隱形字元（`\u00ad`/`\u200b`-`\u200d`）、僅 `http(s)://`、正規埠 `1..65535`、至多 1 個 ASCII 尾點（禁 `..` 與全形句點）、禁 IPv6 zone ID 與混淆 IPv4／純數字或十六進位 TLD；`pdf-generator.ts` `innerHTML` 全插值必經 `escapeHtml()` 且 `CATEGORY_ICONS` 走 `hasOwnProperty`；[main.py](file:///d:/Project/tabiji/travel-pwa/backend/main.py#L353-L389) 自訂 `RequestValidationError` handler 淨化孤立 surrogate、非 UTF-8 `bytes` 與非有限浮點數，杜絕驗證失敗升格為剝除 CORS 之 `500`。
+
+### 🔴 Part 2 新增待辦與刪對話前清理清冊
+- **DEBT-SEC-BRAIN-SUBAGENTS-02（✅ 已於 `2026-12-07 14:41` 刪除 2 個含快照目錄）**：主對話 `8e25e1af-1426-4aa4-9112-a8be049bcad6` 與 Git repo **0 筆**機密外洩；`@mcp:chrome` 子代理人造訪測試帳號「個人」分頁快照留下 49 碼 `tbj_rec_*` 之 **2 個**孫層 Brain 目錄已實體移除：`294e47c4-3aac-4dea-89c1-60e0534cc78a`（108 檔 / 5 處）、`2d5bc185-78f9-443e-a13e-9cd114aaa208`（117 檔 / 10 處）。其餘 8 個無真實機密子目錄：`dfbc5332`、`f2df75f1`、`d1c57344`、`6540ab77`、`d794dc9b`、`d5c1983e`、`a995e359`、`e61bdd0c`。
+- **Unsplash `crossOrigin="anonymous"` 首載快取異常觀察**：Chrome 首次以 `crossOrigin="anonymous"` 載入預設東京 Unsplash URL 回 `net::ERR_FAILED`，`fetch(..., { mode: 'cors' })` 後即轉 `200` 並正常輸出 canvas（待以含行程之固定測試帳號實測下載 PDF 確認）。
+- **讀取端 `cover_image` 縱深防禦（低優先，176 列現有 DB 已全乾淨）**：[destination-covers.ts:71-85](file:///d:/Project/tabiji/travel-pwa/frontend/lib/destination-covers.ts#L71-L85)、[share/[shareCode]/page.tsx:42](file:///d:/Project/tabiji/travel-pwa/frontend/app/share/%5BshareCode%5D/page.tsx#L42)、[TripSettingsView.tsx:152](file:///d:/Project/tabiji/travel-pwa/frontend/components/itinerary/TripSettingsView.tsx#L152)、[trips.py:815,1069](file:///d:/Project/tabiji/travel-pwa/backend/routers/trips.py#L815)。
+- **其他低優先衛生項**：[Dockerfile.prod:4](file:///d:/Project/tabiji/travel-pwa/backend/Dockerfile.prod#L4)（仍 `python:3.13-slim`）；3 處 `asyncio.get_event_loop().time()`（[main.py:1792](file:///d:/Project/tabiji/travel-pwa/backend/main.py#L1792)、[test_poi_lifespan.py:73-75](file:///d:/Project/tabiji/travel-pwa/backend/tests/test_poi_lifespan.py#L73-L75)，皆位於 `async def` 內不報錯）；`.dockerignore` 可再補 `.pytest_cache/`、`pytest.ini`、`scratch/`、`*.log`；`npm audit` 1 筆 dev-only `ws` 告警（`--omit=dev` 為 `0`）；首頁 2 筆未使用 splash `<link rel="preload">` warning 與 PWA 安裝橫幅關閉鈕缺 `aria-label`；[geocode_service.py:434](file:///d:/Project/tabiji/travel-pwa/backend/services/geocode_service.py#L434) 與 [main.py](file:///d:/Project/tabiji/travel-pwa/backend/main.py) 未脫敏 `print()`；2 筆已知無害跨語言底層差異（精確 2048 字含 emoji 時 JS UTF-16 計 `2049` 較嚴格拒收；混合 LTR+RTL 主機由 Python IDNA2003 Bidi 先擋下）。
+
+### 🛡️ Part 2 Failed Paths
+- **FP-159（Python 3.11 vs 3.12+ 漂移、PEP-701 `ast.parse` 盲區、`3.14` 遞迴放寬與 `PyJWT 2.15.1` canonical 簽章陷阱）**：本機 `3.12.8`/`PyJWT 2.13.0` 全過卻在 CI `3.11` 觸發 PEP 701 `SyntaxError`（`ast.parse(feature_version=(3,11))` 漏檢）；升至 `3.14.10`/`PyJWT 2.15.1` 後立刻暴露 5,000 層 JSON 不拋 `RecursionError` 與非 canonical 假簽章 `Invalid crypto padding`。
+- **FP-160（FastAPI 預設 `RequestValidationError` 遇孤立 surrogate / `NaN` 炸 `500` 剝除 CORS + 弱化測試斷言陷阱）**：Python `json.loads` 允許 `\ud800`/`NaN`，預設 handler 回吐 `err["input"]` 致 Starlette `JSONResponse` 拋 `UnicodeEncodeError`/`ValueError` 逃逸 `CORSMiddleware`；嚴禁測試以 `raise_server_exceptions=False` + `status_code >= 400` 掩蓋 `500`。
+- **FP-161（台帳誤標 `SECURE` 掩蓋 Stored DOM XSS 與 WHATWG `new URL()` vs Python `urlparse` 規格分裂陷阱）**：複核不可達 `dompurify` 告警時發現 `pdf-generator.ts:163` `coverImage` 全鏈路 0 驗證直拼 `innerHTML`（台帳先前 2 筆誤標 `SECURE`）；且前後端 URL parser 在 IPv6 zone ID、貪婪尾點、`:0`/前導零埠、混淆 IPv4、`%2e` 解碼、IDNA2003 隱形字元與 `.trim()` 存在多重分裂，必做雙端差異化 fuzzing。
+- **FP-162（`@mcp:chrome` 個人分頁快照殘留 `tbj_rec_*` 至子代理人日誌與 Unsplash `crossOrigin` 首載異常觀察）**：實機快照「個人」分頁會把 `tbj_rec_*` 寫入孫層 Brain 日誌，結束應切回行程首頁並追蹤清理子目錄；另預設 Unsplash 封面首次 `crossOrigin="anonymous"` 曾遇 `net::ERR_FAILED`，需留意與 `no-cors` SW 快取鍵互動。
 
 ---
 
@@ -177,6 +230,55 @@
     "id": "FP-157",
     "title": "本機 pytest 洩漏線上 Supabase 403 bad_jwt／CF Worker 401 與測試金鑰拆分拼接外溢陷阱 (FP-157)",
     "content": "conftest.py 未全域隔離 backend/.env、deps.py get_verified_user 未先驗 RFC 7515 三段式 Compact JWS 即打 Supabase Auth（洩漏 36 筆 403 bad_jwt）、test_sentinel_ai_stream_guardrail.py mock 錯 services.web_search_engine（應為 main）致打線上 proxy（洩漏 33 筆 401）；本機 uvicorn 未設 SUPABASE_URL='' 誤寫孤兒行程 c1ba0577。另嚴禁在指令中拆分拼接真實測試金鑰或傳遞至子代理人，避免擴散殘留至多個獨立 Brain 目錄。"
+  },
+  {
+    "domain": "devops_security",
+    "type": "INVARIANT_RULE",
+    "id": "INV-CI-PYTHON-PROD-PARITY-01",
+    "title": "CI 與 Cloud Run Python 3.14 版本對齊、PEP-701 Token 掃描與 PyJWT Canonical 測試簽章契約 (AD-284)",
+    "content": ".github/workflows/ci.yml 後端 python-version 必須與 Cloud Run backend/Dockerfile (python:3.14-slim) 維持相同主版本 ('3.14')，避免同時產生低版本語法假陽性與高版本執行期/套件假陰性。跨 Python 版本 f-string 語法檢查不可單靠 Python 3.12+ ast.parse(..., feature_version=(3, 11))（不攔截 tokenizer 層 PEP 701 反斜線），必輔以 tokenize (FSTRING_START/FSTRING_END) 與原始位元組切片。測試合成 JWT 簽章一律以 base64.urlsafe_b64encode(...).rstrip(b'=').decode('ascii') 產生 RFC 4648 §3.5 canonical base64url（PyJWT >= 2.15.1 / GHSA-hxm8-2xgr-2p9m 強制檢查）。backend/.dockerignore 必排除 tests/，並以 OCI 映像實體層確認 app/tests=0。"
+  },
+  {
+    "domain": "devops_security",
+    "type": "INVARIANT_RULE",
+    "id": "INV-JWT-ON-JSON-DEPTH-GUARD-01",
+    "title": "跨 Python 版本確定性 O(n) JWT JSON 巢狀深度守衛契約 (AD-285)",
+    "content": "backend/utils/deps.py get_verified_user() 不得僅依賴 except RecursionError 攔截深層巢狀 JSON JWT（Python 3.14 Linux 放寬 C-stack 遞迴限制，可無異常解析 5,000 層陣列並穿透至 supabase.auth.get_user()）。必於 jwt.decode 之前以單次線性 O(n) UTF-8 安全位元組掃描器 _json_nesting_exceeds()（_MAX_JWT_JSON_DEPTH = 32，嚴格追蹤 0x22 字串引號與 0x5C 跳脫）短路拒收超深 header/payload 回 401，並保留既有 3 處 except RecursionError 作為縱深防禦。"
+  },
+  {
+    "domain": "devops_security",
+    "type": "INVARIANT_RULE",
+    "id": "INV-COVER-IMAGE-CROSS-STACK-URL-AND-SAFE-422-01",
+    "title": "cover_image 前後端同構 URL 驗證、PDF DOM 轉義與 RFC-8259 安全 422 異常處理契約 (AD-286)",
+    "content": "寫入 DB 且可能進入 DOM innerHTML 之外部圖片 URL（如 itineraries.cover_image）必採前後端同構守衛（models/base.py validate_cover_image_url + routers/trips.py _resolve_validated_cover_image 前置於地理編碼 I/O + frontend/lib/pdf-generator.ts sanitizePdfImageUrl）：掃描前 O(1) 檢查原始長度 <=2048、僅修剪 ASCII 空白 (0x20)、拒收控制字元/C1/孤立 UTF-16 surrogate/BOM (\\ufeff)/Unicode 空白/內部空白/引號角括號反斜線/userinfo @/主機 % 編碼/IDNA2003 隱形字元 (\\u00ad,\\u200b-\\u200d)、僅允 http(s)://、正規埠 1..65535（禁 :0/空埠/前導零）、至多 1 個 ASCII 尾點（禁多重尾點與全形句點）、禁 IPv6 zone ID (%) 與 IP 尾點、禁純數字或十六進位 DNS 尾標籤與混淆 IPv4（整數/十六進位/八進位/簡寫）。pdf-generator.ts 所有 innerHTML 插值必經 escapeHtml()（含 safeCoverImage 與 dayData.day），查表必用 Object.prototype.hasOwnProperty.call。backend/main.py 必註冊自訂 RequestValidationError handler（_sanitize_validation_value 深度上限 32，替換孤立 surrogate 與非 UTF-8 bytes、轉字串 NaN/Infinity），確保一律回傳合法 UTF-8 HTTP 422 且保留 CORS 與安全標頭。"
+  },
+  {
+    "domain": "devops_security",
+    "type": "FAILED_PATH",
+    "id": "FP-159",
+    "title": "Python 3.11 vs 3.12+ 漂移、PEP-701 ast.parse 盲區、3.14 遞迴放寬與 PyJWT 2.15.1 canonical 簽章陷阱 (FP-159)",
+    "content": "本機 Python 3.12.8 / PyJWT 2.13.0 全綠，但 commit 4089194 在 f-string 表達式內使用 b'{\\\"a\\\":' 致 CI Python 3.11.18 收集期炸 SyntaxError，且 Python 3.12 ast.parse(..., feature_version=(3, 11)) 不攔截該 tokenizer 規則。將 CI 對齊 Python 3.14.10 / PyJWT 2.15.1 後立即暴露兩項線上漂移：5,000 層 '[' JSON 在 3.14 Linux 不再拋 RecursionError 而穿透至 Supabase Auth；手寫假簽章 'synthetic_rsa_signature_segment'（len=31）因尾位元非零遭 PyJWT 2.15.1 拒收 DecodeError: Invalid crypto padding。"
+  },
+  {
+    "domain": "backend_concurrency",
+    "type": "FAILED_PATH",
+    "id": "FP-160",
+    "title": "FastAPI 預設 RequestValidationError 遇孤立 surrogate / NaN 炸 500 剝除 CORS 與弱化測試斷言陷阱 (FP-160)",
+    "content": "FastAPI 預設以 Python json.loads 解碼請求（接受孤立 UTF-16 surrogate \\ud800 與 NaN/Infinity），預設 RequestValidationError handler 將原始 err['input'] 交給 Starlette JSONResponse (ensure_ascii=False, allow_nan=False) 導致 UnicodeEncodeError/ValueError，逃逸出 CORSMiddleware 與安全標頭中介層直達 ServerErrorMiddleware 回 HTTP 500 且無 Access-Control-Allow-Origin。測試端嚴禁使用 TestClient(raise_server_exceptions=False) 搭配 assert status_code >= 400 弱化斷言掩蓋 500。"
+  },
+  {
+    "domain": "devops_security",
+    "type": "FAILED_PATH",
+    "id": "FP-161",
+    "title": "台帳誤標 SECURE 掩蓋 Stored DOM XSS 與 WHATWG new URL() vs Python urlparse 規格分裂陷阱 (FP-161)",
+    "content": "複核 Dependabot dompurify 不可達告警時順查 pdf-generator.ts:163，揭露 TripList.tsx:pdf_and_batch_selection 與 base.py:cover_contracts 雖於台帳標記 SECURE，實際 cover_image 全鏈路 0 驗證直拼 innerHTML 構成 Stored DOM XSS（可竊取 localStorage 永久引繼碼）。同時 WHATWG new URL() 與 Python urlparse/ipaddress/idna 存在 IPv6 zone ID、貪婪尾點剝除、:0/前導零埠、混淆 IPv4、主機 %2e 解碼、IDNA2003 吞 \\u200d 與 .trim() 剝 Unicode 空白/BOM 等分裂，跨棧 URL 守衛必做雙端差異化 fuzzing。"
+  },
+  {
+    "domain": "offline_pwa",
+    "type": "FAILED_PATH",
+    "id": "FP-162",
+    "title": "Chrome 個人分頁快照殘留 tbj_rec_* 至子代理人日誌與 Unsplash crossOrigin 首載快取異常觀察 (FP-162)",
+    "content": "@mcp:chrome 實測若切至已登入固定測試帳號「個人」分頁並執行快照，會將 49 碼 tbj_rec_* 明文寫入孫層子代理人 Brain 目錄（如 294e47c4、2d5bc185），完測必切回行程首頁並於刪對話時複查清理整個子樹。另 Chrome 首次以 crossOrigin='anonymous' 載入預設東京 Unsplash 封面曾遇 net::ERR_FAILED，經 fetch(..., { mode: 'cors' }) 後即轉 200 並無污染輸出 canvas（疑與瀏覽器既有 no-cors 快取或 SW 互動有關），含真實行程匯出 PDF 時須確認封面圖穩定入檔。"
   }
 ]
 ```

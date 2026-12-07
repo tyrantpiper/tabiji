@@ -57,4 +57,6 @@
 - **Dual-Track Semantic-First Routing (`AD-279`)**: 以 `ROUTER_MODE=hybrid|semantic_first` 雙軌灰度，Stage 2a `gemini-decision-1`（含單行 `<active_trip_context>` + 淨化 `history`）搭配 `intent_hint` 與拆表隔離 2 字母 ISO 國碼，保留舊正則作雙 AI 全掛救援。
 - **Chunked-ID Push Prune & 20s `pg_net` (`AD-277`)**: `pg_net` 逾時 20s；Edge 推播 12 路併發 / 3s 單筆 / 14s 總預算，`404/410` 以主鍵 `id` `CHUNK=20` 分批刪除防 HTTP 414。
 - **Silent Empty-Search Masking (`FP-154`)**: Cloudflare Worker `errors=0` 可遮蔽 DDG `202` CAPTCHA 78.4% 空搜，稽核必查 `console.warn`；免費搜尋改走官方免卡 API 池（Tavily Bearer + Firecrawl v2 + Exa/Linkup），禁 GAS 同步代理。
+- **CI 3.14 Parity & $O(n)$ JWT Depth Guard (`AD-284/285`)**: `ci.yml` 與 Cloud Run 齊鎖 Python `3.14`；`deps.py` 不單靠 `RecursionError`（3.14 可吞 5,000 層陣列），改於 `jwt.decode` 前做 32 層線性位元組掃描，測試簽章一律 canonical base64url；`.dockerignore` 必排 `tests/`。
+- **Cross-Stack URL Parity & Safe-422 (`AD-286`)**: 進入 `innerHTML` 之外部圖 URL（`cover_image`）必雙端同構驗 `<=2048`/ASCII 空白/`http(s)`/RFC 1123/正規埠/禁混淆 IPv4 與 zone ID，插值全 `escapeHtml()`；`main.py` 自訂 `RequestValidationError` 淨化孤立 surrogate/`NaN`，杜絕 `500` 剝除 CORS。
 
