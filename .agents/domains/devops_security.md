@@ -3,6 +3,8 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **Travelpayouts 點號 SubID、驗證後 TRS 與 openExternalLink 嚴格白名單 Referer 契約 (AD-287/AD-288)**: Travelpayouts tp.media/r 連結必以點號格式 marker={MARKER}.{SUB_ID} 傳遞版位歸因（可雙帶 &sub_id=），trs 僅接受經實測 302 驗證之 /^\d{1,12}$/ 數字否則省略；未訂閱方案如 12Go 預設由 NEXT_PUBLIC_TP_12GO_ENABLED 控制關閉。frontend/lib/utils.ts openExternalLink() 必具 typeof window/document SSR 雙守衛、阻擋控制字元、以 /^https?:\/\/[^/\\]/i 與 new URL() 強制使用 parsed.href，且僅對 https: 無 userinfo/port 之精確白名單主機在 allowOriginReferrer=true 時省略 noreferrer（永保 noopener，iOS <a> 顯式設 referrerPolicy='strict-origin-when-cross-origin'）。
+
 - **cover_image 前後端同構 URL 驗證、PDF DOM 轉義與 RFC-8259 安全 422 異常處理契約 (AD-286)**: 寫入 DB 且可能進入 DOM innerHTML 之外部圖片 URL（如 itineraries.cover_image）必採前後端同構守衛（models/base.py validate_cover_image_url + routers/trips.py _resolve_validated_cover_image 前置於地理編碼 I/O + frontend/lib/pdf-generator.ts sanitizePdfImageUrl）：掃描前 O(1) 檢查原始長度 <=2048、僅修剪 ASCII 空白 (0x20)、拒收控制字元/C1/孤立 UTF-16 surrogate/BOM (\ufeff)/Unicode 空白/內部空白/引號角括號反斜線/userinfo @/主機 % 編碼/IDNA2003 隱形字元 (\u00ad,\u200b-\u200d)、僅允 http(s)://、正規埠 1..65535（禁 :0/空埠/前導零）、至多 1 個 ASCII 尾點（禁多重尾點與全形句點）、禁 IPv6 zone ID (%) 與 IP 尾點、禁純數字或十六進位 DNS 尾標籤與混淆 IPv4（整數/十六進位/八進位/簡寫）。pdf-generator.ts 所有 innerHTML 插值必經 escapeHtml()（含 safeCoverImage 與 dayData.day），查表必用 Object.prototype.hasOwnProperty.call。backend/main.py 必註冊自訂 RequestValidationError handler（_sanitize_validation_value 深度上限 32，替換孤立 surrogate 與非 UTF-8 bytes、轉字串 NaN/Infinity），確保一律回傳合法 UTF-8 HTTP 422 且保留 CORS 與安全標頭。
 
 - **跨 Python 版本確定性 O(n) JWT JSON 巢狀深度守衛契約 (AD-285)**: backend/utils/deps.py get_verified_user() 不得僅依賴 except RecursionError 攔截深層巢狀 JSON JWT（Python 3.14 Linux 放寬 C-stack 遞迴限制，可無異常解析 5,000 層陣列並穿透至 supabase.auth.get_user()）。必於 jwt.decode 之前以單次線性 O(n) UTF-8 安全位元組掃描器 _json_nesting_exceeds()（_MAX_JWT_JSON_DEPTH = 32，嚴格追蹤 0x22 字串引號與 0x5C 跳脫）短路拒收超深 header/payload 回 401，並保留既有 3 處 except RecursionError 作為縱深防禦。
@@ -126,6 +128,8 @@
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **Travelpayouts 未訂閱方案 HTTP 400、獨立 sub_id 遭吞、禁用碼 602410 與無寬限期輪換陷阱 (FP-163)**: 帳號 724189 未訂閱 c44/1764 (12Go)、c121/3778 (Trip.com)、c84/3650 (Booking)、c104/2854 (Agoda)、p=4552 (EKTA)，直連皆回 HTTP 400；tp.media/r 僅傳 &sub_id= 會在轉址後遺失，必用點號 marker.sub_id；無效 trs 引發全站 400；602410 遭 403 Banned 且藏於 4 處出站預設（須保留 agents.py 防洩漏黑名單）；Travelpayouts Master Key 輪換無寬限期，必先備妥純 UTF-8 無 CRLF 指令再按 Update token，且銷毀公開倉儲曾外洩之 v1。
+
 - **台帳誤標 SECURE 掩蓋 Stored DOM XSS 與 WHATWG new URL() vs Python urlparse 規格分裂陷阱 (FP-161)**: 複核 Dependabot dompurify 不可達告警時順查 pdf-generator.ts:163，揭露 TripList.tsx:pdf_and_batch_selection 與 base.py:cover_contracts 雖於台帳標記 SECURE，實際 cover_image 全鏈路 0 驗證直拼 innerHTML 構成 Stored DOM XSS（可竊取 localStorage 永久引繼碼）。同時 WHATWG new URL() 與 Python urlparse/ipaddress/idna 存在 IPv6 zone ID、貪婪尾點剝除、:0/前導零埠、混淆 IPv4、主機 %2e 解碼、IDNA2003 吞 \u200d 與 .trim() 剝 Unicode 空白/BOM 等分裂，跨棧 URL 守衛必做雙端差異化 fuzzing。
 
 - **Python 3.11 vs 3.12+ 漂移、PEP-701 ast.parse 盲區、3.14 遞迴放寬與 PyJWT 2.15.1 canonical 簽章陷阱 (FP-159)**: 本機 Python 3.12.8 / PyJWT 2.13.0 全綠，但 commit 4089194 在 f-string 表達式內使用 b'{\"a\":' 致 CI Python 3.11.18 收集期炸 SyntaxError，且 Python 3.12 ast.parse(..., feature_version=(3, 11)) 不攔截該 tokenizer 規則。將 CI 對齊 Python 3.14.10 / PyJWT 2.15.1 後立即暴露兩項線上漂移：5,000 層 '[' JSON 在 3.14 Linux 不再拋 RecursionError 而穿透至 Supabase Auth；手寫假簽章 'synthetic_rsa_signature_segment'（len=31）因尾位元非零遭 PyJWT 2.15.1 拒收 DecodeError: Invalid crypto padding。

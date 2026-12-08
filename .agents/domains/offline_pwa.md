@@ -3,6 +3,8 @@
 > **所屬領域**: Service Worker (Serwist), IndexedDB (idb-keyval), Cache Storage, PWA Standalone
 
 ## 🏛️ 架構決策 (Decisions)
+- **Service Worker /go/* 雙層隔離與凍結字面量契約相容法則 (AD-289)**: 同源 /go 與 /go/* 轉址路徑必須同時於 frontend/lib/sw-routing.ts 列入 NetworkOnly 並排除於 isNavigationFallbackRequest，且於 frontend/app/sw.ts 全域 fallbacks 保留字面量 request.destination === 'document' 並串接 && isDocumentFallbackAllowed(request, self.location.origin)（Serwist HandlerDidErrorCallbackParam 僅傳 request/event/error/state，且兩支凍結測試斷言該字面量）。任何 sw.ts / sw-routing.ts 異動後必執行 node ./scripts/build-sw.mjs 重建 frontend/public/sw.js。
+
 - **Service Worker 生產零 Source Map 暴露與 4h 邊緣快取驗收守門契約 (AD-276)**: frontend/scripts/build-sw.mjs 必須於 esbuildOptions 顯式設定 sourcemap: false、檢查 if (!res.ok) throw、跳過任何 .map 資產、剝除輸出內容中之 //# sourceMappingURL=... 註解，並於輸出前清除殘留之 public/sw.js.map 與 .vercel/output/static/sw.js.map；frontend/public/sw.js.map 嚴禁納入 Git 版控且須列於 .gitignore，由 sw-security-hygiene-sentinel.test.ts Gate 5 永久鎖死。驗證線上 www/sw.js 更新須考量 Cloudflare 4h (max-age=14400) 快取並比對 cf-cache-status 與 .vercel.app/sw.js。
 
 - **跨頁共用外部封面 <Image unoptimized> 對稱與 SW StaleWhileRevalidate 守則 (AD-242)**: 凡首頁 (TabijiHomeDashboard/TripList) 已以直連 URL + unoptimized 渲染並快取之外部封面圖，次級視圖 (TripSettingsView、TripDialogs) 必須對稱加上 unoptimized，避免產生 /_next/image?url=... 異質請求造成 Vercel 額度雙耗與離線設定頁破圖。同時 sw.ts 之 trip-external-images 應維持 StaleWhileRevalidate，禁止貿然改為 CacheFirst 以免破壞無 CORS 外部圖離線快取或觸發 Safari 7MB Opaque 配額膨脹。

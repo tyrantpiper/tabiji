@@ -3,6 +3,8 @@
 > **所屬領域**: Tailwind CSS v4, Radix UI Primitives, Framer Motion, WebKit 防衛, 手勢互動
 
 ## 🏛️ 架構決策 (Decisions)
+- **行前清單個人快選私人預設、保留剩餘快捷列與景點已預約微入口契約 (AD-287)**: EditableDailyChecklist 個人快選預設建立為 is_private=true（避免多人行程中同伴勾選隱藏他人 eSIM CTA）、提供單次原子批次「一鍵加入全部」並於已有項目時持續顯示剩餘未加入之精簡快捷推薦列（嚴禁使用 variant='ghost' 與 pointer-events-none，遵守 daily-dashboard-cards.test.tsx 護欄）。TimelineCard 於可購票景點已填 reservation_code 時保留極簡收合式「比價／加購」微入口供各自購票旅伴展開使用；ContextualAffiliatePill 必以 useOnlineStatus() 確保 SSR 安全與離線隱藏。
+
 - **POI 方案 A 無裁切 Lightbox 隔離與 Deep Research 引文卡片防禦契約 (AD-268)**: POIDetailDrawer.tsx 採用方案 A（max-w-2xl mx-auto + 檔位自適應高度 + 極淡模糊底圖 + 前景 object-contain 零裁切 + Portal Lightbox），必落實與 FullscreenMapModal 的 ESC 鍵事件隔離、關閉後焦點復原與 iPhone 橫向 sm: 安全區 44x44 觸控熱區。DeepResearchCard 整合 <SourceCitation /> 必強制 Array.isArray/typeof/^https?:\/\//i 驗證與 Tailwind v4 靜態編譯亮/暗色類別（border-sky-500/30 dark:border-sky-500/20）；sse-parser.ts 必落實 EOF flush、sanitizeGroundingSources、onThinking(status, engine?) 即時切換深度沙盒徽章與中止時 reader.cancel()。
 
 - **ChatComposer 統一雙區卡片、精算器 320px Bento、5 欄純圖示底抽膠囊與三層 Escape/z-index 隔離契約 (AD-249)**: ChatComposer 採統一雙區和紙白/深翠黑卡片與左下角 + 旋轉 Radix Popover（上傳圖片/拍照即問/深度研究），行動端 Auto-Dock 必同步關閉 Popover、全螢幕對話開啟必隱藏 #tour-ai-bot、壓縮必配世代鎖、深度研究停止須同步 /cancel 與 AbortSignal 且啟動失敗不得穿透 streamChat。GlobalTaxActuary 採 320px 2 層信用卡 Bento、滿寬 grid-cols-2 標價膠囊、44px 計算機鍵、寬容文字數值輸入 (type='text' inputMode='decimal' + parseCostAmount)、免稅門檻 Math.min(99, ...) 防 100% 矛盾並於 0% VAT 隱藏進度條。IOSBottomSheet 頁籤列採 grid-cols-5 純圖示零文字膠囊，層級鎖定 z-115（高於 #tour-ai-bot z-110、低於 SessionReauthModal z-165），並落實 Popover -> 內嵌表單 -> 外層底抽 (!e.defaultPrevented) 三層 Escape 隔離；當日智慧看板 5 分頁卡片統一和紙底座、同級 <button> 解耦、全路徑 useRef 單幀互斥鎖、Intl.Segmenter 首字素擷取、CurrencyPillSelector 保留既非預載幣別且與外層同步行程預設幣別。
@@ -54,6 +56,8 @@
 - **Framer Motion 一次性動畫遞增 key 重播**: 鈴鐺動畫以 key={ringCount} 重播，取代布林狀態重設，消除快速連點卡死。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **DetailDialog 棄編卡死、清空預約碼彈回、懸空 aria-controls 與清單 mid-flight prop 抹除陷阱 (FP-166)**: DetailDialog 關窗未重設 isEditing 導致重開卡在編輯框且隱藏門票列；useEffect([isEditing]) 無法區分取消與儲存成功，清空 reservation_code 儲存瞬間彈回舊 prop；收合態無條件輸出 aria-controls 指向不存在 DOM；EditableDailyChecklist 未於提交成功推進 lastSyncedItemsPropRef 導致關閉新增表單時被舊 mid-flight prop 抹除剛提交的快選項。
+
 - **Radix onEscapeKeyDown 原生事件簽名誤判與 scrollIntoView 垂直跳頁陷阱 (FP-119)**: @radix-ui/react-dismissable-layer 傳入 onEscapeKeyDown 的參數為原生 KeyboardEvent（不同於 onPointerDownOutside 的 CustomEvent），讀取 e.detail?.originalEvent 恆為 undefined，會導致 IME isComposing 防誤關失效；須直接判斷 e.isComposing。另在長高度 IOSBottomSheet 內對橫向膠囊呼叫 el.scrollIntoView({ inline: 'nearest' }) 會連帶將父層垂直捲動至底部 (scrollTop > 2000px)，必須以 getBoundingClientRect() 僅調整橫向容器 container.scrollLeft。
 
 - **Tailwind CSS v4 wrap-break-word 壓過 [overflow-wrap:anywhere] 級聯反轉陷阱 (FP-118)**: 在 tailwindcss@4.3.5 中，編譯後 @layer utilities 會將 .\[overflow-wrap\:anywhere\] 輸出在 .wrap-break-word 之前，且 tailwind-merge 不合併任意 CSS 屬性，導致同時宣告 wrap-break-word [overflow-wrap:anywhere] 時反被 break-word 靜默覆寫並引發 IDE cssConflict 警告。需要無空白長字串任意處折行時一律單獨使用 Tailwind v4 原生 canonical 類別 wrap-anywhere。

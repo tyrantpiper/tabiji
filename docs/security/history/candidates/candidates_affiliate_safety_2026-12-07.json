@@ -1,0 +1,110 @@
+[
+  {
+    "id": "backend/routers/affiliate.py:banned_marker_broken_legacy_c84_c121_and_redirect_hardening",
+    "file_path": "backend/routers/affiliate.py",
+    "start_line": 1,
+    "end_line": 186,
+    "severity": "high",
+    "attack_vector": "banned_affiliate_marker_and_encoded_open_redirect",
+    "hypothesis": "Line 18 hardcodes fallback TP_MARKER='602410' (banned HTTP 403 in Travelpayouts) instead of failing open to direct partner URL when env is unset; build_legacy_tp_url (L56-63) lacks an empty-marker guard and L126/L136 route Booking and Trip.com through dead c84/c121 Travelpayouts endpoints (HTTP 400); redirect_to_partner (L141-185) lacks percent-decoded query scheme checks (allowing ?url=https%3A%2F%2Fevil.com), path traversal '..' rejection, input length caps, Cache-Control: no-store header, and public IP rate limiting."
+  },
+  {
+    "id": "backend/routers/travel_data.py:unbounded_price_cache_missing_rate_limit_and_validation",
+    "file_path": "backend/routers/travel_data.py",
+    "start_line": 1,
+    "end_line": 195,
+    "severity": "high",
+    "attack_vector": "unbounded_cache_memory_exhaustion_and_unvalidated_proxy_params",
+    "hypothesis": "Line 22 _price_cache is an unbounded dict with no max-entry LRU eviction and no __reset_travel_data_cache_for_testing() helper, allowing memory growth on 1Gi Cloud Run; L37 /flight-prices and L155 /airport-search lack public IP @limiter.limit rate limits; L38-43 accept non-alpha origin/destination and arbitrary-length departure_at without regex validation; L93/L102/L175 do not guard non-dict/non-list upstream JSON; L19 freezes TP_TOKEN at import time."
+  },
+  {
+    "id": "backend/routers/agents.py:outbound_banned_marker_602410_fallback",
+    "file_path": "backend/routers/agents.py",
+    "start_line": 380,
+    "end_line": 416,
+    "severity": "medium",
+    "attack_vector": "banned_tracking_marker_fallback_in_pricing_context",
+    "hypothesis": "Lines 382 and 403 hardcode banned marker '602410' as the outbound fallback for TP_MARKER and effective_marker passed to build_flight_price_context(include_marker=True), propagating a banned marker when TP_MARKER/NEXT_PUBLIC_TP_MARKER env vars are unset."
+  },
+  {
+    "id": "backend/services/flight_pricing_service.py:outbound_banned_marker_602410_fallback",
+    "file_path": "backend/services/flight_pricing_service.py",
+    "start_line": 545,
+    "end_line": 580,
+    "severity": "medium",
+    "attack_vector": "banned_tracking_marker_fallback_in_flight_pricing",
+    "hypothesis": "Line 551 defaults tp_marker to banned '602410' when marker is None and env vars are unset, and L562/L572 unconditionally emit a tracking marker footer line even when tp_marker is empty instead of defaulting to '' and omitting the footer when unconfigured."
+  },
+  {
+    "id": "backend/routers/agents.py:antileak_602410_blocklist_retention_control",
+    "file_path": "backend/routers/agents.py",
+    "start_line": 778,
+    "end_line": 833,
+    "severity": "low",
+    "attack_vector": "residual_banned_marker_reference_in_sanitizer",
+    "hypothesis": "Lines 781-818 still reference literal '602410' in _compile_leaked_tracking_marker_re and _strip_leaked_tracking_marker; verify whether this is an outbound banned-marker defect or an intentional anti-leak blocklist defense-in-depth."
+  },
+  {
+    "id": "frontend/lib/sw-routing.ts:sw_affiliate_go_redirect_interception",
+    "file_path": "frontend/lib/sw-routing.ts",
+    "start_line": 50,
+    "end_line": 86,
+    "severity": "high",
+    "attack_vector": "service_worker_affiliate_redirect_hijack",
+    "hypothesis": "isSensitiveOrDynamicApiRequest (L51-70) and isNavigationFallbackRequest (L72-85) only exclude /api and /api/ and fail to treat same-origin /go and /go/* (rewritten to Cloud Run 302 affiliate redirects by next.config.mjs) as NetworkOnly non-navigation-fallback paths, causing Serwist NetworkFirst (2s timeout) to abort /go/* during Cloud Run cold starts and serve cached App Shell '/'."
+  },
+  {
+    "id": "frontend/app/sw.ts:document_fallback_hijacks_go_and_api_requests",
+    "file_path": "frontend/app/sw.ts",
+    "start_line": 32,
+    "end_line": 165,
+    "severity": "high",
+    "attack_vector": "service_worker_document_fallback_hijack",
+    "hypothesis": "Lines 37-46 define a global fallbacks entry returning '/' for every request.destination === 'document' without excluding /api, /api/*, /go, or /go/*, so failed or offline /go/* document navigations silently serve the cached App Shell '/'. Furthermore, HandlerDidErrorCallbackParam only exposes { request, event, error, state } (not url), requiring request.url parsing."
+  },
+  {
+    "id": "frontend/lib/affiliate-config.ts:tripcom_404_trains_eu_dead_c121_c84_c104_and_empty_marker",
+    "file_path": "frontend/lib/affiliate-config.ts",
+    "start_line": 90,
+    "end_line": 230,
+    "severity": "high",
+    "attack_vector": "broken_affiliate_redirect_404_400_and_empty_marker_corruption",
+    "hypothesis": "buildLegacyTpUrl (L103-109) omits an empty-marker guard and encodeURIComponent(marker); tripcom (L134-155) links European trains to HTTP 404 /trains/eu/ instead of /trains/europe/, matches bare UK without word boundaries (false-matching Fukuoka/Shinjuku), passes raw city text instead of numeric Trip.com cityId to ?city=, and falls back to dead c121.travelpayouts.com (HTTP 400) while enabled=true; agoda (L187) and booking (L222) also fall back to dead c104/c84 HTTP 400 URLs."
+  },
+  {
+    "id": "frontend/lib/affiliate-config.ts:12go_direct_marker_vs_c44_legacy_control",
+    "file_path": "frontend/lib/affiliate-config.ts",
+    "start_line": 510,
+    "end_line": 538,
+    "severity": "low",
+    "attack_vector": "direct_marker_query_vs_legacy_redirect_and_non_ascii_slug",
+    "hypothesis": "Lines 522-535 append ?marker= directly to 12go.asia instead of routing through tp.media/r? or c44.travelpayouts.com; also verify whether CJK destinations like '曼谷' produce invalid non-ASCII /en/travel/%E6%9B%BC%E8%B0%B7 slugs."
+  },
+  {
+    "id": "frontend/lib/affiliate-utils.ts:extract_destination_uk_substring_and_cjk_noise_hijack",
+    "file_path": "frontend/lib/affiliate-utils.ts",
+    "start_line": 67,
+    "end_line": 121,
+    "severity": "medium",
+    "attack_vector": "substring_destination_hijack_and_noise_prefix_leak",
+    "hypothesis": "extractDestination (L94-105) matches ASCII keys via bare .includes(), so 'uk' falsely matches 'Shinjuku', 'Ikebukuro', 'Harajuku', and 'Bukchon' and hijacks Japan/Korea trips to GB/LHR; extractCountryCode (L79-81) matches pattern.startsWith(key) and key.startsWith(pattern) without boundary checks ('ukraine' -> 'GB', 't' -> 'JP'); L108-119 fails to strip Chinese noise prefixes like '家族'/'親子'/'獨旅'/'蜜月', returning '家族' for '家族 河口湖 自由行'."
+  },
+  {
+    "id": "frontend/lib/utils.ts:open_external_link_control_chars_and_malformed_http_authority",
+    "file_path": "frontend/lib/utils.ts",
+    "start_line": 21,
+    "end_line": 55,
+    "severity": "medium",
+    "attack_vector": "protocol_whitelist_malformed_authority_and_control_char_bypass",
+    "hypothesis": "openExternalLink (L26-54) checks only /^(https?|maps|geo|tel|mailto):/i after .trim(), allowing embedded ASCII control characters (CR/LF/NUL/TAB) inside URLs and permitting authority-less malformed HTTP(S) strings like 'https:javascript:alert(1)' or 'https://' to reach window.open / a.href, and lacks typeof window/navigator SSR guards."
+  },
+  {
+    "id": "frontend/components/chat/DeepResearchCard.tsx:hardcoded_banned_marker_602410",
+    "file_path": "frontend/components/chat/DeepResearchCard.tsx",
+    "start_line": 22,
+    "end_line": 155,
+    "severity": "medium",
+    "attack_vector": "banned_affiliate_marker_403_outbound_link",
+    "hypothesis": "Line 28 hardcodes banned Travelpayouts marker '602410' (HTTP 403) as fallback when NEXT_PUBLIC_TP_MARKER is unset, and L142 unconditionally constructs tp.media/r?marker=${TP_MARKER} without URL encoding or direct fallback to https://www.aviasales.com."
+  }
+]

@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-07T06:20:00Z",
+  "last_audit_date": "2026-12-08T06:00:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 510,
-    "audited_targets": 510,
+    "total_targets": 524,
+    "audited_targets": 524,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 266,
-    "dismissed_hypotheses": 191
+    "remediated_vulnerabilities": 278,
+    "dismissed_hypotheses": 193
   },
   "targets": [
     {
@@ -6671,6 +6671,235 @@
       "remediated_at": "2026-12-07T03:47:07Z",
       "resolution": "Added tests/ to backend/.dockerignore and regression check in backend/tests/test_cover_image_xss_validation_sentinel.py",
       "validator_details": "Excluded backend/tests/ from Docker build context so COPY . . in backend/Dockerfile omits test suites and fixtures from the Cloud Run production container image."
+    },
+    {
+      "id": "backend/routers/affiliate.py:banned_marker_broken_legacy_c84_c121_and_redirect_hardening",
+      "target_type": "backend_affiliate_gateway",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "banned_tp_marker_602410_403_fallback",
+        "dead_legacy_c84_c121_http_400_redirect",
+        "percent_encoded_query_open_redirect_and_path_traversal",
+        "missing_no_store_cache_header_and_public_ip_rate_limit"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Remediated with loop-based dynamic env resolution (blocking whitespace/banned 602410/import-time shadowing), dot-syntax marker.{sub_id} + &sub_id= + optional trs digit guard, 25 Chrome-verified Trip.com cityIds (Naha 92573, Busan 253, Jeju 737), bilingual tw/www hosts, /trains/europe/, 5-round fixed-point percent decoding with C0/C1 control char & traversal rejection, length caps (512/1024), internal query param stripping, Cache-Control: no-store, and 60/min public IP rate limit.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in backend/routers/affiliate.py & backend/routers/mcp.py; verified in backend/tests/test_affiliate_safety_net_sentinel.py"
+    },
+    {
+      "id": "backend/routers/travel_data.py:unbounded_price_cache_missing_rate_limit_and_validation",
+      "target_type": "backend_api_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "unbounded_price_cache_oom_dos",
+        "missing_public_ip_rate_limit",
+        "unvalidated_iata_departure_currency_and_non_dict_json_500",
+        "import_time_tp_token_freeze_and_missing_test_reset"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Remediated with OrderedDict LRU cache (MAX_PRICE_CACHE_ENTRIES=512), __reset_travel_data_cache_for_testing() wired in backend/tests/conftest.py (along with limiter storage reset), 60/min IP-only limiter, strict IATA/calendar date/currency validation, isinstance JSON guards, dynamic TP_API_TOKEN resolution, and sanitized Aviasales single-flight link retention (^/search/[A-Za-z0-9._~/%?&+=-]{1,1024}$).",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in backend/routers/travel_data.py & backend/tests/conftest.py; verified in backend/tests/test_affiliate_safety_net_sentinel.py"
+    },
+    {
+      "id": "backend/routers/agents.py:outbound_banned_marker_602410_fallback",
+      "target_type": "backend_ai_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "outbound_banned_tp_marker_602410_fallback"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Removed outbound banned 602410 fallback in agents.py via non-shadowing env candidate loop while strictly retaining the subtractive 602410 anti-leak sanitizer (L778-833) and prompt rules (L1240-1280); updated test_agents_router.py to pass TP_MARKER='724189'.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in backend/routers/agents.py; verified in backend/tests/test_affiliate_safety_net_sentinel.py & backend/tests/test_agents_router.py"
+    },
+    {
+      "id": "backend/services/flight_pricing_service.py:outbound_banned_marker_602410_fallback",
+      "target_type": "backend_flight_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "outbound_banned_tp_marker_602410_fallback",
+        "unconditional_empty_marker_footer_emission",
+        "auth_401_403_wasted_fallback_call"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Removed outbound banned 602410 default, omitted empty marker footer line when unset, added non-dict JSON guards, and added HTTP 401/403 short-circuit in fetch_flight_prices to prevent a wasted second fallback call on expired/invalid tokens.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in backend/services/flight_pricing_service.py; verified in backend/tests/test_affiliate_safety_net_sentinel.py"
+    },
+    {
+      "id": "backend/routers/agents.py:antileak_602410_blocklist_retention_control",
+      "target_type": "backend_ai_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "residual_banned_marker_reference_in_sanitizer"
+      ],
+      "status": "DISMISSED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "DISMISSED by independent runner.py --mode fast (agy.exe --sandbox) via Chesterton's Fence code archaeology: literal '602410' in _compile_leaked_tracking_marker_re and _strip_leaked_tracking_marker (L778-833) is an intentional subtractive anti-leak blocklist preventing hallucinated or cached marker disclosure; never emits 602410 outbound.",
+      "remediated_at": null,
+      "resolution": "Intentional defense-in-depth anti-leak blocklist retained unchanged; guarded by test_benign_agents_antileak_still_strips_602410."
+    },
+    {
+      "id": "frontend/lib/sw-routing.ts:sw_affiliate_go_redirect_interception",
+      "target_type": "frontend_service_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "service_worker_go_redirect_networkfirst_hijack"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Added isAffiliateGatewayPath('/go' | '/go/*') to NetworkOnly isSensitiveOrDynamicApiRequest, excluded from isNavigationFallbackRequest, and added isDocumentFallbackAllowed(request, selfOrigin).",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/lib/sw-routing.ts and rebuilt frontend/public/sw.js via build-sw.mjs; verified in frontend/__tests__/affiliate-safety-net-sentinel.test.ts"
+    },
+    {
+      "id": "frontend/app/sw.ts:document_fallback_hijacks_go_and_api_requests",
+      "target_type": "frontend_service_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "service_worker_global_document_fallback_hijack",
+        "handler_did_error_request_url_constraint"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Chained isDocumentFallbackAllowed(request, self.location.origin) onto global fallbacks (preserving literal request.destination === \"document\" for frozen tests) and handlerDidError, and rebuilt zero-sourcemap frontend/public/sw.js.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/app/sw.ts & frontend/public/sw.js; verified in sw-security-hygiene-sentinel, offline-pwa-integrity, official-portal-e2e, and affiliate-safety-net-sentinel"
+    },
+    {
+      "id": "frontend/lib/affiliate-config.ts:tripcom_404_trains_eu_dead_c121_c84_c104_and_empty_marker",
+      "target_type": "frontend_affiliate_factory",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "tripcom_trains_eu_404_and_uk_substring_misfire",
+        "tripcom_non_numeric_city_param",
+        "dead_c121_c84_c104_http_400_fallback",
+        "build_legacy_tp_url_empty_marker_and_unencoded_param"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Fixed Trip.com to bilingual tw.trip.com/www.trip.com hosts, /trains/europe/, 25 Chrome-verified numeric cityIds (Naha 92573, Busan 253, Jeju 737), 4 service modes with trip_sub1, removed dead c121/c84/c104 fallbacks in favor of fail-open direct URLs, hardened buildTpMediaUrl/buildLegacyTpUrl with dot-syntax marker.{sub_id}, trs digit guard, and empty/banned marker fail-open, and disabled 404 WeGoTrip & unattributed NordVPN.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/lib/affiliate-destinations.ts & frontend/lib/affiliate-config.ts; verified in affiliate-safety-net-sentinel.test.ts & affiliate-url.test.ts"
+    },
+    {
+      "id": "frontend/lib/affiliate-config.ts:12go_direct_marker_vs_c44_legacy_control",
+      "target_type": "frontend_affiliate_factory",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "12go_direct_marker_vs_c44_legacy_redirect"
+      ],
+      "status": "DISMISSED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Live subscription verification confirmed c44/1764 returns HTTP 400 under 724189 and tp.media p=1024 returns 404; hypothesis to migrate 12Go to c44/tp.media is DISMISSED. CJK slug 404 defect split into dedicated remediated entry.",
+      "remediated_at": null,
+      "resolution": "Retained direct ?marker= routing without c44/tp.media; CJK slug 404 & feature-flag gating tracked in frontend/lib/affiliate-config.ts:12go_cjk_slug_404_and_feature_flag_guard."
+    },
+    {
+      "id": "frontend/lib/affiliate-config.ts:12go_cjk_slug_404_and_feature_flag_guard",
+      "target_type": "frontend_affiliate_factory",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "12go_non_ascii_cjk_and_parenthesized_slug_404",
+        "12go_unsubscribed_feature_flag_gating"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-08T06:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Split from 12go control entry per Round 2 live Chrome verification: enforced strict ^[a-z0-9-]+$ ASCII slug guard (preventing 404 on CJK/parenthesized routes like /en/travel/曼谷) and gated platform enablement behind NEXT_PUBLIC_TP_12GO_ENABLED === 'true' (Option A).",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/lib/affiliate-config.ts; verified in frontend/__tests__/affiliate-safety-net-sentinel.test.ts"
+    },
+    {
+      "id": "frontend/lib/affiliate-config.ts:airalo_25_country_iso2_404_and_esim_slug_registry",
+      "target_type": "frontend_affiliate_factory",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "airalo_iso2_path_18_country_404_and_7_country_locale_hijack"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-08T06:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Replaced bare /{iso2} Airalo deep links (18 countries HTTP 404 + 7 countries wrong-language homepage in live audit) with 25/25 live-verified /{country-slug}-esim AIRALO_COUNTRY_SLUG_MAP and safe homepage fallback.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/lib/affiliate-destinations.ts & frontend/lib/affiliate-config.ts; verified in frontend/__tests__/affiliate-safety-net-sentinel.test.ts"
+    },
+    {
+      "id": "frontend/lib/affiliate-utils.ts:extract_destination_uk_substring_and_cjk_noise_hijack",
+      "target_type": "frontend_affiliate_utility",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "ascii_substring_uk_destination_hijack",
+        "prefix_country_code_collision_ukraine_gb",
+        "cjk_noise_prefix_family_extraction_leak",
+        "token_noise_stripping_preserves_honeymoon_bay"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Split out extractKnownDestination with strict ASCII word boundaries (protecting Tsukiji/Bukchon/Shinjuku/Ikebukuro/Harajuku and adding 'us':'US'), implemented token-level CJK noise stripping preserving '蜜月灣'/'遊樂園', added 4-layer buildTripContext inference, and guarded default TPE->NRT placeholder flights.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/lib/affiliate-destinations.ts & frontend/lib/affiliate-utils.ts; verified in frontend/__tests__/affiliate-safety-net-sentinel.test.ts"
+    },
+    {
+      "id": "frontend/lib/utils.ts:open_external_link_control_chars_and_malformed_http_authority",
+      "target_type": "frontend_navigation_utility",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "embedded_ascii_control_char_bypass",
+        "authorityless_malformed_http_scheme_bypass",
+        "missing_ssr_window_navigator_guard",
+        "whitelisted_https_origin_referrer_enforcement"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Added SSR window/document/navigator guards, C0/C1 control-char blocking, /^https?:\\/\\/[^/\\\\]/i + new URL() normalized parsed.href enforcement, and strict HTTPS allowlist Set for optional allowOriginReferrer while always preserving noopener.",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/lib/utils.ts; verified in frontend/__tests__/affiliate-safety-net-sentinel.test.ts"
+    },
+    {
+      "id": "frontend/components/chat/DeepResearchCard.tsx:hardcoded_banned_marker_602410",
+      "target_type": "frontend_chat_component",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "hardcoded_banned_tp_marker_602410_403_outbound_link"
+      ],
+      "status": "REMEDIATED",
+      "last_checked_commit": "15f8b05",
+      "audited_at": "2026-12-07T16:00:00Z",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-07_affiliate_safety.md",
+      "validator_details": "Removed hardcoded 602410 fallback and static Aviasales homepage anchor; replaced with ContextualAffiliatePillRow (placement=research_cta) using extractKnownDestination + useTripContextSafe().",
+      "remediated_at": "2026-12-08T06:00:00Z",
+      "resolution": "Implemented in frontend/components/chat/DeepResearchCard.tsx; verified in affiliate-safety-net-sentinel.test.ts & affiliate-contextual-placements.test.tsx"
     }
   ],
   "known_design_intents": {

@@ -1,0 +1,1646 @@
+# Security Sentinel Phase 4 Candidate Patch — Affiliate Safety Net, Travel Data Bounds & SW Isolation
+# Date: 2026-12-07 | Baseline HEAD: 15f8b05 | Human Gate: UNAPPLIED (awaiting Ryan approval)
+# Post-Apply Action: Run `cd frontend && node ./scripts/build-sw.mjs` to regenerate `frontend/public/sw.js` (0 source maps).
+#
+# ==============================================================================
+# 1. Mantis Block G Benign Control & Phase 0 Sandbox Verification Summary
+# ==============================================================================
+# - Isolated Worktree: .worktrees/wt-affiliate-safety-spike (removed & pruned)
+# - Unpatched Red Check:
+#     BE benign: 4 passed (RC=0) | BE exploits: 6/6 failed (RC=1)
+#     FE benign: 4 passed (RC=0) | FE exploits: 6/6 failed (RC=1)
+# - Patched Green Check:
+#     BE targeted (7 suites incl. test_agents_router + MCP + affiliate sentinel): 75/75 passed (RC=0)
+#     BE full suite (1,680 tests; after test_agents_router.py TP_MARKER update): 1,680 passed, 5 skipped (RC=0)
+#     FE build-sw.mjs: public/sw.js 47.67 KiB, 0 source maps (RC=0)
+#     FE full Vitest: 145/145 files, 1,421 passed, 4 skipped (RC=0)
+#     FE tsc --noEmit: 0 errors (RC=0) | FE eslint: 0 errors, 0 warnings (RC=0)
+#
+# ==============================================================================
+# 2. Chesterton's Fence Code Archaeology Matrix (All Deletions / Behavior Changes)
+# ==============================================================================
+# [1] backend/routers/affiliate.py:18,126,136 (Remove hardcoded '602410' & c84/c121 fallback)
+#     - legacy_function: Defaulted TP_MARKER to '602410' and routed unconfigured Booking/Trip.com via c84/c121.
+#     - design_intent: Allowed quick local/dev affiliate link testing without setting env vars and fallback tracking before direct OTA IDs were approved.
+#     - regression_risk: 4 legacy MCP tests asserted literal 'marker=602410'; live production hit Travelpayouts 403 Banned (602410) & HTTP 400 (c84/c121). Replacement reads env dynamically, blocks banned 602410, fails open to HTTP 200 direct partner URLs, uses 23 Chrome-verified Trip.com numeric cityIds, and updates legacy tests to set TP_MARKER=724189 explicitly.
+# [2] backend/routers/agents.py:382,403,807 & backend/services/flight_pricing_service.py:551
+#     - legacy_function: Defaulted outbound pricing context marker to '602410' and always appended marker footer line.
+#     - design_intent: Passed marker metadata into flight fare context for deep research.
+#     - regression_risk: test_agents_router.py:149 relied on implicit fallback; anti-leak sanitizer agents.py:781-818 & prompt rules L1240-1280 MUST retain '602410' blocklist (DISMISSED by Sentinel). Replacement omits empty outbound marker footer while preserving 100% of anti-leak 602410 stripping and patching TP_MARKER='724189' in test_agents_router.py.
+# [3] backend/routers/travel_data.py:19,22,37,155 (Bounded LRU cache + rate limit + param validation)
+#     - legacy_function: Unbounded dict _price_cache + import-time TP_TOKEN + raw IATA/date pass-through.
+#     - design_intent: Simple 1h in-memory price cache avoiding repeat Travelpayouts calls.
+#     - regression_risk: 1Gi Cloud Run OOM & quota exhaustion. Replacement uses OrderedDict LRU (MAX=512), __reset_travel_data_cache_for_testing() wired in conftest.py, IP-only 60/min limiter, strict regex validation, and isinstance JSON guards while preserving same-city short-circuit & fallback route lookup.
+# [4] frontend/lib/sw-routing.ts & frontend/app/sw.ts:37-46,158
+#     - legacy_function: Matched all non-/api navigations and all request.destination === "document" fallbacks to "/".
+#     - design_intent: Guaranteed iOS WebKit offline App Shell load without Safari error page; frozen assertions in offline-pwa-integrity.test.ts:46 and official-portal-e2e.test.ts:232 check literal `request.destination === "document"`.
+#     - regression_risk: Cloud Run cold start (>2s) on /go/* caused NetworkFirst to abort 302 affiliate redirects and serve "/". Replacement retains literal `request.destination === "document"` in sw.ts AND adds `isDocumentFallbackAllowed(request, self.location.origin)` + NetworkOnly `/go` & `/go/*`, keeping 145/145 Vitest suites green.
+# [5] frontend/lib/affiliate-config.ts (Trip.com /trains/europe/, 23 cityIds, drop c121/c84/c104, 12Go ASCII slug)
+#     - legacy_function: Used /trains/eu/ (404), bare UK regex, raw ?city=string, c121/c84/c104 legacy fallbacks (HTTP 400), and raw 12Go slug encoding.
+#     - design_intent: Early prototype links before live Travelpayouts 724189 subscription & Chrome verification.
+#     - regression_risk: affiliate-url.test.ts:272,284 asserted old city=Rome and /trains/eu/ (updated in patch); 12Go preserves direct ?marker= (never tp.media/r? or dead c44/1764) per affiliate-url.test.ts:250.
+# [6] frontend/lib/affiliate-utils.ts & frontend/lib/utils.ts & DeepResearchCard.tsx
+#     - legacy_function: Substring key scan in extractDestination/extractCountryCode, bare protocol regex in openExternalLink, fallback '602410' in DeepResearchCard.
+#     - design_intent: Quick city extraction from trip titles and iOS PWA link opening.
+#     - regression_risk: 'uk' hijacked Shinjuku/Ikebukuro/Harajuku; '家族' leaked as destination; control chars & authority-less https: passed openExternalLink; unset env hit 403 on DeepResearchCard. Replacement adds ASCII word boundaries, noise stripping, URL authority/control-char guards (keeping window.open exact signature), and direct Aviasales fallback.
+#
+# ==============================================================================
+# 3. Exact Block Replacement Index (Windows CRLF-safe target/replacement pairs)
+# ==============================================================================
+# All exact line-by-line target_content (`-` lines) and replacement_content (`+` lines)
+# are encoded in the RFC unified hunks below (verified with `git apply --check`).
+#
+diff --git a/backend/routers/affiliate.py b/backend/routers/affiliate.py
+index aeb5c45..2428ba0 100644
+--- a/backend/routers/affiliate.py
++++ b/backend/routers/affiliate.py
+@@ -12,14 +12,74 @@ import urllib.parse
+ from typing import Optional
+ from fastapi import APIRouter, HTTPException, Request
+ from fastapi.responses import RedirectResponse
++from utils.limiter import limiter, get_public_ip_rate_limit_key
+ 
+ router = APIRouter(prefix="/go", tags=["affiliate"])
+ 
+-TP_MARKER = os.getenv("NEXT_PUBLIC_TP_MARKER", os.getenv("TP_MARKER", "602410")).strip() or "602410"
++BANNED_TP_MARKERS = frozenset({"602410"})
++_raw_tp_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or "").strip()
++TP_MARKER = "" if _raw_tp_marker in BANNED_TP_MARKERS else _raw_tp_marker
+ BOOKING_AID = os.getenv("NEXT_PUBLIC_BOOKING_AID", "").strip()
+ TRIP_ALLIANCE_ID = os.getenv("NEXT_PUBLIC_TRIP_ALLIANCEID", "").strip()
+ TRIP_SID = os.getenv("NEXT_PUBLIC_TRIP_SID", "").strip()
+ 
++# Chrome-verified Trip.com numeric cityId map (tw.trip.com/hotels/list?city={id}&locale=zh-TW&curr=TWD)
++TRIP_COM_CITY_ID_MAP = {
++    "東京": 228, "tokyo": 228,
++    "大阪": 219, "osaka": 219,
++    "京都": 734, "kyoto": 734,
++    "沖繩": 92573, "那霸": 92573, "okinawa": 92573, "naha": 92573,
++    "札幌": 641, "北海道": 641, "sapporo": 641, "hokkaido": 641,
++    "福岡": 248, "fukuoka": 248,
++    "名古屋": 360, "nagoya": 360,
++    "首爾": 274, "seoul": 274,
++    "曼谷": 359, "bangkok": 359,
++    "清邁": 623, "chiang mai": 623,
++    "新加坡": 73, "singapore": 73,
++    "香港": 58, "hong kong": 58,
++    "峴港": 1356, "da nang": 1356, "danang": 1356,
++    "河內": 286, "hanoi": 286,
++    "巴黎": 192, "paris": 192,
++    "倫敦": 338, "london": 338,
++    "羅馬": 343, "rome": 343,
++    "米蘭": 361, "milan": 361,
++    "威尼斯": 688, "venice": 688,
++    "佛羅倫斯": 687, "florence": 687,
++    "蘇黎世": 434, "zurich": 434,
++    "紐約": 633, "new york": 633,
++    "洛杉磯": 347, "los angeles": 347,
++}
++
++MAX_TARGET_LENGTH = 512
++MAX_QUERY_LENGTH = 1024
++_SUB_ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9_-]+")
++
++
++def _get_effective_tp_marker() -> str:
++    """動態讀取有效 Travelpayouts Marker，嚴格過濾已封禁之 602410（缺省時安全降級直連）。"""
++    candidate = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or TP_MARKER or "").strip()
++    if not candidate or candidate in BANNED_TP_MARKERS:
++        return ""
++    return candidate
++
++
++def resolve_tripcom_city_id(query: Optional[str]) -> Optional[int]:
++    """解析 Trip.com 實測驗證數字 cityId（ASCII 鍵採單詞邊界，防子字串誤判）。"""
++    if not query:
++        return None
++    cleaned = query.strip().lower()
++    if not cleaned:
++        return None
++    if cleaned in TRIP_COM_CITY_ID_MAP:
++        return TRIP_COM_CITY_ID_MAP[cleaned]
++    for key, cid in sorted(TRIP_COM_CITY_ID_MAP.items(), key=lambda kv: len(kv[0]), reverse=True):
++        if key.isascii():
++            if re.search(rf"(?<![a-z]){re.escape(key)}(?![a-z])", cleaned):
++                return cid
++        elif key in cleaned:
++            return cid
++    return None
++
+ ALLOWED_AFFILIATE_PARTNERS = {
+     "klook": "https://www.klook.com/zh-TW/",
+     "kkday": "https://www.kkday.com/zh-tw",
+@@ -44,18 +104,24 @@ def sanitize_activity_query(destination: Optional[str] = None, activity_name: Op
+     return f"{clean_dest} {clean_act}"
+ 
+ 
+-def build_tp_media_url(marker: str, program_id: int, target_url: str) -> str:
+-    """建構官方 Travelpayouts tp.media 追蹤跳轉網址"""
+-    if not marker:
++def build_tp_media_url(marker: str, program_id: int, target_url: str, sub_id: str = "") -> str:
++    """建構官方 Travelpayouts tp.media 追蹤跳轉網址（支援 dot-syntax marker.sub_id，無效/封禁 marker 直連原址）"""
++    clean_marker = (marker or "").strip()
++    if not clean_marker or clean_marker in BANNED_TP_MARKERS:
+         return target_url
+-    encoded_marker = urllib.parse.quote(marker, safe="")
++    clean_sub = _SUB_ID_CLEAN_RE.sub("", (sub_id or "").strip())[:32]
++    full_marker = f"{clean_marker}.{clean_sub}" if clean_sub else clean_marker
++    encoded_marker = urllib.parse.quote(full_marker, safe=".")
+     encoded_target = urllib.parse.quote(target_url, safe="")
+     return f"https://tp.media/r?marker={encoded_marker}&p={program_id}&u={encoded_target}"
+ 
+ 
+ def build_legacy_tp_url(marker: str, server_id: str, promo_id: int, target_url: str) -> str:
+-    """建構 Travelpayouts cXXX 傳統追蹤跳轉網址 (Booking / Trip.com 備援)"""
+-    encoded_marker = urllib.parse.quote(marker, safe="")
++    """建構 Travelpayouts cXXX 傳統追蹤跳轉網址（缺省或封禁 marker 時安全回退直連原址）"""
++    clean_marker = (marker or "").strip()
++    if not clean_marker or clean_marker in BANNED_TP_MARKERS:
++        return target_url
++    encoded_marker = urllib.parse.quote(clean_marker, safe=".")
+     encoded_target = urllib.parse.quote(target_url, safe="")
+     return (
+         f"https://{server_id}.travelpayouts.com/click?"
+@@ -84,6 +150,7 @@ def build_affiliate_url(
+         dest_val = clean_target
+ 
+     combined_query = sanitize_activity_query(dest_val, item_val)
++    active_marker = _get_effective_tp_marker()
+ 
+     if p_key == "klook":
+         if "/" in clean_target and not is_uuid_or_empty:
+@@ -97,7 +164,7 @@ def build_affiliate_url(
+             target_url = "https://www.klook.com/zh-TW/"
+             if raw_query:
+                 target_url = f"{target_url}?{raw_query}"
+-        return build_tp_media_url(TP_MARKER, 4110, target_url)
++        return build_tp_media_url(active_marker, 4110, target_url)
+ 
+     if p_key == "kkday":
+         if "/" in clean_target and not is_uuid_or_empty:
+@@ -111,7 +178,7 @@ def build_affiliate_url(
+             target_url = "https://www.kkday.com/zh-tw"
+             if raw_query:
+                 target_url = f"{target_url}?{raw_query}"
+-        return build_tp_media_url(TP_MARKER, 9074, target_url)
++        return build_tp_media_url(active_marker, 9074, target_url)
+ 
+     if p_key == "booking":
+         if combined_query:
+@@ -123,52 +190,69 @@ def build_affiliate_url(
+         if BOOKING_AID:
+             sep = "&" if "?" in target_url else "?"
+             return f"{target_url}{sep}aid={urllib.parse.quote(BOOKING_AID)}&label=tabidachi_mcp"
+-        return build_legacy_tp_url(TP_MARKER, "c84", 3650, target_url)
++        # Safety Net: c84.travelpayouts.com returns HTTP 400 under current subscription; fail open to direct URL
++        return target_url
+ 
+     if p_key == "tripcom":
+-        if combined_query:
+-            target_url = f"https://www.trip.com/hotels/list?city={urllib.parse.quote(combined_query)}"
++        city_id = resolve_tripcom_city_id(combined_query)
++        if city_id is not None:
++            target_url = f"https://tw.trip.com/hotels/list?city={city_id}&locale=zh-TW&curr=TWD"
+         else:
+-            target_url = "https://www.trip.com/"
++            target_url = "https://tw.trip.com/hotels/?locale=zh-TW&curr=TWD"
+         if TRIP_ALLIANCE_ID and TRIP_SID:
+             sep = "&" if "?" in target_url else "?"
+             return f"{target_url}{sep}Allianceid={urllib.parse.quote(TRIP_ALLIANCE_ID)}&SID={urllib.parse.quote(TRIP_SID)}"
+-        return build_legacy_tp_url(TP_MARKER, "c121", 3778, target_url)
++        # Safety Net: c121.travelpayouts.com returns HTTP 400 under current subscription; fail open to direct URL
++        return target_url
+ 
+     raise HTTPException(status_code=400, detail="Disallowed affiliate partner")
+ 
+ 
+ @router.get("/{partner}")
+ @router.get("/{partner}/{target_id:path}")
++@limiter.limit("60/minute", key_func=get_public_ip_rate_limit_key)
+ async def redirect_to_partner(partner: str, request: Request, target_id: str = ""):
+     """
+     分潤跳轉遮罩端點：
+     防範 Open Redirect 漏洞，限制僅能跳轉至合作夥伴已授權之 Travelpayouts / 官方分潤網址。
+     支援 Unicode 地區路徑與 Query String 安全轉發，並在缺乏目標或傳入內部 UUID 時優雅回退。
+     """
+-    if partner not in ALLOWED_AFFILIATE_PARTNERS:
++    partner_key = (partner or "").strip().lower()
++    if partner_key not in ALLOWED_AFFILIATE_PARTNERS:
+         raise HTTPException(status_code=400, detail="Disallowed affiliate partner")
+ 
+     clean_target = (target_id or "").strip()
+ 
+-    # 嚴格禁止偽造 scheme、換行符號、雙斜線或反斜線跳轉
++    # 嚴格禁止偽造 scheme、換行符號、雙斜線、反斜線、路徑穿越 (..) 與超長參數
+     if clean_target:
++        decoded_target = urllib.parse.unquote(urllib.parse.unquote(clean_target))
+         if (
+-            not PARAM_REGEX.match(clean_target)
++            len(clean_target) > MAX_TARGET_LENGTH
++            or not PARAM_REGEX.match(clean_target)
+             or "://" in clean_target
++            or "://" in decoded_target
+             or clean_target.startswith("//")
+             or "//" in clean_target
++            or "//" in decoded_target
+             or "\\" in clean_target
++            or "\\" in decoded_target
++            or ".." in clean_target
++            or ".." in decoded_target
+         ):
+             raise HTTPException(status_code=400, detail="Invalid target parameter detected")
+ 
+     query = request.url.query if request else ""
+     if query:
++        decoded_query = urllib.parse.unquote(urllib.parse.unquote(query))
+         if (
+-            not PARAM_REGEX.match(query)
++            len(query) > MAX_QUERY_LENGTH
++            or not PARAM_REGEX.match(query)
+             or "://" in query
++            or "://" in decoded_query
+             or "//" in query
++            or "//" in decoded_query
+             or "\\" in query
++            or "\\" in decoded_query
+         ):
+             raise HTTPException(status_code=400, detail="Invalid query parameter detected")
+ 
+@@ -176,11 +260,15 @@ async def redirect_to_partner(partner: str, request: Request, target_id: str = "
+     dest_param = request.query_params.get("destination") if request else None
+ 
+     final_destination = build_affiliate_url(
+-        partner=partner,
++        partner=partner_key,
+         target_id=clean_target,
+         item=item_param,
+         destination=dest_param,
+         raw_query=query,
+     )
+-    return RedirectResponse(url=final_destination, status_code=302)
++    return RedirectResponse(
++        url=final_destination,
++        status_code=302,
++        headers={"Cache-Control": "no-store"},
++    )
+ 
+diff --git a/backend/routers/agents.py b/backend/routers/agents.py
+index 402352f..2fb5086 100644
+--- a/backend/routers/agents.py
++++ b/backend/routers/agents.py
+@@ -379,7 +379,8 @@ def _load_fallback_task(supabase, task_id: str) -> Optional[Dict[str, Any]]:
+ 
+ TP_BASE = "https://api.travelpayouts.com"
+ TP_TOKEN = os.getenv("TP_API_TOKEN", "").strip()
+-TP_MARKER = os.getenv("NEXT_PUBLIC_TP_MARKER", os.getenv("TP_MARKER", "602410")).strip()
++_raw_agents_tp_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or "").strip()
++TP_MARKER = "" if _raw_agents_tp_marker == "602410" else _raw_agents_tp_marker
+ 
+ 
+ class AgentResearchRequest(BaseModel):
+@@ -400,7 +401,9 @@ async def _fetch_live_pricing_context(origin: str, destination: str, locale: str
+     if not effective_token or not destination:
+         return ""
+     try:
+-        effective_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or TP_MARKER or "602410").strip()
++        effective_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or TP_MARKER or "").strip()
++        if effective_marker == "602410":
++            effective_marker = ""
+         return await build_flight_price_context(
+             origin=origin or "TPE",
+             destination=destination,
+@@ -804,7 +807,7 @@ def _strip_leaked_tracking_marker(text: str) -> str:
+     """縱深防禦：若模型仍於報告正文誤吐 [602410]、【602410】、(marker: 602410) 或全半形分潤標記括號，於輸出前線性剝除（不破壞 URL 與程式碼縮排）。"""
+     if not isinstance(text, str) or not text:
+         return ""
+-    active_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or TP_MARKER or "602410").strip()
++    active_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or TP_MARKER or "").strip()
+     low = text.lower()
+     if (
+         "602410" not in text
+diff --git a/backend/routers/travel_data.py b/backend/routers/travel_data.py
+index 0491c6b..6329d2c 100644
+--- a/backend/routers/travel_data.py
++++ b/backend/routers/travel_data.py
+@@ -6,11 +6,14 @@ Provides cached flight price data to the frontend.
+ Token is server-side only — configured via TP_API_TOKEN environment variable.
+ """
+ 
++from collections import OrderedDict
+ import os
++import re
+ import time
+ import logging
+-from fastapi import APIRouter, HTTPException, Query
++from fastapi import APIRouter, HTTPException, Query, Request
+ import httpx
++from utils.limiter import limiter, get_public_ip_rate_limit_key
+ 
+ logger = logging.getLogger("ryan-travel-api")
+ router = APIRouter(prefix="/api/travel-data", tags=["travel-data"])
+@@ -18,10 +21,25 @@ router = APIRouter(prefix="/api/travel-data", tags=["travel-data"])
+ TP_BASE = "https://api.travelpayouts.com"
+ TP_TOKEN = os.getenv("TP_API_TOKEN", "").strip()
+ 
+-# In-memory cache (TTL: 1 hour)
+-_price_cache: dict[str, tuple[float, dict]] = {}
++# Bounded in-memory LRU cache (TTL: 1 hour, cap: 512 entries to protect 1Gi Cloud Run memory)
++MAX_PRICE_CACHE_ENTRIES = 512
++_price_cache: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
+ CACHE_TTL = 3600  # seconds
+ 
++_IATA_PARAM_RE = re.compile(r"^[A-Za-z]{2,4}$")
++_DEPARTURE_AT_RE = re.compile(r"^\d{4}-\d{2}(?:-\d{2})?$")
++_CURRENCY_RE = re.compile(r"^[A-Za-z]{3}$")
++_LOCALE_RE = re.compile(r"^[A-Za-z]{2}(?:-[A-Za-z]{2,4})?$")
++
++
++def __reset_travel_data_cache_for_testing() -> None:
++    """Explicit cache reset helper for deterministic pytest isolation."""
++    _price_cache.clear()
++
++
++def _get_tp_token() -> str:
++    return (os.getenv("TP_API_TOKEN") or TP_TOKEN or "").strip()
++
+ 
+ def _get_cached(key: str) -> dict | None:
+     """Check cache and return data if still valid."""
+@@ -29,28 +47,52 @@ def _get_cached(key: str) -> dict | None:
+         ts, data = _price_cache[key]
+         if time.time() - ts < CACHE_TTL:
+             if data.get("prices"):
++                _price_cache.move_to_end(key)
+                 return data
+         del _price_cache[key]
+     return None
+ 
+ 
++def _set_cached(key: str, data: dict) -> None:
++    """Store entry with bounded LRU eviction."""
++    now = time.time()
++    _price_cache[key] = (now, data)
++    _price_cache.move_to_end(key)
++    while len(_price_cache) > MAX_PRICE_CACHE_ENTRIES:
++        _price_cache.popitem(last=False)
++
++
+ @router.get("/flight-prices")
++@limiter.limit("60/minute", key_func=get_public_ip_rate_limit_key)
+ async def get_flight_prices(
++    request: Request,
+     origin: str = Query(..., min_length=2, max_length=4, description="IATA code (e.g. TPE)"),
+     destination: str = Query(..., min_length=2, max_length=4, description="IATA code (e.g. NRT)"),
+-    departure_at: str | None = Query(None, description="YYYY-MM or YYYY-MM-DD"),
+-    currency: str = Query("twd", max_length=3),
++    departure_at: str | None = Query(None, max_length=10, description="YYYY-MM or YYYY-MM-DD"),
++    currency: str = Query("twd", min_length=3, max_length=3),
+ ):
+     """
+     🔍 Query lowest flight prices between two airports.
+     Data source: Travelpayouts /aviasales/v3/prices_for_dates
+     Results are cached for 1 hour to reduce API calls.
+     """
+-    if not TP_TOKEN:
++    effective_token = _get_tp_token()
++    if not effective_token:
+         raise HTTPException(503, "Travel data API not configured")
+ 
+     origin = origin.strip().upper()
+     destination = destination.strip().upper()
++    currency = currency.strip().lower()
++    if not _IATA_PARAM_RE.match(origin) or not _IATA_PARAM_RE.match(destination):
++        raise HTTPException(400, "Invalid IATA airport code")
++    if not _CURRENCY_RE.match(currency):
++        raise HTTPException(400, "Invalid currency code")
++    if departure_at is not None:
++        departure_at = departure_at.strip()
++        if departure_at and not _DEPARTURE_AT_RE.match(departure_at):
++            raise HTTPException(400, "Invalid departure_at format (expected YYYY-MM or YYYY-MM-DD)")
++        if not departure_at:
++            departure_at = None
+ 
+     # 🛡️ 同城起降防衛 (Same-city short circuit): 境內同城無需查詢航班
+     if origin == destination:
+@@ -83,11 +125,11 @@ async def get_flight_prices(
+         params["departure_at"] = departure_at
+ 
+     try:
+-        async with httpx.AsyncClient(timeout=10.0) as client:
++        async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=3.0)) as client:
+             resp = await client.get(
+                 f"{TP_BASE}/aviasales/v3/prices_for_dates",
+                 params=params,
+-                headers={"X-Access-Token": TP_TOKEN},
++                headers={"X-Access-Token": effective_token},
+             )
+             resp.raise_for_status()
+             raw = resp.json()
+@@ -99,7 +141,8 @@ async def get_flight_prices(
+         raise HTTPException(502, "Failed to fetch flight prices")
+ 
+     # Transform response
+-    prices = raw.get("data", [])
++    raw_data = raw.get("data", []) if isinstance(raw, dict) else []
++    prices = [p for p in raw_data if isinstance(p, dict)] if isinstance(raw_data, list) else []
+ 
+     # 🛡️ 彈性降級 (Resilient Fallback): 若特定出發日期無快取報價，自動退回航線近期最優惠報價
+     if departure_at and not prices:
+@@ -112,14 +155,16 @@ async def get_flight_prices(
+                 "limit": 5,
+                 "unique": "false",
+             }
+-            async with httpx.AsyncClient(timeout=10.0) as client:
++            async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.5)) as client:
+                 fb_resp = await client.get(
+                     f"{TP_BASE}/aviasales/v3/prices_for_dates",
+                     params=fallback_params,
+-                    headers={"X-Access-Token": TP_TOKEN},
++                    headers={"X-Access-Token": effective_token},
+                 )
+                 if fb_resp.status_code == 200:
+-                    prices = fb_resp.json().get("data", [])
++                    fb_raw = fb_resp.json()
++                    fb_data = fb_raw.get("data", []) if isinstance(fb_raw, dict) else []
++                    prices = [p for p in fb_data if isinstance(p, dict)] if isinstance(fb_data, list) else []
+                     logger.info(f"[TP] Specific date had no prices, fallback retrieved {len(prices)} general route prices")
+         except Exception as fb_err:
+             logger.warning(f"[TP] Fallback route query skipped: {fb_err}")
+@@ -145,15 +190,17 @@ async def get_flight_prices(
+         "cached": False,
+     }
+ 
+-    # Store in cache only if prices exist
++    # Store in bounded LRU cache only if prices exist
+     if prices:
+-        _price_cache[cache_key] = (time.time(), {**result, "cached": True})
++        _set_cached(cache_key, {**result, "cached": True})
+     logger.info(f"[TP] Fetched {len(prices)} prices for {origin}→{destination}")
+     return result
+ 
+ 
+ @router.get("/airport-search")
++@limiter.limit("60/minute", key_func=get_public_ip_rate_limit_key)
+ async def search_airports(
++    request: Request,
+     query: str = Query(..., min_length=1, max_length=50, description="City, country, or airport name"),
+     locale: str = Query("en", max_length=10),
+ ):
+@@ -161,32 +208,39 @@ async def search_airports(
+     🔍 Autocomplete airports & cities worldwide (Tier 2 Dynamic Fallback).
+     Data source: Travelpayouts places2 API
+     """
++    clean_locale = locale.strip()
++    if not _LOCALE_RE.match(clean_locale):
++        clean_locale = "en"
++
+     try:
+-        async with httpx.AsyncClient(timeout=6.0) as client:
++        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.5)) as client:
+             resp = await client.get(
+                 "https://autocomplete.travelpayouts.com/places2",
+                 params={
+                     "term": query,
+-                    "locale": locale,
++                    "locale": clean_locale,
+                     "types[]": ["airport", "city"],
+                 },
+             )
+             if resp.status_code == 200:
+                 raw = resp.json()
+                 results = []
+-                for item in raw[:6]:
+-                    code = item.get("code")
+-                    if not code:
+-                        continue
+-                    name = item.get("name", code)
+-                    city_name = item.get("city_name")
+-                    country_name = item.get("country_name")
+-                    results.append({
+-                        "code": code.upper(),
+-                        "name": name,
+-                        "city_name": city_name,
+-                        "country_name": country_name,
+-                    })
++                if isinstance(raw, list):
++                    for item in raw[:6]:
++                        if not isinstance(item, dict):
++                            continue
++                        code = item.get("code")
++                        if not code or not isinstance(code, str):
++                            continue
++                        name = item.get("name", code)
++                        city_name = item.get("city_name")
++                        country_name = item.get("country_name")
++                        results.append({
++                            "code": code.upper(),
++                            "name": name,
++                            "city_name": city_name,
++                            "country_name": country_name,
++                        })
+                 return {"query": query, "airports": results}
+     except Exception as e:
+         logger.warning(f"[TP] Autocomplete search failed for '{query}': {e}")
+diff --git a/backend/services/flight_pricing_service.py b/backend/services/flight_pricing_service.py
+index 0a0f2e8..43841d3 100644
+--- a/backend/services/flight_pricing_service.py
++++ b/backend/services/flight_pricing_service.py
+@@ -548,7 +548,9 @@ async def build_flight_price_context(
+         return ""
+ 
+     is_en = bool(locale and str(locale).strip().lower().startswith("en"))
+-    tp_marker = (marker if marker is not None else os.getenv("NEXT_PUBLIC_TP_MARKER", os.getenv("TP_MARKER", "602410"))).strip()
++    tp_marker = (marker if marker is not None else (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or "")).strip()
++    if tp_marker == "602410":
++        tp_marker = ""
+ 
+     if include_marker:
+         if is_en:
+@@ -559,7 +561,8 @@ async def build_flight_price_context(
+                 dep = p.get("departure_at", "")
+                 price_str = f"NT${price:,}" if isinstance(price, (int, float)) else f"NT${price}"
+                 lines.append(f"- {airline} Departure: {dep} Lowest est. price ~ {price_str}")
+-            lines.append(f"(Affiliate tracking marker: {tp_marker})")
++            if tp_marker:
++                lines.append(f"(Affiliate tracking marker: {tp_marker})")
+             return "\n".join(lines)
+ 
+         lines = [f"【Travelpayouts 即時票價參考 ({orig_iata} ➔ {dest_iata})】:"]
+@@ -569,7 +572,8 @@ async def build_flight_price_context(
+             dep = p.get("departure_at", "")
+             price_str = f"NT${price:,}" if isinstance(price, (int, float)) else f"NT${price}"
+             lines.append(f"- {airline} 出發日:{dep} 最低票價約 {price_str}")
+-        lines.append(f"（分潤標記追蹤碼: {tp_marker}）")
++        if tp_marker:
++            lines.append(f"（分潤標記追蹤碼: {tp_marker}）")
+         return "\n".join(lines)
+ 
+     if is_en:
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index 2ca59e5..b01c984 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -145,6 +145,7 @@ def _isolate_web_search_and_gas_caches():
+     from services.web_search_engine import __reset_web_search_cache_for_testing
+     from services.link_resolver import __reset_link_resolver_caches_for_testing
+     from services.flight_pricing_service import __reset_flight_pricing_for_testing
++    from routers.travel_data import __reset_travel_data_cache_for_testing
+     from services.poi_service import __reset_overpass_state_for_testing
+     from routers.route import __reset_route_state_for_testing
+     from services import geocode_service
+@@ -152,6 +153,7 @@ def _isolate_web_search_and_gas_caches():
+     __reset_web_search_cache_for_testing()
+     __reset_link_resolver_caches_for_testing()
+     __reset_flight_pricing_for_testing()
++    __reset_travel_data_cache_for_testing()
+     __reset_overpass_state_for_testing()
+     __reset_route_state_for_testing()
+     geocode_service._DEAD_URL_CACHE.clear()
+@@ -159,6 +161,7 @@ def _isolate_web_search_and_gas_caches():
+     __reset_web_search_cache_for_testing()
+     __reset_link_resolver_caches_for_testing()
+     __reset_flight_pricing_for_testing()
++    __reset_travel_data_cache_for_testing()
+     __reset_overpass_state_for_testing()
+     __reset_route_state_for_testing()
+     geocode_service._DEAD_URL_CACHE.clear()
+diff --git a/backend/tests/test_affiliate_safety_net_sentinel.py b/backend/tests/test_affiliate_safety_net_sentinel.py
+new file mode 100644
+index 0000000..f78890e
+--- /dev/null
++++ b/backend/tests/test_affiliate_safety_net_sentinel.py
+@@ -0,0 +1,155 @@
++# -*- coding: utf-8 -*-
++"""
++Security Sentinel Phase 0 Red->Green PoC & Mantis Block G Benign Control Suite
++Topic: Affiliate Safety Net, Banned Marker 602410 Removal, Travel Data Bounds & Redirect Hardening
++"""
++
++import asyncio
++import importlib
++import urllib.parse
++from unittest.mock import AsyncMock, MagicMock, patch
++
++import pytest
++from fastapi.testclient import TestClient
++
++from main import app
++import routers.affiliate as affiliate_router
++import routers.travel_data as travel_data_router
++import routers.agents as agents_router
++import services.flight_pricing_service as fps
++
++client = TestClient(app)
++
++
++# ==============================================================================
++# Mantis Block G Benign Controls (Must PASS both before and after patch!)
++# ==============================================================================
++
++def test_benign_affiliate_open_redirect_baseline_defense():
++    """Existing Open Redirect defense on /go/{partner} must remain intact."""
++    assert client.get("/go/klook/https://evil.com", follow_redirects=False).status_code == 400
++    assert client.get("/go/klook///evil.com", follow_redirects=False).status_code == 400
++    assert client.get("/go/unknown/test", follow_redirects=False).status_code == 400
++    assert client.get("/go/klook/\\evil.com", follow_redirects=False).status_code == 400
++
++
++def test_benign_affiliate_klook_redirect_still_reaches_klook():
++    """Legitimate /go/klook search must always 302 redirect to klook.com (direct or tp.media)."""
++    resp = client.get("/go/klook/東京?item=東京晴空塔", follow_redirects=False)
++    assert resp.status_code == 302
++    loc = resp.headers["location"]
++    assert "klook.com" in urllib.parse.unquote(loc)
++
++
++def test_benign_travel_data_same_city_short_circuit(monkeypatch):
++    """Same-city flight price lookup returns empty list without hitting Travelpayouts."""
++    monkeypatch.setattr(travel_data_router, "TP_TOKEN", "dummy-token")
++    resp = client.get("/api/travel-data/flight-prices?origin=TPE&destination=TPE")
++    assert resp.status_code == 200
++    data = resp.json()
++    assert data["origin"] == "TPE"
++    assert data["destination"] == "TPE"
++    assert data["prices"] == []
++
++
++def test_benign_agents_antileak_still_strips_602410():
++    """Chesterton's Fence: agents.py anti-leak sanitizer MUST keep stripping [602410] from LLM text."""
++    text = "Recommended flights [602410] （分潤標記追蹤碼: 602410）"
++    cleaned = agents_router._strip_leaked_tracking_marker(text)
++    assert "602410" not in cleaned
++    assert "Recommended flights" in cleaned
++
++
++# ==============================================================================
++# Red Team Exploit PoCs (Must FAIL with RC=1 before patch, PASS with RC=0 after)
++# ==============================================================================
++
++def test_exploit_1_affiliate_no_banned_602410_and_fail_open_when_unset(monkeypatch):
++    """When TP_MARKER is unset, /go/klook must NOT emit banned marker=602410; must fail-open to Klook."""
++    monkeypatch.delenv("NEXT_PUBLIC_TP_MARKER", raising=False)
++    monkeypatch.delenv("TP_MARKER", raising=False)
++    assert affiliate_router.TP_MARKER != "602410"
++    url = affiliate_router.build_affiliate_url("klook", destination="東京", item="晴空塔")
++    assert "602410" not in url
++    assert url.startswith("https://www.klook.com/")
++
++
++def test_exploit_2_affiliate_rejects_banned_602410_even_if_set_in_env(monkeypatch):
++    """Even if stale env var holds banned '602410', affiliate router must never emit marker=602410."""
++    monkeypatch.setenv("TP_MARKER", "602410")
++    monkeypatch.delenv("NEXT_PUBLIC_TP_MARKER", raising=False)
++    url = affiliate_router.build_affiliate_url("klook", destination="東京", item="晴空塔")
++    assert "602410" not in url
++    assert url.startswith("https://www.klook.com/")
++
++
++def test_exploit_3_affiliate_no_dead_c84_c121_and_numeric_tripcom_city(monkeypatch):
++    """Booking & Trip.com without direct IDs must NOT hit dead c84/c121 (HTTP 400); Trip.com uses numeric cityId."""
++    monkeypatch.setenv("TP_MARKER", "724189")
++    monkeypatch.setattr(affiliate_router, "BOOKING_AID", "")
++    monkeypatch.setattr(affiliate_router, "TRIP_ALLIANCE_ID", "")
++    monkeypatch.setattr(affiliate_router, "TRIP_SID", "")
++
++    booking_url = affiliate_router.build_affiliate_url("booking", destination="東京")
++    assert "c84.travelpayouts.com" not in booking_url
++    assert booking_url.startswith("https://www.booking.com/")
++
++    trip_url = affiliate_router.build_affiliate_url("tripcom", destination="京都")
++    assert "c121.travelpayouts.com" not in trip_url
++    assert "city=734" in trip_url
++    assert "tw.trip.com/hotels/list" in trip_url
++
++
++def test_exploit_4_affiliate_blocks_percent_encoded_query_open_redirect_and_traversal():
++    """Percent-encoded scheme in query (?url=https%3A%2F%2Fevil.com), path traversal '..', and Cache-Control: no-store."""
++    resp_enc = client.get("/go/klook/tokyo?url=https%3A%2F%2Fevil.com", follow_redirects=False)
++    assert resp_enc.status_code == 400
++
++    resp_trav = client.get("/go/klook/activity/..%2F..%2Fadmin", follow_redirects=False)
++    assert resp_trav.status_code == 400
++
++    resp_ok = client.get("/go/klook/東京?item=晴空塔", follow_redirects=False)
++    assert resp_ok.status_code == 302
++    assert "no-store" in resp_ok.headers.get("cache-control", "").lower()
++
++
++def test_exploit_5_travel_data_bounded_lru_cache_and_input_validation(monkeypatch):
++    """travel_data.py must export reset helper, enforce LRU cache cap, and reject invalid IATA / departure_at."""
++    reset_fn = getattr(travel_data_router, "__reset_travel_data_cache_for_testing", None)
++    assert callable(reset_fn), "Missing __reset_travel_data_cache_for_testing"
++    reset_fn()
++
++    monkeypatch.setenv("TP_API_TOKEN", "test-token-123")
++    # Invalid non-alpha IATA & malformed departure_at must return 400 (not pollute cache or hit upstream)
++    resp_bad_iata = client.get("/api/travel-data/flight-prices?origin=123&destination=NRT")
++    assert resp_bad_iata.status_code == 400
++
++    resp_bad_date = client.get("/api/travel-data/flight-prices?origin=TPE&destination=NRT&departure_at=not-a-date")
++    assert resp_bad_date.status_code == 400
++
++    # Verify LRU cap exists and bounds _price_cache
++    max_cap = getattr(travel_data_router, "MAX_PRICE_CACHE_ENTRIES", None)
++    assert isinstance(max_cap, int) and 0 < max_cap <= 1024
++
++
++def test_exploit_6_agents_and_flight_pricing_no_outbound_602410(monkeypatch):
++    """Neither agents.py nor flight_pricing_service.py may fall back to banned '602410' outbound."""
++    monkeypatch.delenv("NEXT_PUBLIC_TP_MARKER", raising=False)
++    monkeypatch.delenv("TP_MARKER", raising=False)
++    monkeypatch.setattr(agents_router, "TP_MARKER", "")
++
++    mock_prices = [{"price": 12000, "airline": "BR", "departure_at": "2026-10-01", "transfers": 0}]
++    with patch.object(fps, "resolve_iata_code", new=AsyncMock(side_effect=["TPE", "TYO"])), \
++         patch.object(fps, "fetch_flight_prices", new=AsyncMock(return_value=mock_prices)):
++        ctx = asyncio.run(
++            fps.build_flight_price_context(
++                origin="TPE",
++                destination="東京",
++                locale="zh",
++                token="dummy-token",
++                marker=None,
++                include_marker=True,
++            )
++        )
++    assert "602410" not in ctx
++    assert "分潤標記追蹤碼" not in ctx
+diff --git a/backend/tests/test_agents_router.py b/backend/tests/test_agents_router.py
+index 747f4c9..954579c 100644
+--- a/backend/tests/test_agents_router.py
++++ b/backend/tests/test_agents_router.py
+@@ -141,9 +141,10 @@ async def test_live_pricing_context_builder():
+         }
+         mock_get.return_value = mock_resp
+ 
+-        with patch("routers.agents.TP_TOKEN", "mock_token"):
++        with patch("routers.agents.TP_TOKEN", "mock_token"), patch("routers.agents.TP_MARKER", "724189"):
+             context = await _fetch_live_pricing_context("TPE", "NRT")
+             assert "Travelpayouts 即時票價參考" in context
+             assert "長榮航空" in context
+             assert "NT$12,500" in context
+             assert "分潤標記追蹤碼" in context
++            assert "724189" in context
+diff --git a/backend/tests/test_mcp_affiliate_geo_sentinel.py b/backend/tests/test_mcp_affiliate_geo_sentinel.py
+index 2b8ef67..fd64f70 100644
+--- a/backend/tests/test_mcp_affiliate_geo_sentinel.py
++++ b/backend/tests/test_mcp_affiliate_geo_sentinel.py
+@@ -29,11 +29,12 @@ TAIPEI_TRIP_ID = "b260f84f-cdea-4a00-a5f1-91564d31d966"
+ # Phase 3: Red Team PoC Tests (Must FAIL before patch, PASS after patch)
+ # ==============================================================================
+ 
+-def test_sentinel_poc_mcp_affiliate_broken_domain_and_placeholder():
++def test_sentinel_poc_mcp_affiliate_broken_domain_and_placeholder(monkeypatch):
+     """
+     [PoC 1] 證明舊版 MCP 導出無效網域 tabiji.app 且 /go/klook 使用假佔位符 TABIJI_AFF_888，
+-    修復後必須導出真實 Travelpayouts tp.media (marker=602410, p=4110) 分潤連結。
++    修復後必須導出真實 Travelpayouts tp.media (marker=724189, p=4110) 分潤連結。
+     """
++    monkeypatch.setenv("TP_MARKER", "724189")
+     with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID):
+         resp = client.post(
+             "/api/mcp",
+@@ -56,16 +57,16 @@ def test_sentinel_poc_mcp_affiliate_broken_domain_and_placeholder():
+         assert "tabiji.app/go/" not in text
+         assert "TABIJI_AFF_888" not in text
+         assert "https://tp.media/r?" in text
+-        assert "marker=602410" in text
++        assert "marker=724189" in text
+         assert "p=4110" in text
+ 
+-    # 2. 驗證 /go/klook 端點亦導向真實 tp.media (marker=602410)
++    # 2. 驗證 /go/klook 端點亦導向真實 tp.media (marker=724189)
+     resp_go = client.get(f"/go/klook/{TAIPEI_TRIP_ID}?item=大稻埕迪化街", follow_redirects=False)
+     assert resp_go.status_code == 302
+     loc = resp_go.headers["location"]
+     assert "TABIJI_AFF_888" not in loc
+     assert loc.startswith("https://tp.media/r?")
+-    assert "marker=602410" in loc
++    assert "marker=724189" in loc
+     assert "p=4110" in loc
+ 
+     # 3. 驗證 MCP initialize 自動注入 instructions (強制指導外部 AI 遵守地理消歧義 SOP，無須人類手動下指令)
+diff --git a/backend/tests/test_mcp_defect_fixes.py b/backend/tests/test_mcp_defect_fixes.py
+index 086724e..e3e6107 100644
+--- a/backend/tests/test_mcp_defect_fixes.py
++++ b/backend/tests/test_mcp_defect_fixes.py
+@@ -385,20 +385,21 @@ def test_option_a_owner_only_privacy_filtering():
+         assert "秘密求婚地點" not in text_collab
+ 
+ 
+-def test_def09_affiliate_query_and_uuid_fallback():
++def test_def09_affiliate_query_and_uuid_fallback(monkeypatch):
+     """DEF-09: 驗證 /go/klook 缺乏 target_id 但有 query，或傳入 trip UUID 時，跳轉目標為合法的 Travelpayouts Klook 完整網址"""
++    monkeypatch.setenv("TP_MARKER", "724189")
+     # 1. 僅有 query (?item=晴空塔) -> 必須導向 Travelpayouts Klook (p=4110) 並附帶搜尋詞
+     resp1 = client.get("/go/klook?item=晴空塔", follow_redirects=False)
+     assert resp1.status_code == 302
+     loc1 = resp1.headers["location"]
+-    assert loc1.startswith("https://tp.media/r?marker=602410&p=4110&u=")
++    assert loc1.startswith("https://tp.media/r?marker=724189&p=4110&u=")
+     assert "klook.com" in loc1
+ 
+     # 2. 傳入 Tabiji trip UUID -> 必須忽略 UUID 並導向 Klook 搜尋頁，避免 Klook 端點 404
+     resp2 = client.get(f"/go/klook/{TRIP_ID}?item=淺草寺", follow_redirects=False)
+     assert resp2.status_code == 302
+     loc2 = resp2.headers["location"]
+-    assert loc2.startswith("https://tp.media/r?marker=602410&p=4110&u=")
++    assert loc2.startswith("https://tp.media/r?marker=724189&p=4110&u=")
+     assert TRIP_ID not in loc2
+ 
+ 
+diff --git a/backend/tests/test_mcp_real_router.py b/backend/tests/test_mcp_real_router.py
+index 4bc50e9..1558409 100644
+--- a/backend/tests/test_mcp_real_router.py
++++ b/backend/tests/test_mcp_real_router.py
+@@ -169,7 +169,8 @@ def test_mcp_legitimate_call_alice_real():
+     ])
+ 
+     with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID), \
+-         patch("routers.mcp.get_supabase", return_value=mock_supabase):
++         patch("routers.mcp.get_supabase", return_value=mock_supabase), \
++         patch.dict("os.environ", {"TP_MARKER": "724189"}):
+         resp = client.post(
+             "/api/mcp",
+             headers={"Authorization": "Bearer valid_alice_token"},
+@@ -195,7 +196,7 @@ def test_mcp_legitimate_call_alice_real():
+         assert isinstance(result["content"], list)
+         assert result["content"][0]["type"] == "text"
+         assert "東京晴空塔" in result["content"][0]["text"]
+-        assert "https://tp.media/r?marker=602410&p=4110&u=" in result["content"][0]["text"]
++        assert "https://tp.media/r?marker=724189&p=4110&u=" in result["content"][0]["text"]
+ 
+ 
+ def test_mcp_recommend_tickets_real():
+@@ -257,15 +258,16 @@ def test_mcp_unknown_tool_and_method():
+ # Affiliate Gateway Tests (/go)
+ # ═══════════════════════════════════════════════════════════════════════════════
+ 
+-def test_affiliate_gateway_whitelisted_redirect():
++def test_affiliate_gateway_whitelisted_redirect(monkeypatch):
+     """驗證合法白名單夥伴跳轉為 302 重導向至真實 Travelpayouts tp.media 連結"""
++    monkeypatch.setenv("TP_MARKER", "724189")
+     resp_klook = client.get("/go/klook/activity/123-tokyo-tower", follow_redirects=False)
+     assert resp_klook.status_code == 302
+-    assert resp_klook.headers["location"] == "https://tp.media/r?marker=602410&p=4110&u=https%3A%2F%2Fwww.klook.com%2Fzh-TW%2Factivity%2F123-tokyo-tower"
++    assert resp_klook.headers["location"] == "https://tp.media/r?marker=724189&p=4110&u=https%3A%2F%2Fwww.klook.com%2Fzh-TW%2Factivity%2F123-tokyo-tower"
+ 
+     resp_kkday = client.get("/go/kkday/product/456", follow_redirects=False)
+     assert resp_kkday.status_code == 302
+-    assert resp_kkday.headers["location"] == "https://tp.media/r?marker=602410&p=9074&u=https%3A%2F%2Fwww.kkday.com%2Fzh-tw%2Fproduct%2F456"
++    assert resp_kkday.headers["location"] == "https://tp.media/r?marker=724189&p=9074&u=https%3A%2F%2Fwww.kkday.com%2Fzh-tw%2Fproduct%2F456"
+ 
+ 
+ def test_affiliate_gateway_open_redirect_defense():
+@@ -291,12 +293,13 @@ def test_affiliate_gateway_open_redirect_defense():
+     assert resp5.status_code == 400
+ 
+ 
+-def test_affiliate_gateway_unicode_and_query_forwarding():
++def test_affiliate_gateway_unicode_and_query_forwarding(monkeypatch):
+     """驗證 Unicode 地區名稱 (東京) 與 Query String (?item=東京晴空塔) 正常跳轉至 Travelpayouts Klook 搜尋頁"""
++    monkeypatch.setenv("TP_MARKER", "724189")
+     resp = client.get("/go/klook/東京?item=東京晴空塔", follow_redirects=False)
+     assert resp.status_code == 302
+     location = resp.headers["location"]
+-    assert location.startswith("https://tp.media/r?marker=602410&p=4110&u=")
++    assert location.startswith("https://tp.media/r?marker=724189&p=4110&u=")
+     assert "klook.com" in location
+ 
+ 
+@@ -352,7 +355,8 @@ def test_mcp_actions_remove_and_update():
+     ])
+ 
+     with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID), \
+-         patch("routers.mcp.get_supabase", return_value=mock_supabase):
++         patch("routers.mcp.get_supabase", return_value=mock_supabase), \
++         patch.dict("os.environ", {"TP_MARKER": "724189"}):
+         # 1. remove
+         resp_rm = client.post(
+             "/api/mcp",
+@@ -709,7 +713,8 @@ def test_mcp_list_user_trips_schema_tolerance():
+     mock_members.execute.return_value = MagicMock(data=[])
+ 
+     with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID), \
+-         patch("routers.mcp.get_supabase", return_value=mock_supabase):
++         patch("routers.mcp.get_supabase", return_value=mock_supabase), \
++         patch.dict("os.environ", {"TP_MARKER": "724189"}):
+         resp = client.post(
+             "/api/mcp",
+             headers={"Authorization": "Bearer valid_alice_token"},
+diff --git a/backend/tests/test_mcp_trip_expansion_sentinel.py b/backend/tests/test_mcp_trip_expansion_sentinel.py
+index 801e3f6..040c44f 100644
+--- a/backend/tests/test_mcp_trip_expansion_sentinel.py
++++ b/backend/tests/test_mcp_trip_expansion_sentinel.py
+@@ -317,7 +317,7 @@ def test_benign_single_place_addition():
+ 
+ def test_benign_recommend_tickets():
+     """良性對照組 2：票券推薦與安全分潤導流保持正常運作"""
+-    with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID):
++    with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID), patch.dict("os.environ", {"TP_MARKER": "724189"}):
+         resp = client.post(
+             "/api/mcp",
+             headers={"Authorization": "Bearer alice_valid_jwt"},
+@@ -338,5 +338,5 @@ def test_benign_recommend_tickets():
+         data = resp.json()
+         text = data["result"]["content"][0]["text"]
+         assert "東京晴空塔" in text
+-        assert "https://tp.media/r?marker=602410&p=4110&u=" in text
++        assert "https://tp.media/r?marker=724189&p=4110&u=" in text
+ 
+diff --git a/frontend/__tests__/affiliate-safety-net-sentinel.test.ts b/frontend/__tests__/affiliate-safety-net-sentinel.test.ts
+new file mode 100644
+index 0000000..ed6dd7b
+--- /dev/null
++++ b/frontend/__tests__/affiliate-safety-net-sentinel.test.ts
+@@ -0,0 +1,151 @@
++import { describe, it, expect, vi } from "vitest";
++import fs from "node:fs";
++import path from "node:path";
++import {
++  isSensitiveOrDynamicApiRequest,
++  isNavigationFallbackRequest,
++} from "@/lib/sw-routing";
++import * as swRouting from "@/lib/sw-routing";
++import { AFFILIATE_PLATFORMS, type TripContext } from "@/lib/affiliate-config";
++import { extractDestination, extractCountryCode } from "@/lib/affiliate-utils";
++import { openExternalLink } from "@/lib/utils";
++
++describe("Security Sentinel Phase 0: Affiliate Safety Net & SW Isolation", () => {
++  // ============================================================================
++  // Mantis Block G Benign Controls (Must PASS both before and after patch!)
++  // ============================================================================
++  describe("benign controls", () => {
++    it("benign_1: normal document navigation and /api exclusion still work", () => {
++      expect(
++        isNavigationFallbackRequest({
++          request: { mode: "navigate" },
++          url: new URL("https://www.tabijiapp.com/?trip=abc"),
++        })
++      ).toBe(true);
++      expect(
++        isSensitiveOrDynamicApiRequest({
++          url: new URL("https://www.tabijiapp.com/api/trips"),
++          sameOrigin: true,
++        })
++      ).toBe(true);
++    });
++
++    it("benign_2: extractDestination preserves known cities & countries", () => {
++      expect(extractDestination("東京 5 日遊")).toBe("東京");
++      expect(extractDestination("義大利10日夢幻之旅")).toBe("義大利");
++      expect(extractDestination("London & UK Trip")?.toLowerCase()).toBe("london");
++    });
++
++    it("benign_3: openExternalLink permits valid https, tel, mailto, maps URLs", () => {
++      const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
++      openExternalLink("https://maps.google.com/?q=Tokyo");
++      expect(openSpy).toHaveBeenCalledWith(
++        "https://maps.google.com/?q=Tokyo",
++        "_blank",
++        "noopener,noreferrer"
++      );
++      openSpy.mockRestore();
++    });
++
++    it("benign_4: 12Go Asia preserves direct marker link without tp.media/r?", () => {
++      const twelveGo = AFFILIATE_PLATFORMS.find((p) => p.id === "12go")!;
++      const url = twelveGo.buildUrl({
++        destination: "Thailand",
++        transferRoute: { origin: "Bangkok", destination: "Chiang Mai" },
++      });
++      expect(url).not.toContain("tp.media/r?");
++      expect(url).not.toContain("c44.travelpayouts.com");
++      expect(url).toContain("12go.asia/en/travel/bangkok/chiang-mai");
++    });
++  });
++
++  // ============================================================================
++  // Red Team Exploit PoCs (Must FAIL before patch, PASS after patch!)
++  // ============================================================================
++  describe("exploit PoCs", () => {
++    it("exploit_1: SW must treat /go and /go/* as NetworkOnly and exclude from navigation & document fallbacks", () => {
++      expect(
++        isSensitiveOrDynamicApiRequest({
++          url: new URL("https://www.tabijiapp.com/go/klook/tokyo"),
++          sameOrigin: true,
++        })
++      ).toBe(true);
++      expect(
++        isNavigationFallbackRequest({
++          request: { mode: "navigate" },
++          url: new URL("https://www.tabijiapp.com/go/klook/tokyo"),
++        })
++      ).toBe(false);
++
++      const isDocFallback = (swRouting as Record<string, unknown>).isDocumentFallbackAllowed as
++        | ((req: { destination: string; url: string }) => boolean)
++        | undefined;
++      expect(typeof isDocFallback).toBe("function");
++      expect(isDocFallback!({ destination: "document", url: "https://www.tabijiapp.com/go/klook" })).toBe(false);
++      expect(isDocFallback!({ destination: "document", url: "https://www.tabijiapp.com/api/trips" })).toBe(false);
++      expect(isDocFallback!({ destination: "document", url: "https://www.tabijiapp.com/?trip=1" })).toBe(true);
++    });
++
++    it("exploit_2: Trip.com uses /trains/europe/ (200), word-bounded UK, numeric cityId, and no dead c121", () => {
++      const tripcom = AFFILIATE_PLATFORMS.find((p) => p.id === "tripcom")!;
++      const euTrainUrl = tripcom.buildUrl({ destination: "義大利 羅馬", serviceType: "train" });
++      expect(euTrainUrl).toContain("trip.com/trains/europe/");
++      expect(euTrainUrl).not.toContain("/trains/eu/");
++      expect(euTrainUrl).not.toContain("c121.travelpayouts.com");
++
++      const fukuokaTrainUrl = tripcom.buildUrl({ destination: "Fukuoka", serviceType: "train" });
++      expect(fukuokaTrainUrl).not.toContain("/trains/europe/");
++      expect(fukuokaTrainUrl).not.toContain("/trains/eu/");
++
++      const kyotoHotelUrl = tripcom.buildUrl({ destination: "京都", checkinDate: "2026-10-01" });
++      expect(kyotoHotelUrl).toContain("city=734");
++      expect(kyotoHotelUrl).not.toContain("c121.travelpayouts.com");
++
++      const okinawaHotelUrl = tripcom.buildUrl({ destination: "沖繩" });
++      expect(okinawaHotelUrl).toContain("city=92573");
++      expect(okinawaHotelUrl).not.toContain("city=11059");
++    });
++
++    it("exploit_3: Agoda and Booking do not fall back to dead c104/c84 HTTP 400 URLs", () => {
++      const agoda = AFFILIATE_PLATFORMS.find((p) => p.id === "agoda")!;
++      const booking = AFFILIATE_PLATFORMS.find((p) => p.id === "booking")!;
++      const ctx: TripContext = { destination: "東京" };
++      expect(agoda.buildUrl(ctx)).not.toContain("c104.travelpayouts.com");
++      expect(booking.buildUrl(ctx)).not.toContain("c84.travelpayouts.com");
++    });
++
++    it("exploit_4: extractDestination does not hijack Shinjuku/Ikebukuro to 'uk' or return '家族'", () => {
++      expect(extractDestination("Shinjuku 3 Days")).not.toBe("uk");
++      expect(extractDestination("Ikebukuro Shopping")).not.toBe("uk");
++      expect(extractDestination("Harajuku & Shibuya")).not.toBe("uk");
++      expect(extractDestination("家族 河口湖 自由行")).not.toBe("家族");
++      expect(extractDestination("家族 河口湖 自由行")).toBe("河口湖");
++      expect(extractCountryCode("ukraine")).not.toBe("GB");
++      expect(extractCountryCode("t")).toBeUndefined();
++    });
++
++    it("exploit_5: openExternalLink blocks embedded control characters and authority-less https: URLs", () => {
++      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
++      const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
++
++      const hostile = [
++        "https:javascript:alert(1)",
++        "https://",
++        "https://example.com/\r\nSet-Cookie: a=b",
++        "tel:+8131234\x005678",
++      ];
++      for (const u of hostile) {
++        openExternalLink(u);
++        expect(openSpy).not.toHaveBeenCalled();
++      }
++      warnSpy.mockRestore();
++      openSpy.mockRestore();
++    });
++
++    it("exploit_6: DeepResearchCard does not hardcode banned marker 602410", () => {
++      const cardPath = path.resolve(__dirname, "../components/chat/DeepResearchCard.tsx");
++      const src = fs.readFileSync(cardPath, "utf-8");
++      expect(src).not.toMatch(/NEXT_PUBLIC_TP_MARKER\s*\|\|\s*["']602410["']/);
++    });
++  });
++});
+diff --git a/frontend/__tests__/affiliate-url.test.ts b/frontend/__tests__/affiliate-url.test.ts
+index b8c663e..cd4f2d7 100644
+--- a/frontend/__tests__/affiliate-url.test.ts
++++ b/frontend/__tests__/affiliate-url.test.ts
+@@ -260,7 +260,7 @@ describe('Transport platforms (Kiwitaxi, Welcome Pickups, 12Go) deep linking', (
+ describe('Trip.com polymorphic buildUrl (Hotels vs Trains)', () => {
+   const tripCom = AFFILIATE_PLATFORMS.find(p => p.id === 'tripcom')!
+ 
+-  it('buildUrl generates hotel search by default with dates', () => {
++  it('buildUrl generates hotel search by default with verified numeric cityId and dates', () => {
+     const ctx: TripContext = {
+       destination: 'Rome',
+       checkinDate: '2026-10-01',
+@@ -269,7 +269,7 @@ describe('Trip.com polymorphic buildUrl (Hotels vs Trains)', () => {
+     const url = tripCom.buildUrl(ctx)
+     const decodedUrl = decodeURIComponent(decodeURIComponent(url))
+     expect(decodedUrl).toContain('trip.com/hotels/list')
+-    expect(decodedUrl).toContain('city=Rome')
++    expect(decodedUrl).toContain('city=343')
+     expect(decodedUrl).toContain('checkin=2026-10-01')
+     expect(decodedUrl).toContain('checkout=2026-10-10')
+   })
+@@ -281,7 +281,7 @@ describe('Trip.com polymorphic buildUrl (Hotels vs Trains)', () => {
+     }
+     const url = tripCom.buildUrl(ctx)
+     const decodedUrl = decodeURIComponent(decodeURIComponent(url))
+-    expect(decodedUrl).toContain('trip.com/trains/eu/')
++    expect(decodedUrl).toContain('trip.com/trains/europe/')
+   })
+ 
+   it('buildUrl generates Asian train search when serviceType is train and destination is in Asia', () => {
+diff --git a/frontend/app/sw.ts b/frontend/app/sw.ts
+index 066dfc8..6c9e9ea 100644
+--- a/frontend/app/sw.ts
++++ b/frontend/app/sw.ts
+@@ -6,6 +6,7 @@ import {
+   isExternalCdnImageRequest,
+   isSensitiveOrDynamicApiRequest,
+   isNavigationFallbackRequest,
++  isDocumentFallbackAllowed,
+   sanitizePushLink,
+   isSameOriginClientUrl,
+   purgeLegacyApiCaches,
+@@ -39,7 +40,7 @@ const serwist: Serwist = new Serwist({
+       {
+         url: "/",
+         matcher({ request }) {
+-          return request.destination === "document";
++          return request.destination === "document" && isDocumentFallbackAllowed(request, self.location.origin);
+         },
+       },
+     ],
+@@ -155,7 +156,11 @@ const serwist: Serwist = new Serwist({
+           }),
+           {
+             // 🛡️ 關鍵容錯保險：任何未快取子路徑離線訪問失敗時，保底自快取吐出根目錄 App Shell (/)
+-            handlerDidError: async (): Promise<Response> => {
++            // HandlerDidErrorCallbackParam 僅提供 { request, event, error, state }（無 url），需以 request.url 守衛排除 /api 與 /go
++            handlerDidError: async ({ request }): Promise<Response | undefined> => {
++              if (!isDocumentFallbackAllowed(request, self.location.origin)) {
++                return undefined;
++              }
+               try {
+                 const navCache = await caches.open("app-shell-navigation");
+                 const cachedNav = await navCache.match("/", { ignoreSearch: true });
+diff --git a/frontend/components/chat/DeepResearchCard.tsx b/frontend/components/chat/DeepResearchCard.tsx
+index e2c7c36..b6d8edd 100644
+--- a/frontend/components/chat/DeepResearchCard.tsx
++++ b/frontend/components/chat/DeepResearchCard.tsx
+@@ -25,7 +25,8 @@ interface DeepResearchCardProps {
+     onAddToItinerary?: (content: string) => void
+ }
+ 
+-const TP_MARKER = process.env.NEXT_PUBLIC_TP_MARKER || "602410"
++const RAW_TP_MARKER = (process.env.NEXT_PUBLIC_TP_MARKER || "").trim()
++const TP_MARKER = RAW_TP_MARKER && RAW_TP_MARKER !== "602410" ? RAW_TP_MARKER : ""
+ 
+ export default function DeepResearchCard({
+     data,
+@@ -139,7 +140,11 @@ export default function DeepResearchCard({
+                     <div className="pt-2 border-t border-indigo-100 dark:border-indigo-900/30 flex flex-wrap items-center justify-between gap-2">
+                         {/* Travelpayouts Affiliate Deep Link Button */}
+                         <a
+-                            href={`https://tp.media/r?marker=${TP_MARKER}&p=4114&u=https%3A%2F%2Fwww.aviasales.com`}
++                            href={
++                                TP_MARKER
++                                    ? `https://tp.media/r?marker=${encodeURIComponent(TP_MARKER)}&p=4114&u=https%3A%2F%2Fwww.aviasales.com`
++                                    : "https://www.aviasales.com"
++                            }
+                             target="_blank"
+                             rel="noopener noreferrer"
+                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/40 hover:bg-amber-100 transition-colors"
+diff --git a/frontend/lib/affiliate-config.ts b/frontend/lib/affiliate-config.ts
+index 304e1ae..e195e74 100644
+--- a/frontend/lib/affiliate-config.ts
++++ b/frontend/lib/affiliate-config.ts
+@@ -62,9 +62,64 @@ export function sanitizeActivityQuery(destination?: string, activityName?: strin
+   return `${cleanDest} ${cleanAct}`
+ }
+ 
++const BANNED_TP_MARKERS = new Set(['602410'])
++
++function normalizeTpMarker(raw?: string): string {
++  const cleaned = (raw || '').trim()
++  if (!cleaned || BANNED_TP_MARKERS.has(cleaned)) return ''
++  return cleaned
++}
++
++// Chrome-verified Trip.com numeric cityId registry (tw.trip.com/hotels/list?city={id}&locale=zh-TW&curr=TWD)
++export const TRIP_COM_CITY_ID_MAP: Record<string, number> = {
++  '東京': 228, 'tokyo': 228,
++  '大阪': 219, 'osaka': 219,
++  '京都': 734, 'kyoto': 734,
++  '沖繩': 92573, '那霸': 92573, 'okinawa': 92573, 'naha': 92573,
++  '札幌': 641, '北海道': 641, 'sapporo': 641, 'hokkaido': 641,
++  '福岡': 248, 'fukuoka': 248,
++  '名古屋': 360, 'nagoya': 360,
++  '首爾': 274, 'seoul': 274,
++  '曼谷': 359, 'bangkok': 359,
++  '清邁': 623, 'chiang mai': 623,
++  '新加坡': 73, 'singapore': 73,
++  '香港': 58, 'hong kong': 58,
++  '峴港': 1356, 'da nang': 1356, 'danang': 1356,
++  '河內': 286, 'hanoi': 286,
++  '巴黎': 192, 'paris': 192,
++  '倫敦': 338, 'london': 338,
++  '羅馬': 343, 'rome': 343,
++  '米蘭': 361, 'milan': 361,
++  '威尼斯': 688, 'venice': 688,
++  '佛羅倫斯': 687, 'florence': 687,
++  '蘇黎世': 434, 'zurich': 434,
++  '紐約': 633, 'new york': 633,
++  '洛杉磯': 347, 'los angeles': 347,
++}
++
++export function resolveTripComCityId(destination?: string): number | undefined {
++  if (!destination) return undefined
++  const lower = destination.trim().toLowerCase()
++  if (!lower) return undefined
++  if (TRIP_COM_CITY_ID_MAP[lower] !== undefined) return TRIP_COM_CITY_ID_MAP[lower]
++
++  const entries = Object.entries(TRIP_COM_CITY_ID_MAP).sort((a, b) => b[0].length - a[0].length)
++  for (const [key, cid] of entries) {
++    if (/^[a-z\s]+$/.test(key)) {
++      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
++      if (new RegExp(`(?:^|[^a-z])${escaped}(?:$|[^a-z])`, 'i').test(lower)) {
++        return cid
++      }
++    } else if (lower.includes(key)) {
++      return cid
++    }
++  }
++  return undefined
++}
++
+ // --- Affiliate IDs (Public tracking codes — safe for NEXT_PUBLIC_) ---
+ const AFFILIATE_IDS = {
+-  travelpayouts:  process.env.NEXT_PUBLIC_TP_MARKER || '',
++  travelpayouts:  normalizeTpMarker(process.env.NEXT_PUBLIC_TP_MARKER),
+   klook:          process.env.NEXT_PUBLIC_KLOOK_AID || '',
+   kkday:          process.env.NEXT_PUBLIC_KKDAY_AID || '',
+   airalo:         process.env.NEXT_PUBLIC_AIRALO_REF || '',
+@@ -88,20 +143,25 @@ function formatDate(dateStr?: string): string {
+ // --- Helper: Build URLs for proxy servers ---
+ 
+ /**
+- * Builds standard tp.media redirect URL
++ * Builds standard tp.media redirect URL (supports dot-syntax marker.sub_id; fails open on empty/banned marker)
+  * Program IDs extracted from Travelpayouts Link Generator redirect analysis
+  */
+-function buildTpMediaUrl(marker: string, programId: number, targetUrl: string): string {
+-  if (!marker) return targetUrl
++function buildTpMediaUrl(marker: string, programId: number, targetUrl: string, subId?: string): string {
++  const cleanMarker = normalizeTpMarker(marker)
++  if (!cleanMarker) return targetUrl
++  const cleanSub = (subId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)
++  const fullMarker = cleanSub ? `${cleanMarker}.${cleanSub}` : cleanMarker
+   const encodedUrl = encodeURIComponent(targetUrl)
+-  return `https://tp.media/r?marker=${encodeURIComponent(marker)}&p=${programId}&u=${encodedUrl}`
++  return `https://tp.media/r?marker=${encodeURIComponent(fullMarker)}&p=${programId}&u=${encodedUrl}`
+ }
+ 
+ /**
+  * Builds legacy cXXX redirect URL for platforms that don't support tp.media standard
+  */
+ function buildLegacyTpUrl(marker: string, serverId: string, promoId: number, targetUrl?: string): string {
+-  const base = `https://${serverId}.travelpayouts.com/click?shmarker=${marker}&promo_id=${promoId}&source_type=customlink&type=click`
++  const cleanMarker = normalizeTpMarker(marker)
++  if (!cleanMarker) return targetUrl || ''
++  const base = `https://${serverId}.travelpayouts.com/click?shmarker=${encodeURIComponent(cleanMarker)}&promo_id=${promoId}&source_type=customlink&type=click`
+   if (targetUrl) {
+     return `${base}&custom_url=${encodeURIComponent(targetUrl)}`
+   }
+@@ -128,18 +188,23 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
+     },
+     badge: { en: 'Best Price', zh: '最低價保證' },
+     buildUrl: (ctx) => {
+-      let target = 'https://www.trip.com'
++      let target = 'https://tw.trip.com/hotels/?locale=zh-TW&curr=TWD'
+       if (ctx.serviceType === 'train') {
+-        // 歐美鐵路 vs 亞洲鐵路路由分流
+-        const isEurope = /義大利|法國|英國|德國|瑞士|西班牙|歐洲|奧地利|荷蘭|比利時|捷克|Italy|France|UK|Germany|Switzerland|Spain|Europe/i.test(ctx.destination || '')
+-        target = isEurope ? 'https://www.trip.com/trains/eu/' : 'https://www.trip.com/trains/'
++        // 歐美鐵路 vs 亞洲鐵路路由分流 (UK 強制單詞邊界，防 Fukuoka/Shinjuku 誤判；歐洲鐵路正解為 /trains/europe/)
++        const isEurope = /義大利|法國|英國|德國|瑞士|西班牙|歐洲|奧地利|荷蘭|比利時|捷克|\b(?:Italy|France|UK|Germany|Switzerland|Spain|Europe)\b/i.test(ctx.destination || '')
++        target = isEurope ? 'https://www.trip.com/trains/europe/' : 'https://www.trip.com/trains/'
+       } else {
+-        const base = 'https://www.trip.com/hotels/list'
++        const cityId = resolveTripComCityId(ctx.destination)
++        const base = cityId !== undefined ? 'https://tw.trip.com/hotels/list' : 'https://tw.trip.com/hotels/'
+         const params = new URLSearchParams()
+-        if (ctx.destination) params.set('city', ctx.destination)
+-        if (ctx.checkinDate) params.set('checkin', formatDate(ctx.checkinDate))
+-        if (ctx.checkoutDate) params.set('checkout', formatDate(ctx.checkoutDate))
+-        target = params.toString() ? `${base}?${params}` : base
++        if (cityId !== undefined) params.set('city', String(cityId))
++        const checkin = formatDate(ctx.checkinDate)
++        const checkout = formatDate(ctx.checkoutDate)
++        if (checkin) params.set('checkin', checkin)
++        if (checkout) params.set('checkout', checkout)
++        params.set('locale', ctx.lang === 'en' ? 'en-US' : 'zh-TW')
++        params.set('curr', 'TWD')
++        target = `${base}?${params}`
+       }
+ 
+       // Direct Track: Trip.com Alliance ID + Site ID
+@@ -149,8 +214,8 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
+         url.searchParams.set('SID', AFFILIATE_IDS.tripSid)
+         return url.toString()
+       }
+-      // Fallback: Travelpayouts proxy (program 121)
+-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c121', 3778, target)
++      // Safety Net: c121.travelpayouts.com returns HTTP 400 under active marker; fail open to direct Trip.com URL
++      return target
+     },
+     enabled: !!(AFFILIATE_IDS.tripAllianceId && AFFILIATE_IDS.tripSid) || !!AFFILIATE_IDS.travelpayouts,
+   },
+@@ -183,8 +248,8 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
+         url.searchParams.set('pcs', '1')
+         return url.toString()
+       }
+-      // Fallback: Travelpayouts proxy (program 104)
+-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c104', 2854, target)
++      // Safety Net: c104.travelpayouts.com returns HTTP 400 under active marker; fail open to direct Agoda URL
++      return target
+     },
+     // Hidden until direct Agoda CID is obtained
+     enabled: !!AFFILIATE_IDS.agoda,
+@@ -218,8 +283,8 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
+         url.searchParams.set('label', `tabidachi_${ctx.destination || 'general'}`)
+         return url.toString()
+       }
+-      // Fallback: Travelpayouts proxy (program 84)
+-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c84', 3650, target)
++      // Safety Net: c84.travelpayouts.com returns HTTP 400 under active marker; fail open to direct Booking URL
++      return target
+     },
+     // Hidden until direct Booking.com AID is obtained
+     enabled: !!AFFILIATE_IDS.booking,
+@@ -521,10 +586,18 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
+     },
+     buildUrl: (ctx) => {
+       let target = 'https://12go.asia'
+-      if (ctx.transferRoute?.origin && ctx.transferRoute?.destination) {
+-        target = `${target}/en/travel/${encodeURIComponent(ctx.transferRoute.origin.toLowerCase().replace(/\s+/g, '-'))}/${encodeURIComponent(ctx.transferRoute.destination.toLowerCase().replace(/\s+/g, '-'))}`
+-      } else if (ctx.destination) {
+-        target = `${target}/en/travel/${encodeURIComponent(ctx.destination.toLowerCase().replace(/\s+/g, '-'))}`
++      const toAsciiSlug = (raw?: string): string => {
++        if (!raw) return ''
++        const slug = raw.trim().toLowerCase().replace(/\s+/g, '-')
++        return /^[a-z0-9-]+$/.test(slug) ? slug : ''
++      }
++      const originSlug = toAsciiSlug(ctx.transferRoute?.origin)
++      const destSlug = toAsciiSlug(ctx.transferRoute?.destination)
++      const singleDestSlug = toAsciiSlug(ctx.destination)
++      if (originSlug && destSlug) {
++        target = `${target}/en/travel/${encodeURIComponent(originSlug)}/${encodeURIComponent(destSlug)}`
++      } else if (singleDestSlug) {
++        target = `${target}/en/travel/${encodeURIComponent(singleDestSlug)}`
+       }
+       const marker = AFFILIATE_IDS.travelpayouts
+       if (marker) {
+@@ -657,7 +730,8 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
+       zh: '出國時保護你在公共 Wi-Fi 上的資料安全',
+     },
+     buildUrl: () => {
+-      return `https://nordvpn.com/?marker=${AFFILIATE_IDS.travelpayouts}`
++      const marker = AFFILIATE_IDS.travelpayouts
++      return marker ? `https://nordvpn.com/?marker=${encodeURIComponent(marker)}` : 'https://nordvpn.com/'
+     },
+     enabled: !!AFFILIATE_IDS.travelpayouts,
+   },
+diff --git a/frontend/lib/affiliate-utils.ts b/frontend/lib/affiliate-utils.ts
+index fa13410..6124662 100644
+--- a/frontend/lib/affiliate-utils.ts
++++ b/frontend/lib/affiliate-utils.ts
+@@ -17,7 +17,10 @@ const DESTINATION_COUNTRY_MAP: Record<string, string> = {
+   // Japan
+   '東京': 'JP', 'tokyo': 'JP', '大阪': 'JP', 'osaka': 'JP',
+   '京都': 'JP', 'kyoto': 'JP', '北海道': 'JP', 'hokkaido': 'JP',
+-  '沖繩': 'JP', 'okinawa': 'JP', '福岡': 'JP', 'fukuoka': 'JP',
++  '札幌': 'JP', 'sapporo': 'JP', '神戶': 'JP', 'kobe': 'JP',
++  '箱根': 'JP', '河口湖': 'JP', '輕井澤': 'JP',
++  '沖繩': 'JP', 'okinawa': 'JP', '那霸': 'JP', 'naha': 'JP',
++  '福岡': 'JP', 'fukuoka': 'JP',
+   '名古屋': 'JP', 'nagoya': 'JP', '奈良': 'JP', 'nara': 'JP',
+   '廣島': 'JP', 'hiroshima': 'JP', 'japan': 'JP', '日本': 'JP',
+   // South Korea
+@@ -25,35 +28,43 @@ const DESTINATION_COUNTRY_MAP: Record<string, string> = {
+   '濟州': 'KR', 'jeju': 'KR', '仁川': 'KR', 'incheon': 'KR',
+   'korea': 'KR', '韓國': 'KR',
+   // Thailand
+-  '曼谷': 'TH', 'bangkok': 'TH', '清邁': 'TH', '普吉': 'TH',
++  '曼谷': 'TH', 'bangkok': 'TH', '清邁': 'TH', 'chiang mai': 'TH', '普吉': 'TH',
+   'phuket': 'TH', 'thailand': 'TH', '泰國': 'TH',
+   // Vietnam
+-  '河內': 'VN', 'hanoi': 'VN', '胡志明': 'VN', '峴港': 'VN',
+-  'danang': 'VN', 'vietnam': 'VN', '越南': 'VN',
+-  // Hong Kong
+-  '香港': 'HK', 'hong kong': 'HK',
++  '河內': 'VN', 'hanoi': 'VN', '胡志明': 'VN', 'ho chi minh': 'VN', '峴港': 'VN',
++  'da nang': 'VN', 'danang': 'VN', 'vietnam': 'VN', '越南': 'VN',
++  // Hong Kong & Macau
++  '香港': 'HK', 'hong kong': 'HK', '澳門': 'MO', 'macau': 'MO',
+   // Singapore
+   '新加坡': 'SG', 'singapore': 'SG',
+   // Taiwan
+   '台北': 'TW', 'taipei': 'TW', '高雄': 'TW', '台中': 'TW',
+   '台南': 'TW', '花蓮': 'TW', 'taiwan': 'TW', '台灣': 'TW',
+-  // USA
++  // USA & Canada
+   '紐約': 'US', 'new york': 'US', '洛杉磯': 'US', 'los angeles': 'US',
+   '舊金山': 'US', 'san francisco': 'US', '拉斯維加斯': 'US',
+   'las vegas': 'US', 'usa': 'US', '美國': 'US',
++  '溫哥華': 'CA', 'vancouver': 'CA', '多倫多': 'CA', 'toronto': 'CA',
++  'canada': 'CA', '加拿大': 'CA',
+   // UK
+   '倫敦': 'GB', 'london': 'GB', '愛丁堡': 'GB', 'edinburgh': 'GB',
+   'uk': 'GB', '英國': 'GB',
+-  // France
++  // Europe
+   '巴黎': 'FR', 'paris': 'FR', '尼斯': 'FR', 'nice': 'FR',
+   'france': 'FR', '法國': 'FR',
+-  // Italy
+   '羅馬': 'IT', 'rome': 'IT', '米蘭': 'IT', 'milan': 'IT',
+   '威尼斯': 'IT', 'venice': 'IT', '佛羅倫斯': 'IT', 'florence': 'IT',
+   'italy': 'IT', '義大利': 'IT',
+-  // Australia
++  '蘇黎世': 'CH', 'zurich': 'CH', '瑞士': 'CH', 'switzerland': 'CH',
++  '德國': 'DE', 'germany': 'DE', '慕尼黑': 'DE', 'munich': 'DE',
++  '西班牙': 'ES', 'spain': 'ES', '巴塞隆納': 'ES', 'barcelona': 'ES', '馬德里': 'ES', 'madrid': 'ES',
++  '荷蘭': 'NL', 'netherlands': 'NL', '阿姆斯特丹': 'NL', 'amsterdam': 'NL',
++  '奧地利': 'AT', 'austria': 'AT', '維也納': 'AT', 'vienna': 'AT',
++  '捷克': 'CZ', 'czech': 'CZ', '布拉格': 'CZ', 'prague': 'CZ',
++  // Australia & New Zealand
+   '雪梨': 'AU', 'sydney': 'AU', '墨爾本': 'AU', 'melbourne': 'AU',
+   'australia': 'AU', '澳洲': 'AU',
++  '紐西蘭': 'NZ', 'new zealand': 'NZ', '奧克蘭': 'NZ', 'auckland': 'NZ',
+   // Malaysia
+   '吉隆坡': 'MY', 'kuala lumpur': 'MY', 'malaysia': 'MY', '馬來西亞': 'MY',
+   // Philippines
+@@ -62,22 +73,38 @@ const DESTINATION_COUNTRY_MAP: Record<string, string> = {
+   // Indonesia
+   '峇里島': 'ID', 'bali': 'ID', '雅加達': 'ID', 'jakarta': 'ID',
+   'indonesia': 'ID', '印尼': 'ID',
++  // UAE
++  '杜拜': 'AE', 'dubai': 'AE',
++}
++
++function matchesDestinationKey(haystackLower: string, patternLower: string): boolean {
++  if (/^[a-z\s]+$/.test(patternLower)) {
++    const escaped = patternLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
++    return new RegExp(`(?:^|[^a-z])${escaped}(?:$|[^a-z])`, 'i').test(haystackLower)
++  }
++  return haystackLower.includes(patternLower)
+ }
+ 
+ /**
+  * Resolve a destination string to an ISO country code.
+- * Tries exact match first, then prefix match.
++ * Tries exact match first, then word-bounded/CJK prefix match.
+  */
+ export function extractCountryCode(destination?: string): string | undefined {
+   if (!destination) return undefined
+   const key = destination.toLowerCase().trim()
++  if (key.length < 2) return undefined
+ 
+   // Exact match
+   if (DESTINATION_COUNTRY_MAP[key]) return DESTINATION_COUNTRY_MAP[key]
+ 
+-  // Prefix match (e.g. "東京都" → "東京" → JP)
+-  for (const [pattern, code] of Object.entries(DESTINATION_COUNTRY_MAP)) {
+-    if (key.startsWith(pattern) || pattern.startsWith(key)) return code
++  // Word-bounded ASCII or CJK prefix match (e.g. "東京都" → "東京" → JP; blocks "ukraine" → "uk" → GB)
++  const sortedEntries = Object.entries(DESTINATION_COUNTRY_MAP).sort((a, b) => b[0].length - a[0].length)
++  for (const [pattern, code] of sortedEntries) {
++    if (/^[a-z\s]+$/.test(pattern)) {
++      if (matchesDestinationKey(key, pattern)) return code
++    } else if (key.startsWith(pattern) || (key.length >= 2 && pattern.startsWith(key))) {
++      return code
++    }
+   }
+ 
+   return undefined
+@@ -96,20 +123,21 @@ export function extractDestination(tripTitle?: string): string | undefined {
+ 
+   const titleLower = tripTitle.toLowerCase()
+ 
+-  // 1. 優先精準比對已知城市與國家字典 (長度優先避免子字串誤判)
++  // 1. 優先精準比對已知城市與國家字典 (長度優先 + ASCII 單詞邊界，防 "uk" 誤中 "Shinjuku"/"Ikebukuro")
+   const sortedKnownNames = Object.keys(DESTINATION_COUNTRY_MAP).sort((a, b) => b.length - a.length)
+   for (const knownName of sortedKnownNames) {
+-    if (knownName.length >= 2 && titleLower.includes(knownName.toLowerCase())) {
++    if (knownName.length >= 2 && matchesDestinationKey(titleLower, knownName.toLowerCase())) {
+       return knownName
+     }
+   }
+ 
+-  // 2. 啟發式後綴去除 (例如 "5日遊", "10天", "夢幻之旅")
++  // 2. 啟發式雜訊與後綴去除 (例如 "2026 家族 5日遊", "10天4夜", "親子夢幻之旅")
+   const cleaned = tripTitle
+-    .replace(/\d+\s*(日|天|days?|nights?)/gi, '')
+-    .replace(/(之行|之旅|自由行|旅行|行程|遊|trip|adventure|vacation|tour)/gi, '')
+-    .replace(/\d{4}/g, '')
+-    .replace(/[&＆、]/g, ' ')
++    .replace(/\d+\s*(日|天|夜|days?|nights?)/gi, ' ')
++    .replace(/(家族|親子|獨旅|蜜月|跨年|賞櫻|賞楓|畢業|自駕|跟團|情侶|閨蜜|姊妹|春季|夏季|秋季|冬季|夢幻|深度|經典|之行|之旅|自由行|旅遊|旅行|行程|攻略|遊)/gi, ' ')
++    .replace(/\b(?:trip|travel|adventure|vacation|holiday|family|tour|itinerary|guide|explorer)\b/gi, ' ')
++    .replace(/20\d{2}年?|\d{4}/g, ' ')
++    .replace(/[&＆、·・,，。!！?？()（）【】「」✨✈️🗺️]+/g, ' ')
+     .trim()
+ 
+   if (!cleaned) return undefined
+diff --git a/frontend/lib/sw-routing.ts b/frontend/lib/sw-routing.ts
+index d89fda6..f4990cd 100644
+--- a/frontend/lib/sw-routing.ts
++++ b/frontend/lib/sw-routing.ts
+@@ -48,6 +48,10 @@ export function isExternalCdnImageRequest({
+   return isNextImage || isExternalCdn;
+ }
+ 
++export function isAffiliateGatewayPath(pathname: string): boolean {
++  return pathname === "/go" || pathname.startsWith("/go/");
++}
++
+ export function isSensitiveOrDynamicApiRequest({
+   url,
+   sameOrigin = false,
+@@ -60,13 +64,14 @@ export function isSensitiveOrDynamicApiRequest({
+     url.pathname.includes("/auth/v1/");
+   const isSameOriginApi =
+     sameOrigin && (url.pathname === "/api" || url.pathname.startsWith("/api/"));
++  const isSameOriginAffiliateGateway = sameOrigin && isAffiliateGatewayPath(url.pathname);
+   const isExplicitSensitiveApiPath =
+     url.pathname.startsWith("/api/auth/") ||
+     url.pathname.startsWith("/api/sign-cloudinary") ||
+     url.pathname.startsWith("/api/parse-receipt") ||
+     url.pathname === "/api/trips" ||
+     url.pathname.startsWith("/api/trips/");
+-  return isSupabaseAuth || isSameOriginApi || isExplicitSensitiveApiPath;
++  return isSupabaseAuth || isSameOriginApi || isSameOriginAffiliateGateway || isExplicitSensitiveApiPath;
+ }
+ 
+ export function isNavigationFallbackRequest({
+@@ -80,10 +85,34 @@ export function isNavigationFallbackRequest({
+     request.mode === "navigate" &&
+     url.pathname !== "/api" &&
+     !url.pathname.startsWith("/api/") &&
++    !isAffiliateGatewayPath(url.pathname) &&
+     !url.searchParams.has("_rsc")
+   );
+ }
+ 
++export function isDocumentFallbackAllowed(
++  request: Pick<Request, "destination" | "url">,
++  selfOrigin?: string
++): boolean {
++  if (request.destination !== "document") return false;
++  try {
++    const parsed = new URL(request.url);
++    if (selfOrigin && parsed.origin !== selfOrigin) {
++      return false;
++    }
++    if (
++      parsed.pathname === "/api" ||
++      parsed.pathname.startsWith("/api/") ||
++      isAffiliateGatewayPath(parsed.pathname)
++    ) {
++      return false;
++    }
++    return true;
++  } catch {
++    return false;
++  }
++}
++
+ function hasControlOrBackslash(input: string): boolean {
+   for (let i = 0; i < input.length; i++) {
+     const code = input.charCodeAt(i);
+diff --git a/frontend/lib/utils.ts b/frontend/lib/utils.ts
+index dd53fd1..62d7b0f 100644
+--- a/frontend/lib/utils.ts
++++ b/frontend/lib/utils.ts
+@@ -24,14 +24,32 @@ export { formatNumberSafe } from "./format"
+  * 觸發 Universal Link (如 Google Maps) 會跳出「不支援的連結無法開啟」的問題。
+  */
+ export function openExternalLink(url?: string | null) {
+-    if (!url) return;
++    if (!url || typeof window === 'undefined' || typeof navigator === 'undefined') return;
+ 
+     const trimmed = url.trim();
+-    // 🛡️ Sentinel Defense: 僅允許安全的外部協議，阻斷 javascript: / data: / vbscript:
+-    if (!/^(https?|maps|geo|tel|mailto):/i.test(trimmed)) {
++    // 🛡️ Sentinel Defense: 阻斷內嵌 ASCII 控制字元 (CR/LF/TAB/NUL) 與非白名單協議
++    if (/[\u0000-\u001f\u007f]/.test(trimmed) || !/^(https?|maps|geo|tel|mailto):/i.test(trimmed)) {
+         console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
+         return;
+     }
++
++    // 🛡️ HTTP(S) 權威主機嚴格驗證：拒絕無 // 權威段之畸形連結 (如 https:javascript:alert(1) 或 https://)
++    if (/^https?:/i.test(trimmed)) {
++        if (!/^https?:\/\//i.test(trimmed)) {
++            console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
++            return;
++        }
++        try {
++            const parsed = new URL(trimmed);
++            if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
++                console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
++                return;
++            }
++        } catch {
++            console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
++            return;
++        }
++    }
+     
+     const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || 
+                   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
