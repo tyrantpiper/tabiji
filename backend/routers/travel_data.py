@@ -6,21 +6,98 @@ Provides cached flight price data to the frontend.
 Token is server-side only — configured via TP_API_TOKEN environment variable.
 """
 
+from collections import OrderedDict
+from datetime import date as _date
 import os
+import posixpath
+import re
 import time
 import logging
-from fastapi import APIRouter, HTTPException, Query
+import urllib.parse
+from fastapi import APIRouter, HTTPException, Query, Request
 import httpx
+from utils.limiter import limiter, get_public_ip_rate_limit_key
 
 logger = logging.getLogger("ryan-travel-api")
 router = APIRouter(prefix="/api/travel-data", tags=["travel-data"])
 
 TP_BASE = "https://api.travelpayouts.com"
 TP_TOKEN = os.getenv("TP_API_TOKEN", "").strip()
+_INITIAL_TP_TOKEN = TP_TOKEN
 
-# In-memory cache (TTL: 1 hour)
-_price_cache: dict[str, tuple[float, dict]] = {}
+# Bounded in-memory LRU cache (TTL: 1 hour, cap: 512 entries to protect 1Gi Cloud Run memory)
+MAX_PRICE_CACHE_ENTRIES = 512
+_price_cache: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
 CACHE_TTL = 3600  # seconds
+
+_IATA_PARAM_RE = re.compile(r"^[A-Za-z]{2,4}$")
+_DEPARTURE_AT_RE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?$")
+_CURRENCY_RE = re.compile(r"^[A-Za-z]{3}$")
+_LOCALE_RE = re.compile(r"^[A-Za-z]{2}(?:-[A-Za-z]{2,4})?$")
+_SAFE_AVIASALES_LINK_RE = re.compile(r"^/search/[A-Za-z0-9._~/%?&+=-]{1,1024}$")
+_LINK_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ufffd]")
+
+
+def __reset_travel_data_cache_for_testing() -> None:
+    """Explicit cache reset helper for deterministic pytest isolation."""
+    _price_cache.clear()
+
+
+def _get_tp_token() -> str:
+    if TP_TOKEN != _INITIAL_TP_TOKEN:
+        return (TP_TOKEN or "").strip()
+    return (os.getenv("TP_API_TOKEN") or "").strip()
+
+
+def _is_valid_departure_at(value: str) -> bool:
+    m = _DEPARTURE_AT_RE.match(value)
+    if not m:
+        return False
+    year, month = int(m.group(1)), int(m.group(2))
+    day = int(m.group(3)) if m.group(3) else 1
+    try:
+        _date(year, month, day)
+        return True
+    except ValueError:
+        return False
+
+
+def _sanitize_flight_link(raw_link: object) -> str | None:
+    """Retain Aviasales relative single-flight link only if strictly matching safe /search/ pattern after bounded percent-decoding."""
+    if not isinstance(raw_link, str):
+        return None
+    link = raw_link.strip()
+    if not link or not _SAFE_AVIASALES_LINK_RE.match(link):
+        return None
+
+    decoded = link
+    for _ in range(5):
+        nxt = urllib.parse.unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    else:
+        if urllib.parse.unquote(decoded) != decoded:
+            return None
+
+    for candidate in (link, decoded):
+        if (
+            _LINK_CONTROL_CHAR_RE.search(candidate)
+            or "://" in candidate
+            or "//" in candidate
+            or "\\" in candidate
+            or ".." in candidate
+        ):
+            return None
+
+    raw_path = urllib.parse.urlsplit(link).path
+    decoded_path = urllib.parse.urlsplit(decoded).path
+    for p in (raw_path, decoded_path):
+        norm = posixpath.normpath(p)
+        if not norm.startswith("/search/"):
+            return None
+
+    return link
 
 
 def _get_cached(key: str) -> dict | None:
@@ -29,28 +106,52 @@ def _get_cached(key: str) -> dict | None:
         ts, data = _price_cache[key]
         if time.time() - ts < CACHE_TTL:
             if data.get("prices"):
+                _price_cache.move_to_end(key)
                 return data
         del _price_cache[key]
     return None
 
 
+def _set_cached(key: str, data: dict) -> None:
+    """Store entry with bounded LRU eviction."""
+    now = time.time()
+    _price_cache[key] = (now, data)
+    _price_cache.move_to_end(key)
+    while len(_price_cache) > MAX_PRICE_CACHE_ENTRIES:
+        _price_cache.popitem(last=False)
+
+
 @router.get("/flight-prices")
+@limiter.limit("60/minute", key_func=get_public_ip_rate_limit_key)
 async def get_flight_prices(
+    request: Request,
     origin: str = Query(..., min_length=2, max_length=4, description="IATA code (e.g. TPE)"),
     destination: str = Query(..., min_length=2, max_length=4, description="IATA code (e.g. NRT)"),
-    departure_at: str | None = Query(None, description="YYYY-MM or YYYY-MM-DD"),
-    currency: str = Query("twd", max_length=3),
+    departure_at: str | None = Query(None, max_length=10, description="YYYY-MM or YYYY-MM-DD"),
+    currency: str = Query("twd", min_length=3, max_length=3),
 ):
     """
     🔍 Query lowest flight prices between two airports.
     Data source: Travelpayouts /aviasales/v3/prices_for_dates
     Results are cached for 1 hour to reduce API calls.
     """
-    if not TP_TOKEN:
+    effective_token = _get_tp_token()
+    if not effective_token:
         raise HTTPException(503, "Travel data API not configured")
 
     origin = origin.strip().upper()
     destination = destination.strip().upper()
+    currency = currency.strip().lower()
+    if not _IATA_PARAM_RE.match(origin) or not _IATA_PARAM_RE.match(destination):
+        raise HTTPException(400, "Invalid IATA airport code")
+    if not _CURRENCY_RE.match(currency):
+        raise HTTPException(400, "Invalid currency code")
+    if departure_at is not None:
+        departure_at = departure_at.strip()
+        if departure_at and not _is_valid_departure_at(departure_at):
+            raise HTTPException(400, "Invalid departure_at format (expected YYYY-MM or YYYY-MM-DD)")
+        if not departure_at:
+            departure_at = None
 
     # 🛡️ 同城起降防衛 (Same-city short circuit): 境內同城無需查詢航班
     if origin == destination:
@@ -83,11 +184,11 @@ async def get_flight_prices(
         params["departure_at"] = departure_at
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=3.0)) as client:
             resp = await client.get(
                 f"{TP_BASE}/aviasales/v3/prices_for_dates",
                 params=params,
-                headers={"X-Access-Token": TP_TOKEN},
+                headers={"X-Access-Token": effective_token},
             )
             resp.raise_for_status()
             raw = resp.json()
@@ -98,8 +199,9 @@ async def get_flight_prices(
         logger.error(f"[TP] Request failed: {e}")
         raise HTTPException(502, "Failed to fetch flight prices")
 
-    # Transform response
-    prices = raw.get("data", [])
+    # Transform response (defensive against non-dict / non-list upstream JSON)
+    raw_data = raw.get("data", []) if isinstance(raw, dict) else []
+    prices = [p for p in raw_data if isinstance(p, dict)] if isinstance(raw_data, list) else []
 
     # 🛡️ 彈性降級 (Resilient Fallback): 若特定出發日期無快取報價，自動退回航線近期最優惠報價
     if departure_at and not prices:
@@ -112,14 +214,16 @@ async def get_flight_prices(
                 "limit": 5,
                 "unique": "false",
             }
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.5)) as client:
                 fb_resp = await client.get(
                     f"{TP_BASE}/aviasales/v3/prices_for_dates",
                     params=fallback_params,
-                    headers={"X-Access-Token": TP_TOKEN},
+                    headers={"X-Access-Token": effective_token},
                 )
                 if fb_resp.status_code == 200:
-                    prices = fb_resp.json().get("data", [])
+                    fb_raw = fb_resp.json()
+                    fb_data = fb_raw.get("data", []) if isinstance(fb_raw, dict) else []
+                    prices = [p for p in fb_data if isinstance(p, dict)] if isinstance(fb_data, list) else []
                     logger.info(f"[TP] Specific date had no prices, fallback retrieved {len(prices)} general route prices")
         except Exception as fb_err:
             logger.warning(f"[TP] Fallback route query skipped: {fb_err}")
@@ -138,6 +242,7 @@ async def get_flight_prices(
                 "transfers": p.get("transfers", 0),
                 "flight_number": p.get("flight_number"),
                 "duration": p.get("duration"),
+                "link": _sanitize_flight_link(p.get("link")),
             }
             for p in prices[:5]
         ],
@@ -145,15 +250,17 @@ async def get_flight_prices(
         "cached": False,
     }
 
-    # Store in cache only if prices exist
+    # Store in bounded LRU cache only if prices exist
     if prices:
-        _price_cache[cache_key] = (time.time(), {**result, "cached": True})
+        _set_cached(cache_key, {**result, "cached": True})
     logger.info(f"[TP] Fetched {len(prices)} prices for {origin}→{destination}")
     return result
 
 
 @router.get("/airport-search")
+@limiter.limit("60/minute", key_func=get_public_ip_rate_limit_key)
 async def search_airports(
+    request: Request,
     query: str = Query(..., min_length=1, max_length=50, description="City, country, or airport name"),
     locale: str = Query("en", max_length=10),
 ):
@@ -161,32 +268,39 @@ async def search_airports(
     🔍 Autocomplete airports & cities worldwide (Tier 2 Dynamic Fallback).
     Data source: Travelpayouts places2 API
     """
+    clean_locale = locale.strip()
+    if not _LOCALE_RE.match(clean_locale):
+        clean_locale = "en"
+
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.5)) as client:
             resp = await client.get(
                 "https://autocomplete.travelpayouts.com/places2",
                 params={
                     "term": query,
-                    "locale": locale,
+                    "locale": clean_locale,
                     "types[]": ["airport", "city"],
                 },
             )
             if resp.status_code == 200:
                 raw = resp.json()
                 results = []
-                for item in raw[:6]:
-                    code = item.get("code")
-                    if not code:
-                        continue
-                    name = item.get("name", code)
-                    city_name = item.get("city_name")
-                    country_name = item.get("country_name")
-                    results.append({
-                        "code": code.upper(),
-                        "name": name,
-                        "city_name": city_name,
-                        "country_name": country_name,
-                    })
+                if isinstance(raw, list):
+                    for item in raw[:6]:
+                        if not isinstance(item, dict):
+                            continue
+                        code = item.get("code")
+                        if not code or not isinstance(code, str):
+                            continue
+                        name = item.get("name", code)
+                        city_name = item.get("city_name")
+                        country_name = item.get("country_name")
+                        results.append({
+                            "code": code.upper(),
+                            "name": name,
+                            "city_name": city_name,
+                            "country_name": country_name,
+                        })
                 return {"query": query, "airports": results}
     except Exception as e:
         logger.warning(f"[TP] Autocomplete search failed for '{query}': {e}")

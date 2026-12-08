@@ -141,9 +141,10 @@ async def test_live_pricing_context_builder():
         }
         mock_get.return_value = mock_resp
 
-        with patch("routers.agents.TP_TOKEN", "mock_token"):
+        with patch("routers.agents.TP_TOKEN", "mock_token"), patch("routers.agents.TP_MARKER", "724189"):
             context = await _fetch_live_pricing_context("TPE", "NRT")
             assert "Travelpayouts 即時票價參考" in context
             assert "長榮航空" in context
             assert "NT$12,500" in context
             assert "分潤標記追蹤碼" in context
+            assert "724189" in context

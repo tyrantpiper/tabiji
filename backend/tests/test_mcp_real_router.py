@@ -169,7 +169,8 @@ def test_mcp_legitimate_call_alice_real():
     ])
 
     with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID), \
-         patch("routers.mcp.get_supabase", return_value=mock_supabase):
+         patch("routers.mcp.get_supabase", return_value=mock_supabase), \
+         patch.dict("os.environ", {"TP_MARKER": "724189", "NEXT_PUBLIC_TP_MARKER": ""}):
         resp = client.post(
             "/api/mcp",
             headers={"Authorization": "Bearer valid_alice_token"},
@@ -195,7 +196,8 @@ def test_mcp_legitimate_call_alice_real():
         assert isinstance(result["content"], list)
         assert result["content"][0]["type"] == "text"
         assert "東京晴空塔" in result["content"][0]["text"]
-        assert "https://tp.media/r?marker=602410&p=4110&u=" in result["content"][0]["text"]
+        assert "https://tp.media/r?marker=724189.mcp_tool&p=4110&u=" in result["content"][0]["text"]
+        assert "&sub_id=mcp_tool" in result["content"][0]["text"]
 
 
 def test_mcp_recommend_tickets_real():
@@ -257,15 +259,19 @@ def test_mcp_unknown_tool_and_method():
 # Affiliate Gateway Tests (/go)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def test_affiliate_gateway_whitelisted_redirect():
+def test_affiliate_gateway_whitelisted_redirect(monkeypatch):
     """驗證合法白名單夥伴跳轉為 302 重導向至真實 Travelpayouts tp.media 連結"""
+    monkeypatch.setenv("TP_MARKER", "724189")
+    monkeypatch.delenv("NEXT_PUBLIC_TP_MARKER", raising=False)
+    monkeypatch.delenv("TP_TRS", raising=False)
+    monkeypatch.delenv("NEXT_PUBLIC_TP_TRS", raising=False)
     resp_klook = client.get("/go/klook/activity/123-tokyo-tower", follow_redirects=False)
     assert resp_klook.status_code == 302
-    assert resp_klook.headers["location"] == "https://tp.media/r?marker=602410&p=4110&u=https%3A%2F%2Fwww.klook.com%2Fzh-TW%2Factivity%2F123-tokyo-tower"
+    assert resp_klook.headers["location"] == "https://tp.media/r?marker=724189&p=4110&u=https%3A%2F%2Fwww.klook.com%2Fzh-TW%2Factivity%2F123-tokyo-tower"
 
     resp_kkday = client.get("/go/kkday/product/456", follow_redirects=False)
     assert resp_kkday.status_code == 302
-    assert resp_kkday.headers["location"] == "https://tp.media/r?marker=602410&p=9074&u=https%3A%2F%2Fwww.kkday.com%2Fzh-tw%2Fproduct%2F456"
+    assert resp_kkday.headers["location"] == "https://tp.media/r?marker=724189&p=9074&u=https%3A%2F%2Fwww.kkday.com%2Fzh-tw%2Fproduct%2F456"
 
 
 def test_affiliate_gateway_open_redirect_defense():
@@ -291,12 +297,14 @@ def test_affiliate_gateway_open_redirect_defense():
     assert resp5.status_code == 400
 
 
-def test_affiliate_gateway_unicode_and_query_forwarding():
+def test_affiliate_gateway_unicode_and_query_forwarding(monkeypatch):
     """驗證 Unicode 地區名稱 (東京) 與 Query String (?item=東京晴空塔) 正常跳轉至 Travelpayouts Klook 搜尋頁"""
+    monkeypatch.setenv("TP_MARKER", "724189")
+    monkeypatch.delenv("NEXT_PUBLIC_TP_MARKER", raising=False)
     resp = client.get("/go/klook/東京?item=東京晴空塔", follow_redirects=False)
     assert resp.status_code == 302
     location = resp.headers["location"]
-    assert location.startswith("https://tp.media/r?marker=602410&p=4110&u=")
+    assert location.startswith("https://tp.media/r?marker=724189&p=4110&u=")
     assert "klook.com" in location
 
 

@@ -456,8 +456,12 @@ async def fetch_flight_prices(
             timeout=timeout,
         )
         prices: List[Dict[str, Any]] = []
+        if resp.status_code in (401, 403):
+            logger.warning(f"[FlightPricing] Travelpayouts auth failed ({resp.status_code}); short-circuiting fallback")
+            return []
         if resp.status_code == 200:
-            raw_data = resp.json().get("data", [])
+            raw_json = resp.json()
+            raw_data = raw_json.get("data", []) if isinstance(raw_json, dict) else []
             if isinstance(raw_data, list):
                 prices = [p for p in raw_data if isinstance(p, dict)]
 
@@ -473,7 +477,8 @@ async def fetch_flight_prices(
                 timeout=max(0.5, timeout * 0.6),
             )
             if fb_resp.status_code == 200:
-                raw_fb = fb_resp.json().get("data", [])
+                fb_json = fb_resp.json()
+                raw_fb = fb_json.get("data", []) if isinstance(fb_json, dict) else []
                 if isinstance(raw_fb, list):
                     prices = [p for p in raw_fb if isinstance(p, dict)]
 
@@ -548,7 +553,17 @@ async def build_flight_price_context(
         return ""
 
     is_en = bool(locale and str(locale).strip().lower().startswith("en"))
-    tp_marker = (marker if marker is not None else os.getenv("NEXT_PUBLIC_TP_MARKER", os.getenv("TP_MARKER", "602410"))).strip()
+    tp_marker = ""
+    if marker is not None:
+        cleaned_explicit = str(marker).strip()
+        if cleaned_explicit and cleaned_explicit != "602410":
+            tp_marker = cleaned_explicit
+    else:
+        for env_name in ("NEXT_PUBLIC_TP_MARKER", "TP_MARKER"):
+            candidate = (os.getenv(env_name) or "").strip()
+            if candidate and candidate != "602410":
+                tp_marker = candidate
+                break
 
     if include_marker:
         if is_en:
@@ -559,7 +574,8 @@ async def build_flight_price_context(
                 dep = p.get("departure_at", "")
                 price_str = f"NT${price:,}" if isinstance(price, (int, float)) else f"NT${price}"
                 lines.append(f"- {airline} Departure: {dep} Lowest est. price ~ {price_str}")
-            lines.append(f"(Affiliate tracking marker: {tp_marker})")
+            if tp_marker:
+                lines.append(f"(Affiliate tracking marker: {tp_marker})")
             return "\n".join(lines)
 
         lines = [f"【Travelpayouts 即時票價參考 ({orig_iata} ➔ {dest_iata})】:"]
@@ -569,7 +585,8 @@ async def build_flight_price_context(
             dep = p.get("departure_at", "")
             price_str = f"NT${price:,}" if isinstance(price, (int, float)) else f"NT${price}"
             lines.append(f"- {airline} 出發日:{dep} 最低票價約 {price_str}")
-        lines.append(f"（分潤標記追蹤碼: {tp_marker}）")
+        if tp_marker:
+            lines.append(f"（分潤標記追蹤碼: {tp_marker}）")
         return "\n".join(lines)
 
     if is_en:

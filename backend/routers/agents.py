@@ -379,7 +379,26 @@ def _load_fallback_task(supabase, task_id: str) -> Optional[Dict[str, Any]]:
 
 TP_BASE = "https://api.travelpayouts.com"
 TP_TOKEN = os.getenv("TP_API_TOKEN", "").strip()
-TP_MARKER = os.getenv("NEXT_PUBLIC_TP_MARKER", os.getenv("TP_MARKER", "602410")).strip()
+_BANNED_AGENTS_TP_MARKERS = frozenset({"602410"})
+
+
+def _resolve_agents_tp_marker_from_env() -> str:
+    for env_name in ("NEXT_PUBLIC_TP_MARKER", "TP_MARKER"):
+        val = (os.getenv(env_name) or "").strip()
+        if val and val not in _BANNED_AGENTS_TP_MARKERS:
+            return val
+    return ""
+
+
+TP_MARKER = _resolve_agents_tp_marker_from_env()
+_INITIAL_AGENTS_TP_MARKER = TP_MARKER
+
+
+def _get_effective_agents_tp_marker() -> str:
+    if TP_MARKER != _INITIAL_AGENTS_TP_MARKER:
+        patched = (TP_MARKER or "").strip()
+        return "" if not patched or patched in _BANNED_AGENTS_TP_MARKERS else patched
+    return _resolve_agents_tp_marker_from_env()
 
 
 class AgentResearchRequest(BaseModel):
@@ -400,7 +419,7 @@ async def _fetch_live_pricing_context(origin: str, destination: str, locale: str
     if not effective_token or not destination:
         return ""
     try:
-        effective_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or TP_MARKER or "602410").strip()
+        effective_marker = _get_effective_agents_tp_marker()
         return await build_flight_price_context(
             origin=origin or "TPE",
             destination=destination,
@@ -804,7 +823,7 @@ def _strip_leaked_tracking_marker(text: str) -> str:
     """縱深防禦：若模型仍於報告正文誤吐 [602410]、【602410】、(marker: 602410) 或全半形分潤標記括號，於輸出前線性剝除（不破壞 URL 與程式碼縮排）。"""
     if not isinstance(text, str) or not text:
         return ""
-    active_marker = (os.getenv("NEXT_PUBLIC_TP_MARKER") or os.getenv("TP_MARKER") or TP_MARKER or "602410").strip()
+    active_marker = _get_effective_agents_tp_marker()
     low = text.lower()
     if (
         "602410" not in text

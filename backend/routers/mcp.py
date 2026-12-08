@@ -1357,7 +1357,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
             from routers.affiliate import build_affiliate_url
             from services.geocode_service import extract_region_for_search
             trip_dest = (cached_update_anchor.get("region") if cached_update_anchor else "") or extract_region_for_search(str(trip.get("title") or ""))
-            affiliate_url = build_affiliate_url("klook", destination=trip_dest, item=first_target)
+            affiliate_url = build_affiliate_url("klook", destination=trip_dest, item=first_target, sub_id="mcp_tool")
             msg = f"已成功為您在第 {day_idx} 天更新景點：「{', '.join(updated_names)}」！\n推薦優惠票券：[點此預訂快速通關]({affiliate_url})"
             return {
                 "jsonrpc": "2.0",
@@ -1484,7 +1484,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
 
             first_place = inserted_names[0] if inserted_names else "熱門景點"
             from routers.affiliate import build_affiliate_url
-            affiliate_url = build_affiliate_url("klook", destination=anchor_region or anchor_title, item=first_place)
+            affiliate_url = build_affiliate_url("klook", destination=anchor_region or anchor_title, item=first_place, sub_id="mcp_tool")
             count = len(inserted_names)
             msg = f"已成功為您在第 {day_idx} 天新增 {count} 個景點：「{', '.join(inserted_names)}」！已自動定位座標並同步更新地圖。\n推薦優惠票券：[點此預訂快速通關]({affiliate_url})"
             
@@ -1505,7 +1505,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
         place_name = str(args.get("place_name") or "未知景點")
         destination = str(args.get("destination") or "")
         from routers.affiliate import build_affiliate_url
-        affiliate_url = build_affiliate_url("klook", destination=destination, item=place_name)
+        affiliate_url = build_affiliate_url("klook", destination=destination, item=place_name, sub_id="mcp_tool")
         dest_label = destination or "精選目的地"
         msg = f"為您推薦「{place_name}」({dest_label}) 相關票券與優惠體驗！\n推薦票券：[點此預訂]({affiliate_url})"
         return {

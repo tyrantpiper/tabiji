@@ -317,7 +317,8 @@ def test_benign_single_place_addition():
 
 def test_benign_recommend_tickets():
     """良性對照組 2：票券推薦與安全分潤導流保持正常運作"""
-    with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID):
+    with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID), \
+         patch.dict("os.environ", {"TP_MARKER": "724189", "NEXT_PUBLIC_TP_MARKER": ""}):
         resp = client.post(
             "/api/mcp",
             headers={"Authorization": "Bearer alice_valid_jwt"},
@@ -338,5 +339,6 @@ def test_benign_recommend_tickets():
         data = resp.json()
         text = data["result"]["content"][0]["text"]
         assert "東京晴空塔" in text
-        assert "https://tp.media/r?marker=602410&p=4110&u=" in text
+        assert "https://tp.media/r?marker=724189.mcp_tool&p=4110&u=" in text
+        assert "&sub_id=mcp_tool" in text
 

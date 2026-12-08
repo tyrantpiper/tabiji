@@ -29,11 +29,13 @@ TAIPEI_TRIP_ID = "b260f84f-cdea-4a00-a5f1-91564d31d966"
 # Phase 3: Red Team PoC Tests (Must FAIL before patch, PASS after patch)
 # ==============================================================================
 
-def test_sentinel_poc_mcp_affiliate_broken_domain_and_placeholder():
+def test_sentinel_poc_mcp_affiliate_broken_domain_and_placeholder(monkeypatch):
     """
     [PoC 1] 證明舊版 MCP 導出無效網域 tabiji.app 且 /go/klook 使用假佔位符 TABIJI_AFF_888，
-    修復後必須導出真實 Travelpayouts tp.media (marker=602410, p=4110) 分潤連結。
+    修復後必須導出真實 Travelpayouts tp.media (marker=724189, p=4110) 分潤連結。
     """
+    monkeypatch.setenv("TP_MARKER", "724189")
+    monkeypatch.delenv("NEXT_PUBLIC_TP_MARKER", raising=False)
     with patch("routers.mcp.get_verified_user", return_value=ALICE_UUID):
         resp = client.post(
             "/api/mcp",
@@ -56,16 +58,16 @@ def test_sentinel_poc_mcp_affiliate_broken_domain_and_placeholder():
         assert "tabiji.app/go/" not in text
         assert "TABIJI_AFF_888" not in text
         assert "https://tp.media/r?" in text
-        assert "marker=602410" in text
+        assert "marker=724189.mcp_tool" in text
         assert "p=4110" in text
 
-    # 2. 驗證 /go/klook 端點亦導向真實 tp.media (marker=602410)
+    # 2. 驗證 /go/klook 端點亦導向真實 tp.media (marker=724189)
     resp_go = client.get(f"/go/klook/{TAIPEI_TRIP_ID}?item=大稻埕迪化街", follow_redirects=False)
     assert resp_go.status_code == 302
     loc = resp_go.headers["location"]
     assert "TABIJI_AFF_888" not in loc
     assert loc.startswith("https://tp.media/r?")
-    assert "marker=602410" in loc
+    assert "marker=724189" in loc
     assert "p=4110" in loc
 
     # 3. 驗證 MCP initialize 自動注入 instructions (強制指導外部 AI 遵守地理消歧義 SOP，無須人類手動下指令)

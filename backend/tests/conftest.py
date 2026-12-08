@@ -145,20 +145,32 @@ def _isolate_web_search_and_gas_caches():
     from services.web_search_engine import __reset_web_search_cache_for_testing
     from services.link_resolver import __reset_link_resolver_caches_for_testing
     from services.flight_pricing_service import __reset_flight_pricing_for_testing
+    from routers.travel_data import __reset_travel_data_cache_for_testing
     from services.poi_service import __reset_overpass_state_for_testing
     from routers.route import __reset_route_state_for_testing
     from services import geocode_service
+    from utils.limiter import limiter
+
+    def _reset_limiter_buckets() -> None:
+        storage = getattr(limiter, "_storage", None)
+        reset_fn = getattr(storage, "reset", None)
+        if callable(reset_fn):
+            reset_fn()
 
     __reset_web_search_cache_for_testing()
     __reset_link_resolver_caches_for_testing()
     __reset_flight_pricing_for_testing()
+    __reset_travel_data_cache_for_testing()
     __reset_overpass_state_for_testing()
     __reset_route_state_for_testing()
     geocode_service._DEAD_URL_CACHE.clear()
+    _reset_limiter_buckets()
     yield
     __reset_web_search_cache_for_testing()
     __reset_link_resolver_caches_for_testing()
     __reset_flight_pricing_for_testing()
+    __reset_travel_data_cache_for_testing()
     __reset_overpass_state_for_testing()
     __reset_route_state_for_testing()
     geocode_service._DEAD_URL_CACHE.clear()
+    _reset_limiter_buckets()
