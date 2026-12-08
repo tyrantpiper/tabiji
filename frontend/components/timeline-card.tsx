@@ -1,10 +1,10 @@
 "use client"
 
-import { useState, useEffect, useRef, memo } from "react"
+import { useState, useEffect, useRef, useId, memo } from "react"
 import {
     MapPin, Utensils, Train, ShoppingBag, Bed, Camera, Copy,
     StickyNote, MoreHorizontal, Edit, Trash2, ExternalLink, Lightbulb, X, Info, Plus,
-    GripVertical
+    GripVertical, ChevronDown
 } from "lucide-react"
 import { cn, formatCurrency, openExternalLink, getOptimizedImageUrl } from "@/lib/utils"
 import {
@@ -32,6 +32,10 @@ import { useLanguage } from "@/lib/LanguageContext"
 import { SyncStatusBadge } from "@/components/ui/SyncStatusBadge"
 import { useSyncStatusStore } from "@/lib/stores/syncStatusStore"
 import { isMapNavigationUrl } from "@/lib/location-utils"
+import { buildContextualPlatformUrl, type TripContext } from "@/lib/affiliate-config"
+import { isTicketableActivity } from "@/lib/affiliate-utils"
+import { ContextualAffiliatePillRow } from "@/components/affiliate/ContextualAffiliatePill"
+import { useOnlineStatus } from "@/lib/hooks/useOnlineStatus"
 
 interface TimelineCardProps {
     activity: Activity
@@ -42,6 +46,7 @@ interface TimelineCardProps {
     onUpdateActivity: (id: string, updates: Partial<Activity>) => Promise<boolean> // 整合更新
     onOpenDetail?: (item: Activity) => void
     dragHandleProps?: React.HTMLAttributes<HTMLElement>
+    tripContext?: TripContext
 }
 
 export const TimelineCard = memo(function TimelineCard({
@@ -51,7 +56,8 @@ export const TimelineCard = memo(function TimelineCard({
     onDelete,
     onUpdateActivity,
     onOpenDetail,
-    dragHandleProps
+    dragHandleProps,
+    tripContext
 }: TimelineCardProps) {
     const { t } = useLanguage()
     const [showDetail, setShowDetail] = useState(false)
@@ -477,6 +483,7 @@ export const TimelineCard = memo(function TimelineCard({
                 onOpenChange={setShowDetail}
                 activity={activity}
                 onUpdateActivity={onUpdateActivity}
+                tripContext={tripContext}
             />
 
             {/* 🆕 全螢幕圖片預覽 (支援多圖片) */}
@@ -508,9 +515,10 @@ interface DetailDialogProps {
     onOpenChange: (open: boolean) => void
     activity: Activity
     onUpdateActivity: (id: string, updates: Partial<Activity>) => Promise<boolean>
+    tripContext?: TripContext
 }
 
-function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: DetailDialogProps) {
+function DetailDialog({ open, onOpenChange, activity, onUpdateActivity, tripContext }: DetailDialogProps) {
     const { t, lang } = useLanguage()
     const zh = lang === 'zh'
     // Use activity.id + open as key to reset state when activity changes
@@ -523,17 +531,89 @@ function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: Detail
     const [links, setLinks] = useState<SubItem[]>(activity.sub_items || [])
     const [saving, setSaving] = useState(false)
     const [fetchingMapillary, setFetchingMapillary] = useState(false) // 🆕 抓取街景中
-    // 🔧 FIX: Use proper useEffect for state sync (was causing render-during-render)
+    const [showCompareTickets, setShowCompareTickets] = useState(false) // 🆕 已填預約碼時展開極小比價／加購列
+    const comparePanelId = useId()
+    const isOnline = useOnlineStatus()
+    const trimmedReservationCode = reservationCode.trim()
+    const hasReservation = Boolean(trimmedReservationCode)
+    const wasOpenRef = useRef(false)
+    const lastSyncedPropsRef = useRef<{
+        id: Activity["id"]
+        memo: Activity["memo"]
+        sub_items: Activity["sub_items"]
+        website_link: Activity["website_link"]
+        reservation_code: Activity["reservation_code"]
+        cost: Activity["cost"]
+    } | null>(null)
+
+    // 🔧 FIX: Sync props cleanly on open or real upstream prop changes without snapping back after Save,
+    //    and always clear abandoned edit state when the dialog closes.
     useEffect(() => {
-        // 🛡️ Mantis 防線：僅在彈窗剛開啟或未處於編輯態時同步 Props，防止 SWR 背景輪詢抹殺輸入中草稿
-        if (open && !isEditing) {
-            setNote(activity.memo || "")
-            setMediaLink(activity.website_link || "")
-            setLinks(activity.sub_items || [])
-            setReservationCode(activity.reservation_code || "")
-            setCost(activity.cost !== undefined && activity.cost !== null ? String(activity.cost) : "")
+        if (!open) {
+            wasOpenRef.current = false
+            setIsEditing(false)
+            return
         }
+        if (isEditing) return
+
+        const prev = lastSyncedPropsRef.current
+        const isFreshOpen = !wasOpenRef.current
+        const propsChanged =
+            !prev ||
+            prev.id !== activity.id ||
+            prev.memo !== activity.memo ||
+            prev.sub_items !== activity.sub_items ||
+            prev.website_link !== activity.website_link ||
+            prev.reservation_code !== activity.reservation_code ||
+            prev.cost !== activity.cost
+
+        wasOpenRef.current = true
+        if (!isFreshOpen && !propsChanged) return
+
+        lastSyncedPropsRef.current = {
+            id: activity.id,
+            memo: activity.memo,
+            sub_items: activity.sub_items,
+            website_link: activity.website_link,
+            reservation_code: activity.reservation_code,
+            cost: activity.cost,
+        }
+        setNote(activity.memo || "")
+        setMediaLink(activity.website_link || "")
+        setLinks(activity.sub_items || [])
+        setReservationCode(activity.reservation_code || "")
+        setCost(activity.cost !== undefined && activity.cost !== null ? String(activity.cost) : "")
     }, [open, activity.id, activity.memo, activity.sub_items, activity.website_link, activity.reservation_code, activity.cost, isEditing])
+
+    // 🛡️ 獨立生命週期重設：僅在開關彈窗、切換景點、進出編輯態或預約碼有無狀態切換時收合比價列，避免 SWR 背景重驗誤收合
+    useEffect(() => {
+        setShowCompareTickets(false)
+    }, [open, activity.id, isEditing, hasReservation])
+
+    const handleDialogOpenChange = (nextOpen: boolean) => {
+        if (!nextOpen) {
+            setIsEditing(false)
+            setShowCompareTickets(false)
+        }
+        onOpenChange(nextOpen)
+    }
+
+    const handleCancelEdit = () => {
+        lastSyncedPropsRef.current = {
+            id: activity.id,
+            memo: activity.memo,
+            sub_items: activity.sub_items,
+            website_link: activity.website_link,
+            reservation_code: activity.reservation_code,
+            cost: activity.cost,
+        }
+        setNote(activity.memo || "")
+        setMediaLink(activity.website_link || "")
+        setLinks(activity.sub_items || [])
+        setReservationCode(activity.reservation_code || "")
+        setCost(activity.cost !== undefined && activity.cost !== null ? String(activity.cost) : "")
+        setIsEditing(false)
+    }
 
     const handleSave = async () => {
         if (saving) return // 防止重複點擊
@@ -545,17 +625,29 @@ function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: Detail
             // 🛡️ 數值安全過濾：防止 NaN 與無效非數字輸入污染後端
             const rawCost = cost.trim() === '' ? undefined : Number(cost)
             const safeCost = (rawCost !== undefined && Number.isFinite(rawCost) && rawCost >= 0) ? rawCost : undefined
+            const nextReservationCode = reservationCode.trim()
 
             // 🆕 關鍵修復：整合為單一 API 呼叫，徹底解決並發 500 錯誤與 UI 不同步
             const success = await onUpdateActivity(activity.id || '', {
                 memo: note,
                 website_link: mediaLink,
                 sub_items: filteredLinks,
-                reservation_code: reservationCode.trim() || undefined,
+                reservation_code: nextReservationCode,
                 cost: safeCost
             })
 
             if (success) {
+                lastSyncedPropsRef.current = {
+                    id: activity.id,
+                    memo: activity.memo,
+                    sub_items: activity.sub_items,
+                    website_link: activity.website_link,
+                    reservation_code: activity.reservation_code,
+                    cost: activity.cost,
+                }
+                setReservationCode(nextReservationCode)
+                setLinks(filteredLinks)
+                setCost(safeCost !== undefined ? String(safeCost) : "")
                 toast.success(t('tc_saved'))
                 setIsEditing(false)
             }
@@ -604,7 +696,7 @@ function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: Detail
     }
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
+        <Dialog open={open} onOpenChange={handleDialogOpenChange}>
             <DialogContent
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
@@ -685,7 +777,7 @@ function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: Detail
                                     </div>
                                 </div>
                             ) : (
-                                (reservationCode || (cost && cost !== "0")) ? (
+                                (trimmedReservationCode || (cost && cost !== "0")) ? (
                                     <div className="grid grid-cols-2 gap-3">
                                         <div className="p-3 bg-white dark:bg-slate-800/80 rounded-xl border border-slate-200/80 dark:border-slate-700 shadow-2xs flex items-center justify-between">
                                             <div className="min-w-0 pr-2">
@@ -693,19 +785,19 @@ function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: Detail
                                                     {t('tc_reservation_code')}
                                                 </div>
                                                 <div className="text-xs font-bold text-slate-800 dark:text-slate-100 font-mono truncate">
-                                                    {reservationCode || (zh ? "無代碼" : "None")}
+                                                    {trimmedReservationCode || (zh ? "無代碼" : "None")}
                                                 </div>
                                             </div>
-                                            {reservationCode && (
+                                            {trimmedReservationCode && (
                                                 <button
                                                     type="button"
                                                     onClick={() => {
                                                         if (navigator?.clipboard?.writeText) {
-                                                            navigator.clipboard.writeText(reservationCode)
+                                                            navigator.clipboard.writeText(trimmedReservationCode)
                                                                 .then(() => toast.success(zh ? "預約代碼已複製 ✓" : "Code copied ✓"))
-                                                                .catch(() => toast.info(reservationCode))
+                                                                .catch(() => toast.info(trimmedReservationCode))
                                                         } else {
-                                                            toast.info(reservationCode)
+                                                            toast.info(trimmedReservationCode)
                                                         }
                                                     }}
                                                     className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 transition-colors shrink-0"
@@ -736,6 +828,95 @@ function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: Detail
                                     </button>
                                 )
                             )}
+
+                            {/* 🎯 情境直埋：未填預約代碼時顯示完整門票列；已填預約碼時收斂為極小「比價／加購」入口供旅伴各自訂票 */}
+                            {!isEditing && isTicketableActivity(activity) && (() => {
+                                const spotName = (activity.place || activity.place_name || "").trim()
+                                const ticketCtx: TripContext = {
+                                    ...(tripContext || {}),
+                                    customActivityQuery: spotName,
+                                    lang: lang as "zh" | "en",
+                                }
+                                const ticketItems = [
+                                    {
+                                        id: "klook",
+                                        emoji: "🎫",
+                                        label: "Klook",
+                                        url: buildContextualPlatformUrl("klook", ticketCtx, "card_ticket"),
+                                        accent: "orange" as const,
+                                    },
+                                    {
+                                        id: "kkday",
+                                        emoji: "🎪",
+                                        label: "KKday",
+                                        url: buildContextualPlatformUrl("kkday", ticketCtx, "card_ticket"),
+                                        accent: "emerald" as const,
+                                    },
+                                    {
+                                        id: "tripcom_activity",
+                                        emoji: "🌏",
+                                        label: "Trip.com",
+                                        url: buildContextualPlatformUrl("tripcom", { ...ticketCtx, serviceType: "activity" }, "card_ticket"),
+                                        accent: "sky" as const,
+                                    },
+                                ]
+                                if (!hasReservation) {
+                                    return (
+                                        <ContextualAffiliatePillRow
+                                            placement="card_ticket"
+                                            compact
+                                            hint={t("booking_ctx_ticket_hint")}
+                                            items={ticketItems}
+                                        />
+                                    )
+                                }
+                                const hasActiveTicketUrl = ticketItems.some((item) => Boolean(item.url && item.url.trim()))
+                                if (!isOnline || !hasActiveTicketUrl) {
+                                    return null
+                                }
+                                const rawCompareLabel = t("booking_ctx_ticket_compare_add")
+                                const compareAddLabel =
+                                    rawCompareLabel && rawCompareLabel !== "booking_ctx_ticket_compare_add"
+                                        ? rawCompareLabel
+                                        : (zh ? "比價／加購" : "Compare / Add-on")
+                                return (
+                                    <div className="space-y-1.5 pt-0.5">
+                                        <div className="flex items-center justify-end">
+                                            <button
+                                                type="button"
+                                                data-testid="card-ticket-compare-toggle"
+                                                aria-expanded={showCompareTickets}
+                                                aria-controls={showCompareTickets ? comparePanelId : undefined}
+                                                onClick={(e) => {
+                                                    e.stopPropagation()
+                                                    setShowCompareTickets((prev) => !prev)
+                                                }}
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-300 bg-slate-100/80 hover:bg-indigo-50/80 dark:bg-slate-800/80 dark:hover:bg-indigo-950/50 border border-slate-200/80 dark:border-slate-700/75 transition-colors touch-manipulation cursor-pointer"
+                                            >
+                                                <span aria-hidden="true">🎫</span>
+                                                <span>{compareAddLabel}</span>
+                                                <ChevronDown
+                                                    className={cn(
+                                                        "w-2.5 h-2.5 transition-transform duration-150",
+                                                        showCompareTickets && "rotate-180"
+                                                    )}
+                                                    aria-hidden="true"
+                                                />
+                                            </button>
+                                        </div>
+                                        {showCompareTickets && (
+                                            <div id={comparePanelId}>
+                                                <ContextualAffiliatePillRow
+                                                    placement="card_ticket"
+                                                    compact
+                                                    hint={t("booking_ctx_ticket_hint")}
+                                                    items={ticketItems}
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                )
+                            })()}
                         </div>
 
                         {/* 3. Memo & Links (私密備忘與外部連結) */}
@@ -777,7 +958,7 @@ function DetailDialog({ open, onOpenChange, activity, onUpdateActivity }: Detail
                                     </div>
 
                                     <div className="flex gap-2 justify-end pt-2 border-t border-slate-100 dark:border-slate-700">
-                                        <Button size="sm" variant="ghost" onClick={() => setIsEditing(false)} disabled={saving}>{t('cancel')}</Button>
+                                        <Button size="sm" variant="ghost" onClick={handleCancelEdit} disabled={saving}>{t('cancel')}</Button>
                                         <Button size="sm" onClick={handleSave} disabled={saving} className="bg-amber-500 hover:bg-amber-600 text-white font-bold shadow-xs">
                                             {saving ? t('saving') : t('tc_save_changes')}
                                         </Button>

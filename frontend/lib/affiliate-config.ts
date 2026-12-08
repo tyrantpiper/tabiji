@@ -1,8 +1,33 @@
 // 📍 frontend/lib/affiliate-config.ts
-// Affiliate Marketing Platform Configuration + Deep Link Factory
-// Based on APPROVED Travelpayouts programs (28 active as of 2026-05-03)
+// Pure TypeScript Affiliate Marketing Platform Configuration + Deep Link Factory
+// Zero Next.js / React dependency (SDK-extractable)
+
+import {
+  COUNTRY_DISPLAY_NAMES,
+  isEuropeanDestination,
+  resolveAiraloSlug,
+  resolveRadicalStorageSlug,
+  resolveTripComCityId,
+  resolveTripFlightCityCode,
+  resolveWelcomePickupsSlug,
+  resolveYesimSlug,
+} from './affiliate-destinations'
+
+export { TRIP_VERIFIED_CITY_IDS as TRIP_COM_CITY_ID_MAP, resolveTripComCityId } from './affiliate-destinations'
 
 export type AffiliateCategory = 'all' | 'hotel' | 'flight' | 'activity' | 'transport' | 'esim' | 'insurance' | 'utility'
+
+export type AffiliatePlacement =
+  | 'chk_esim'
+  | 'chk_transit'
+  | 'card_ticket'
+  | 'empty_flight'
+  | 'empty_hotel'
+  | 'price_pill'
+  | 'research_cta'
+  | 'share_footer'
+  | 'booking_tab'
+  | 'mcp_tool'
 
 export interface AffiliatePlatform {
   id: string
@@ -15,7 +40,7 @@ export interface AffiliatePlatform {
   description: { en: string; zh: string }
   badge?: { en: string; zh: string }  // Promotional badge
   buildUrl: (ctx: TripContext) => string
-  enabled: boolean        // Auto-hidden when Affiliate ID is empty
+  enabled: boolean        // Auto-hidden when Affiliate ID is empty or platform disabled
 }
 
 export interface TripActivityItem {
@@ -40,9 +65,30 @@ export interface TripContext {
   tripTitle?: string
   lang?: 'zh' | 'en'
   customActivityQuery?: string
-  serviceType?: 'hotel' | 'train' | 'transfer' | 'activity'
+  serviceType?: 'hotel' | 'train' | 'flight' | 'activity' | 'esim' | 'transfer'
   transferRoute?: { origin: string; destination: string }
   itineraryActivities?: TripActivityItem[]
+  placement?: AffiliatePlacement
+  flightLink?: string
+}
+
+const BANNED_TP_MARKERS = new Set(['602410'])
+const TRS_REGEX = /^\d{1,12}$/
+const SAFE_AVIASALES_LINK_REGEX = /^\/search\/[A-Za-z0-9._~/%?&+=-]{1,1024}$/
+
+export function normalizeTpMarker(raw?: string): string {
+  const cleaned = (raw || '').trim()
+  if (!cleaned || BANNED_TP_MARKERS.has(cleaned)) return ''
+  return cleaned
+}
+
+export function normalizeTpTrs(raw?: string): string {
+  const cleaned = (raw || '').trim()
+  return TRS_REGEX.test(cleaned) ? cleaned : ''
+}
+
+export function sanitizePlacementSubId(placement?: string): string {
+  return (placement || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)
 }
 
 /**
@@ -62,57 +108,223 @@ export function sanitizeActivityQuery(destination?: string, activityName?: strin
   return `${cleanDest} ${cleanAct}`
 }
 
-// --- Affiliate IDs (Public tracking codes — safe for NEXT_PUBLIC_) ---
-const AFFILIATE_IDS = {
-  travelpayouts:  process.env.NEXT_PUBLIC_TP_MARKER || '',
-  klook:          process.env.NEXT_PUBLIC_KLOOK_AID || '',
-  kkday:          process.env.NEXT_PUBLIC_KKDAY_AID || '',
-  airalo:         process.env.NEXT_PUBLIC_AIRALO_REF || '',
-  // --- Direct OTA Partners ---
-  tripAllianceId: process.env.NEXT_PUBLIC_TRIP_ALLIANCEID || '',
-  tripSid:        process.env.NEXT_PUBLIC_TRIP_SID || '',
-  agoda:          process.env.NEXT_PUBLIC_AGODA_CID || '',
-  booking:        process.env.NEXT_PUBLIC_BOOKING_AID || '',
-  cjPid:          process.env.NEXT_PUBLIC_CJ_PID || '',
-} as const
+// --- Affiliate IDs (Public tracking codes — literal NEXT_PUBLIC_ reads for Next.js bundling) ---
+function getAffiliateIds() {
+  return {
+    travelpayouts:  normalizeTpMarker(process.env.NEXT_PUBLIC_TP_MARKER),
+    trs:            normalizeTpTrs(process.env.NEXT_PUBLIC_TP_TRS),
+    klook:          (process.env.NEXT_PUBLIC_KLOOK_AID || '').trim(),
+    kkday:          (process.env.NEXT_PUBLIC_KKDAY_AID || '').trim(),
+    airalo:         (process.env.NEXT_PUBLIC_AIRALO_REF || '').trim(),
+    // --- Direct OTA Partners ---
+    tripAllianceId: (process.env.NEXT_PUBLIC_TRIP_ALLIANCEID || '').trim(),
+    tripSid:        (process.env.NEXT_PUBLIC_TRIP_SID || '').trim(),
+    agoda:          (process.env.NEXT_PUBLIC_AGODA_CID || '').trim(),
+    booking:        (process.env.NEXT_PUBLIC_BOOKING_AID || '').trim(),
+    cjPid:          (process.env.NEXT_PUBLIC_CJ_PID || '').trim(),
+    twelveGoEnabled: process.env.NEXT_PUBLIC_TP_12GO_ENABLED === 'true',
+  }
+}
 
-// --- Helper: Format date for URL params ---
-function formatDate(dateStr?: string): string {
+// --- Helper: Timezone-immune calendar date formatting & stay normalization ---
+
+/**
+ * Parses YYYY-MM-DD / YYYY/M/D (and ISO prefixes) using strict UTC calendar verification.
+ * Completely immune to UTC+8 / UTC-5 day-shift drift.
+ */
+export function formatDate(dateStr?: string): string {
   if (!dateStr) return ''
-  // Ensure YYYY-MM-DD format
-  const d = new Date(dateStr)
-  if (isNaN(d.getTime())) return ''
-  return d.toISOString().split('T')[0]
+  const trimmed = dateStr.trim()
+  const match = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/)
+  if (!match) return ''
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const utc = new Date(Date.UTC(year, month - 1, day))
+  if (
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
+  ) {
+    return ''
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+function addDaysUTC(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  const utc = new Date(Date.UTC(y, m - 1, d + days))
+  return `${String(utc.getUTCFullYear()).padStart(4, '0')}-${String(utc.getUTCMonth() + 1).padStart(2, '0')}-${String(utc.getUTCDate()).padStart(2, '0')}`
+}
+
+function diffDaysUTC(startIso: string, endIso: string): number {
+  const [sy, sm, sd] = startIso.split('-').map(Number)
+  const [ey, em, ed] = endIso.split('-').map(Number)
+  const startMs = Date.UTC(sy, sm - 1, sd)
+  const endMs = Date.UTC(ey, em - 1, ed)
+  return Math.round((endMs - startMs) / 86_400_000)
+}
+
+/**
+ * Normalizes check-in / check-out (or departure / return) dates safely across timezones.
+ * - hotel mode: if checkin exists and checkout is missing or <= checkin, sets checkout = checkin + 1 day.
+ * - flight mode: if checkout is missing or <= checkin, leaves checkout empty (one-way, avoids Aviasales crash).
+ * - Optional referenceDate (YYYY-MM-DD): when supplied, shifts strictly past checkin dates to referenceDate + 1 day
+ *   while preserving original stay length.
+ */
+export function normalizeStayDates(
+  checkin?: string,
+  checkout?: string,
+  mode: 'hotel' | 'flight' = 'hotel',
+  referenceDate?: string
+): { checkin: string; checkout: string } {
+  let cleanIn = formatDate(checkin)
+  let cleanOut = formatDate(checkout)
+
+  if (!cleanIn) {
+    return { checkin: '', checkout: '' }
+  }
+
+  const ref = formatDate(referenceDate)
+  if (ref && cleanIn < ref) {
+    const nights = cleanOut && cleanOut > cleanIn ? diffDaysUTC(cleanIn, cleanOut) : 0
+    cleanIn = addDaysUTC(ref, 1)
+    if (nights > 0) {
+      cleanOut = addDaysUTC(cleanIn, nights)
+    } else {
+      cleanOut = ''
+    }
+  }
+
+  if (mode === 'hotel') {
+    if (!cleanOut || cleanOut <= cleanIn) {
+      cleanOut = addDaysUTC(cleanIn, 1)
+    }
+  } else {
+    if (cleanOut && cleanOut <= cleanIn) {
+      cleanOut = ''
+    }
+  }
+
+  return { checkin: cleanIn, checkout: cleanOut }
 }
 
 // --- Helper: Build URLs for proxy servers ---
 
 /**
- * Builds standard tp.media redirect URL
- * Program IDs extracted from Travelpayouts Link Generator redirect analysis
+ * Builds standard tp.media redirect URL with dot-syntax `marker.{sub_id}` + `&sub_id=` dual compatibility,
+ * strict optional `trs` digit validation, and empty/banned marker fail-open guard.
  */
-function buildTpMediaUrl(marker: string, programId: number, targetUrl: string): string {
-  if (!marker) return targetUrl
+export function buildTpMediaUrl(
+  marker: string,
+  programId: number,
+  targetUrl: string,
+  options?: { subId?: string; campaignId?: number; trs?: string }
+): string {
+  const cleanMarker = normalizeTpMarker(marker)
+  if (!cleanMarker) return targetUrl
+  const cleanSub = sanitizePlacementSubId(options?.subId)
+  const fullMarker = cleanSub ? `${cleanMarker}.${cleanSub}` : cleanMarker
   const encodedUrl = encodeURIComponent(targetUrl)
-  return `https://tp.media/r?marker=${encodeURIComponent(marker)}&p=${programId}&u=${encodedUrl}`
+
+  let url = `https://tp.media/r?marker=${encodeURIComponent(fullMarker)}&p=${programId}&u=${encodedUrl}`
+  const validTrs = normalizeTpTrs(options?.trs !== undefined ? options.trs : getAffiliateIds().trs)
+  if (validTrs) {
+    url += `&trs=${validTrs}`
+  }
+  if (options?.campaignId) {
+    url += `&campaign_id=${options.campaignId}`
+  }
+  if (cleanSub) {
+    url += `&sub_id=${encodeURIComponent(cleanSub)}`
+  }
+  return url
 }
 
 /**
- * Builds legacy cXXX redirect URL for platforms that don't support tp.media standard
+ * Builds legacy cXXX redirect URL for verified legacy programs (Kiwi/AirHelp/Tiqets/Kiwitaxi).
+ * Fails open to clean targetUrl when marker is empty or banned (never emits empty shmarker=).
  */
-function buildLegacyTpUrl(marker: string, serverId: string, promoId: number, targetUrl?: string): string {
-  const base = `https://${serverId}.travelpayouts.com/click?shmarker=${marker}&promo_id=${promoId}&source_type=customlink&type=click`
+export function buildLegacyTpUrl(
+  marker: string,
+  serverId: string,
+  promoId: number,
+  targetUrl?: string,
+  subId?: string
+): string {
+  const cleanMarker = normalizeTpMarker(marker)
+  if (!cleanMarker) return targetUrl || ''
+  const cleanSub = sanitizePlacementSubId(subId)
+  const fullMarker = cleanSub ? `${cleanMarker}.${cleanSub}` : cleanMarker
+  const base = `https://${serverId}.travelpayouts.com/click?shmarker=${encodeURIComponent(fullMarker)}&promo_id=${promoId}&source_type=customlink&type=click`
   if (targetUrl) {
     return `${base}&custom_url=${encodeURIComponent(targetUrl)}`
   }
   return base
 }
 
-// --- Platform Registry (Only APPROVED programs) ---
+function toSafeAviasalesLink(rawLink?: string): string | undefined {
+  if (!rawLink) return undefined
+  const trimmed = rawLink.trim()
+  if (!trimmed || !SAFE_AVIASALES_LINK_REGEX.test(trimmed)) {
+    return undefined
+  }
+
+  // Bounded iterative percent-decoding to catch %2e%2e traversal and %0d%0a control-char bypasses
+  let decoded = trimmed
+  for (let i = 0; i < 5; i++) {
+    let next: string
+    try {
+      next = decodeURIComponent(decoded)
+    } catch {
+      return undefined
+    }
+    if (next === decoded) break
+    decoded = next
+    if (i === 4) {
+      try {
+        if (decodeURIComponent(decoded) !== decoded) return undefined
+      } catch {
+        return undefined
+      }
+    }
+  }
+
+  for (const candidate of [trimmed, decoded]) {
+    if (
+      /[\u0000-\u001f\u007f-\u009f\ufffd]/.test(candidate) ||
+      candidate.includes('://') ||
+      candidate.includes('//') ||
+      candidate.includes('\\') ||
+      candidate.includes('..')
+    ) {
+      return undefined
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed, 'https://www.aviasales.com')
+    if (parsed.origin !== 'https://www.aviasales.com' || !parsed.pathname.startsWith('/search/')) {
+      return undefined
+    }
+  } catch {
+    return undefined
+  }
+
+  return trimmed
+}
+
+function formatDateDDMM(isoDate: string): string {
+  const parts = isoDate.split('-')
+  if (parts.length !== 3) return ''
+  return `${parts[2].padStart(2, '0')}${parts[1].padStart(2, '0')}`
+}
+
+// --- Platform Registry ---
 export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
 
   // ============================================================
-  // ===== HOTELS =====
+  // ===== HOTELS & ALL-IN-ONE (Trip.com) =====
   // ============================================================
   {
     id: 'tripcom',
@@ -123,36 +335,91 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     borderColor: 'border-sky-600',
     category: 'hotel',
     description: {
-      en: 'Hotels, flights & trains with best price guarantee',
-      zh: '飯店、機票、火車票，最低價保證',
+      en: 'Hotels, flights, trains & tickets with best price guarantee',
+      zh: '飯店、機票、火車與門票，最低價保證',
     },
     badge: { en: 'Best Price', zh: '最低價保證' },
     buildUrl: (ctx) => {
-      let target = 'https://www.trip.com'
+      const ids = getAffiliateIds()
+      const isEn = ctx.lang === 'en'
+      const tripHost = isEn ? 'https://www.trip.com' : 'https://tw.trip.com'
+      const locale = isEn ? 'en-US' : 'zh-TW'
+      const curr = 'TWD'
+      const travelers = Math.max(1, ctx.travelers || 1)
+      let target: string
+
       if (ctx.serviceType === 'train') {
-        // 歐美鐵路 vs 亞洲鐵路路由分流
-        const isEurope = /義大利|法國|英國|德國|瑞士|西班牙|歐洲|奧地利|荷蘭|比利時|捷克|Italy|France|UK|Germany|Switzerland|Spain|Europe/i.test(ctx.destination || '')
-        target = isEurope ? 'https://www.trip.com/trains/eu/' : 'https://www.trip.com/trains/'
-      } else {
-        const base = 'https://www.trip.com/hotels/list'
+        const isEurope = isEuropeanDestination(ctx.destination, ctx.countryCode)
+        const trainPath = isEurope ? '/trains/europe/' : '/trains/'
+        target = `${tripHost}${trainPath}?locale=${locale}&curr=${curr}`
+      } else if (ctx.serviceType === 'flight') {
+        const dcity = resolveTripFlightCityCode(ctx.departureAirport || 'TPE')
+        const acity = resolveTripFlightCityCode(ctx.arrivalAirport)
+        const stay = normalizeStayDates(ctx.checkinDate, ctx.checkoutDate, 'flight')
+        if (dcity && acity && dcity !== acity) {
+          const params = new URLSearchParams()
+          params.set('dcity', dcity)
+          params.set('acity', acity)
+          if (stay.checkin) params.set('ddate', stay.checkin)
+          if (stay.checkout) {
+            params.set('rdate', stay.checkout)
+            params.set('triptype', 'rt')
+          } else {
+            params.set('triptype', 'ow')
+          }
+          params.set('class', 'y')
+          params.set('quantity', String(travelers))
+          params.set('locale', locale)
+          params.set('curr', curr)
+          target = `${tripHost}/flights/showfarefirst?${params.toString()}`
+        } else {
+          target = `${tripHost}/flights/?locale=${locale}&curr=${curr}`
+        }
+      } else if (ctx.serviceType === 'activity') {
+        const keyword = sanitizeActivityQuery(ctx.destination, ctx.customActivityQuery)
         const params = new URLSearchParams()
-        if (ctx.destination) params.set('city', ctx.destination)
-        if (ctx.checkinDate) params.set('checkin', formatDate(ctx.checkinDate))
-        if (ctx.checkoutDate) params.set('checkout', formatDate(ctx.checkoutDate))
-        target = params.toString() ? `${base}?${params}` : base
+        if (keyword) params.set('keyword', keyword)
+        params.set('locale', locale)
+        params.set('curr', curr)
+        target = `${tripHost}/things-to-do/list?${params.toString()}`
+      } else if (ctx.serviceType === 'esim') {
+        const countryEntry = ctx.countryCode ? COUNTRY_DISPLAY_NAMES[ctx.countryCode.toUpperCase()] : undefined
+        const countryLabel = countryEntry ? (isEn ? countryEntry.en : countryEntry.zh) : (ctx.destination || '')
+        const keyword = countryLabel ? `${countryLabel} eSIM` : 'eSIM'
+        const params = new URLSearchParams()
+        params.set('keyword', keyword)
+        params.set('locale', locale)
+        params.set('curr', curr)
+        target = `${tripHost}/things-to-do/list?${params.toString()}`
+      } else {
+        const cityId = resolveTripComCityId(ctx.destination)
+        const base = cityId !== undefined ? `${tripHost}/hotels/list` : `${tripHost}/hotels/`
+        const params = new URLSearchParams()
+        if (cityId !== undefined) params.set('city', String(cityId))
+        const stay = normalizeStayDates(ctx.checkinDate, ctx.checkoutDate, 'hotel')
+        if (stay.checkin) params.set('checkin', stay.checkin)
+        if (stay.checkout) params.set('checkout', stay.checkout)
+        if (ctx.travelers && ctx.travelers > 0) params.set('adult', String(ctx.travelers))
+        params.set('locale', locale)
+        params.set('curr', curr)
+        target = `${base}?${params.toString()}`
       }
 
-      // Direct Track: Trip.com Alliance ID + Site ID
-      if (AFFILIATE_IDS.tripAllianceId && AFFILIATE_IDS.tripSid) {
+      // Direct Track: Trip.com Alliance ID + Site ID + official trip_sub1 placement attribution
+      if (ids.tripAllianceId && ids.tripSid) {
         const url = new URL(target)
-        url.searchParams.set('Allianceid', AFFILIATE_IDS.tripAllianceId)
-        url.searchParams.set('SID', AFFILIATE_IDS.tripSid)
+        url.searchParams.set('Allianceid', ids.tripAllianceId)
+        url.searchParams.set('SID', ids.tripSid)
+        const cleanSub = sanitizePlacementSubId(ctx.placement)
+        if (cleanSub) {
+          url.searchParams.set('trip_sub1', cleanSub)
+        }
         return url.toString()
       }
-      // Fallback: Travelpayouts proxy (program 121)
-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c121', 3778, target)
+      // Safety Net (Q4): c121.travelpayouts.com returns HTTP 400; fail open to clean Trip.com URL
+      return target
     },
-    enabled: !!(AFFILIATE_IDS.tripAllianceId && AFFILIATE_IDS.tripSid) || !!AFFILIATE_IDS.travelpayouts,
+    enabled: true,
   },
   {
     id: 'agoda',
@@ -168,26 +435,27 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     badge: { en: 'Great Deals', zh: '超值優惠' },
     buildUrl: (ctx) => {
-      const base = 'https://www.agoda.com/search'
+      const ids = getAffiliateIds()
+      const stay = normalizeStayDates(ctx.checkinDate, ctx.checkoutDate, 'hotel')
+      const base = 'https://www.agoda.com/'
       const params = new URLSearchParams()
-      if (ctx.destination) params.set('city', ctx.destination)
-      if (ctx.checkinDate) params.set('checkIn', formatDate(ctx.checkinDate))
-      if (ctx.checkoutDate) params.set('checkOut', formatDate(ctx.checkoutDate))
-      if (ctx.travelers) params.set('adults', String(ctx.travelers))
-      const target = params.toString() ? `${base}?${params}` : base
+      if (stay.checkin) params.set('checkIn', stay.checkin)
+      if (stay.checkout) params.set('checkOut', stay.checkout)
+      if (ctx.travelers && ctx.travelers > 0) params.set('adults', String(ctx.travelers))
+      const target = params.toString() ? `${base}?${params.toString()}` : base
 
       // Direct Track: Agoda Partner Center CID
-      if (AFFILIATE_IDS.agoda) {
+      if (ids.agoda) {
         const url = new URL(target)
-        url.searchParams.set('cid', AFFILIATE_IDS.agoda)
+        url.searchParams.set('cid', ids.agoda)
         url.searchParams.set('pcs', '1')
         return url.toString()
       }
-      // Fallback: Travelpayouts proxy (program 104)
-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c104', 2854, target)
+      // Safety Net: c104.travelpayouts.com returns HTTP 400; fail open to clean Agoda URL
+      return target
     },
     // Hidden until direct Agoda CID is obtained
-    enabled: !!AFFILIATE_IDS.agoda,
+    get enabled() { return !!getAffiliateIds().agoda },
   },
   {
     id: 'booking',
@@ -203,26 +471,29 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     badge: { en: '28M+ Listings', zh: '2800萬+房源' },
     buildUrl: (ctx) => {
+      const ids = getAffiliateIds()
+      const stay = normalizeStayDates(ctx.checkinDate, ctx.checkoutDate, 'hotel')
       const base = 'https://www.booking.com/searchresults.html'
       const params = new URLSearchParams()
       if (ctx.destination) params.set('ss', ctx.destination)
-      if (ctx.checkinDate) params.set('checkin', formatDate(ctx.checkinDate))
-      if (ctx.checkoutDate) params.set('checkout', formatDate(ctx.checkoutDate))
-      if (ctx.travelers) params.set('group_adults', String(ctx.travelers))
-      const target = params.toString() ? `${base}?${params}` : base
+      if (stay.checkin) params.set('checkin', stay.checkin)
+      if (stay.checkout) params.set('checkout', stay.checkout)
+      if (ctx.travelers && ctx.travelers > 0) params.set('group_adults', String(ctx.travelers))
+      const target = params.toString() ? `${base}?${params.toString()}` : base
 
-      // Direct Track: Booking.com AID + label for sub-tracking
-      if (AFFILIATE_IDS.booking) {
+      // Direct Track: Booking.com AID + placement label
+      if (ids.booking) {
         const url = new URL(target)
-        url.searchParams.set('aid', AFFILIATE_IDS.booking)
-        url.searchParams.set('label', `tabidachi_${ctx.destination || 'general'}`)
+        url.searchParams.set('aid', ids.booking)
+        const cleanSub = sanitizePlacementSubId(ctx.placement)
+        url.searchParams.set('label', `tabidachi_${cleanSub || ctx.destination || 'general'}`)
         return url.toString()
       }
-      // Fallback: Travelpayouts proxy (program 84)
-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c84', 3650, target)
+      // Safety Net: c84.travelpayouts.com returns HTTP 400; fail open to clean Booking URL
+      return target
     },
     // Hidden until direct Booking.com AID is obtained
-    enabled: !!AFFILIATE_IDS.booking,
+    get enabled() { return !!getAffiliateIds().booking },
   },
   {
     id: 'tripadvisor',
@@ -238,18 +509,18 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     badge: { en: '10B+ Reviews', zh: '百億評論' },
     buildUrl: (ctx) => {
+      const ids = getAffiliateIds()
       const targetUrl = ctx.destination
         ? `https://www.tripadvisor.com/Search?q=${encodeURIComponent(ctx.destination)}`
         : 'https://www.tripadvisor.com/'
 
       // CJ Deep Link: PID/type/dlg/targetURL (DO NOT encodeURIComponent the target!)
-      if (AFFILIATE_IDS.cjPid) {
-        return `https://www.anrdoezrs.net/links/${AFFILIATE_IDS.cjPid}/type/dlg/${targetUrl}`
+      if (ids.cjPid) {
+        return `https://www.anrdoezrs.net/links/${ids.cjPid}/type/dlg/${targetUrl}`
       }
-      // Fallback: plain URL without tracking
       return targetUrl
     },
-    enabled: !!AFFILIATE_IDS.cjPid,
+    get enabled() { return !!getAffiliateIds().cjPid },
   },
 
   // ============================================================
@@ -269,57 +540,52 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     badge: { en: 'Recommended', zh: '推薦' },
     buildUrl: (ctx) => {
-      const marker = AFFILIATE_IDS.travelpayouts
-      const dep = ctx.departureAirport?.toUpperCase()
-      const arr = ctx.arrivalAirport?.toUpperCase()
-      const travelers = ctx.travelers || 1
+      const ids = getAffiliateIds()
+      const marker = ids.travelpayouts
+      const dep = ctx.departureAirport?.trim().toUpperCase()
+      const arr = ctx.arrivalAirport?.trim().toUpperCase()
+      const travelers = Math.max(1, ctx.travelers || 1)
+      const safeFlightLink = toSafeAviasalesLink(ctx.flightLink)
 
-      // 安全格式化出發日期與回程日期 (DDMM)
-      let depDateDDMM = ''
-      let retDateDDMM = ''
-
-      if (ctx.checkinDate) {
-        const cleanDep = ctx.checkinDate.split('T')[0]
-        const depParts = cleanDep.split('-')
-        if (depParts.length === 3) {
-          const [, mm, dd] = depParts
-          depDateDDMM = `${dd.padStart(2, '0')}${mm.padStart(2, '0')}`
-        }
-
-        // 🛡️ 日期衝突防禦：僅當回程日期嚴格晚於出發日期時才加入回程，杜絕 Aviasales search launch crash
-        if (ctx.checkoutDate) {
-          const cleanRet = ctx.checkoutDate.split('T')[0]
-          if (cleanRet > cleanDep) {
-            const retParts = cleanRet.split('-')
-            if (retParts.length === 3) {
-              const [, rmm, rdd] = retParts
-              retDateDDMM = `${rdd.padStart(2, '0')}${rmm.padStart(2, '0')}`
-            }
-          }
-        }
-      }
-
-      // 🛡️ 官方英文國際版 Deep Link 規範 (解決俄羅斯語系與跳轉失效問題)
-      if (dep && arr) {
-        const route = `${dep}${depDateDDMM}${arr}${retDateDDMM}${travelers}`
-        const targetUrl = `https://www.aviasales.com/search/${route}?locale=en&currency=TWD${marker ? `&marker=${marker}` : ''}`
-
-        // 💰 官方 Travelpayouts 安全跳轉鏈 (Campaign ID: 4114)
-        // 確保 100% 伺服器端記下 Affiliate Click 與 30 天追蹤 Cookie，免疫廣告阻擋
+      // 1. Single-flight precision link returned by Travelpayouts Data API (URL-parsed to prevent double '?')
+      if (safeFlightLink) {
+        const directUrl = new URL(safeFlightLink, 'https://www.aviasales.com')
+        directUrl.searchParams.set('locale', 'en')
+        directUrl.searchParams.set('currency', 'TWD')
         if (marker) {
-          return `https://tp.media/r?marker=${encodeURIComponent(marker)}&p=4114&u=${encodeURIComponent(targetUrl)}`
+          directUrl.searchParams.set('marker', marker)
+        } else {
+          // Never allow an upstream/injected banned marker (e.g. 602410) to survive when marker is unset
+          directUrl.searchParams.delete('marker')
         }
-        return targetUrl
+        return buildTpMediaUrl(marker, 4114, directUrl.toString(), { subId: ctx.placement })
       }
 
-      // 若無航點代碼，退回英文搜尋首頁
-      const fallbackTarget = `https://www.aviasales.com/?locale=en&currency=TWD${marker ? `&marker=${marker}` : ''}`
-      if (marker) {
-        return `https://tp.media/r?marker=${encodeURIComponent(marker)}&p=4114&u=${encodeURIComponent(fallbackTarget)}`
+      // 2. Construct route URL with timezone-safe flight dates (drops inverted return date to prevent crash)
+      const stay = normalizeStayDates(ctx.checkinDate, ctx.checkoutDate, 'flight')
+      const depDateDDMM = stay.checkin ? formatDateDDMM(stay.checkin) : ''
+      const retDateDDMM = stay.checkout ? formatDateDDMM(stay.checkout) : ''
+
+      if (dep && arr && dep !== arr) {
+        const route = `${dep}${depDateDDMM}${arr}${retDateDDMM}${travelers}`
+        const targetUrl = new URL(`/search/${route}`, 'https://www.aviasales.com')
+        targetUrl.searchParams.set('locale', 'en')
+        targetUrl.searchParams.set('currency', 'TWD')
+        if (marker) {
+          targetUrl.searchParams.set('marker', marker)
+        }
+        return buildTpMediaUrl(marker, 4114, targetUrl.toString(), { subId: ctx.placement })
       }
-      return fallbackTarget
+
+      const fallbackTarget = new URL('/', 'https://www.aviasales.com')
+      fallbackTarget.searchParams.set('locale', 'en')
+      fallbackTarget.searchParams.set('currency', 'TWD')
+      if (marker) {
+        fallbackTarget.searchParams.set('marker', marker)
+      }
+      return buildTpMediaUrl(marker, 4114, fallbackTarget.toString(), { subId: ctx.placement })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'kiwi',
@@ -334,14 +600,26 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       zh: '彈性機票搜尋，支援虛擬轉機組合',
     },
     buildUrl: (ctx) => {
+      const ids = getAffiliateIds()
       const base = 'https://www.kiwi.com/deep'
       const params = new URLSearchParams()
-      if (ctx.destination) params.set('destination', ctx.destination)
-      if (ctx.checkinDate) params.set('departure', formatDate(ctx.checkinDate))
+      const stay = normalizeStayDates(ctx.checkinDate, ctx.checkoutDate, 'flight')
+      const dep = ctx.departureAirport?.trim().toUpperCase()
+      const arr = ctx.arrivalAirport?.trim().toUpperCase()
+      if (dep && arr && dep !== arr) {
+        params.set('from', dep)
+        params.set('to', arr)
+      } else if (dep && !arr) {
+        params.set('from', dep)
+      } else if (arr && !dep) {
+        params.set('to', arr)
+      }
+      if (stay.checkin) params.set('departure', stay.checkin)
+      if (stay.checkout) params.set('return', stay.checkout)
       const target = params.toString() ? `${base}?${params.toString()}` : base
-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c111', 3791, target)
+      return buildLegacyTpUrl(ids.travelpayouts, 'c111', 3791, target, ctx.placement)
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'airhelp',
@@ -356,10 +634,10 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       zh: '航班延誤或取消？最高可索賠 €600',
     },
     badge: { en: 'Hot', zh: '熱門' },
-    buildUrl: () => {
-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c120', 3665, 'https://www.airhelp.com/')
+    buildUrl: (ctx) => {
+      return buildLegacyTpUrl(getAffiliateIds().travelpayouts, 'c120', 3665, 'https://www.airhelp.com/', ctx.placement)
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
 
   // ============================================================
@@ -383,10 +661,12 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       const langPath = ctx.lang === 'en' ? 'en-US' : 'zh-TW'
       const queryStr = query ? `?query=${encodeURIComponent(query)}` : ''
       const target = `https://www.klook.com/${langPath}/search/result/${queryStr}`
-      // Klook tracking is managed by Travelpayouts (Program ID: 4110)
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 4110, target)
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 4110, target, {
+        subId: ctx.placement,
+        campaignId: 137,
+      })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'kkday',
@@ -406,10 +686,9 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       const langPath = ctx.lang === 'en' ? 'en' : 'zh-tw'
       const queryStr = keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''
       const target = `https://www.kkday.com/${langPath}/product/productlist${queryStr}`
-      // KKday tracking is managed by Travelpayouts (Program ID: 9074)
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 9074, target)
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 9074, target, { subId: ctx.placement })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'tiqets',
@@ -427,9 +706,9 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       const query = sanitizeActivityQuery(ctx.destination, ctx.customActivityQuery)
       const base = 'https://www.tiqets.com/en/search'
       const target = query ? `${base}?q=${encodeURIComponent(query)}` : base
-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c89', 2074, target)
+      return buildLegacyTpUrl(getAffiliateIds().travelpayouts, 'c89', 2074, target, ctx.placement)
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'wegotrip',
@@ -447,9 +726,10 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       const query = sanitizeActivityQuery(ctx.destination, ctx.customActivityQuery)
       const base = 'https://wegotrip.com'
       const target = query ? `${base}/search/?q=${encodeURIComponent(query)}` : base
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 4487, target)
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 4487, target, { subId: ctx.placement })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    // Disabled: wegotrip.com/search/?q= confirmed HTTP 404 across locales; registry preserved for contract
+    enabled: false,
   },
 
   // ============================================================
@@ -468,18 +748,18 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       zh: '全球機場接送與城市包車預約',
     },
     buildUrl: (ctx) => {
-      const base = 'https://kiwitaxi.com'
+      const base = 'https://kiwitaxi.com/en/search'
       let target = base
       if (ctx.transferRoute?.origin && ctx.transferRoute?.destination) {
-        target = `${base}/search?from=${encodeURIComponent(ctx.transferRoute.origin)}&to=${encodeURIComponent(ctx.transferRoute.destination)}`
+        target = `${base}?from=${encodeURIComponent(ctx.transferRoute.origin)}&to=${encodeURIComponent(ctx.transferRoute.destination)}`
       } else if (ctx.arrivalAirport) {
-        target = `${base}/search?text=${encodeURIComponent(ctx.arrivalAirport)}`
+        target = `${base}?text=${encodeURIComponent(ctx.arrivalAirport)}`
       } else if (ctx.destination) {
-        target = `${base}/search?text=${encodeURIComponent(ctx.destination)}`
+        target = `${base}?text=${encodeURIComponent(ctx.destination)}`
       }
-      return buildLegacyTpUrl(AFFILIATE_IDS.travelpayouts, 'c1', 647, target)
+      return buildLegacyTpUrl(getAffiliateIds().travelpayouts, 'c1', 647, target, ctx.placement)
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'welcome-pickups',
@@ -495,17 +775,11 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     buildUrl: (ctx) => {
       const base = 'https://www.welcomepickups.com/'
-      let target = base
-      if (ctx.destination) {
-        const dest = ctx.destination.toLowerCase().replace(/\s+/g, '-')
-        const cityMatch = dest.match(/rome|milan|venice|florence|tokyo|osaka|kyoto|paris|london|barcelona|madrid|berlin|vienna|prague|athens|bangkok|singapore|taipei/i)
-        if (cityMatch) {
-          target = `${base}${cityMatch[0].toLowerCase()}/`
-        }
-      }
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 8919, target)
+      const citySlug = resolveWelcomePickupsSlug(ctx.destination)
+      const target = citySlug ? `${base}${citySlug}/` : base
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 8919, target, { subId: ctx.placement })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: '12go',
@@ -520,20 +794,34 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       zh: '亞洲火車、巴士、渡輪、接駁車票券',
     },
     buildUrl: (ctx) => {
+      // Safety Net (Q2): Never route to tp.media p=1024 (404) or unsubscribed c44/1764 (HTTP 400).
+      // Enforce ASCII slug guard so CJK destinations/parenthesized routes never 404.
       let target = 'https://12go.asia'
-      if (ctx.transferRoute?.origin && ctx.transferRoute?.destination) {
-        target = `${target}/en/travel/${encodeURIComponent(ctx.transferRoute.origin.toLowerCase().replace(/\s+/g, '-'))}/${encodeURIComponent(ctx.transferRoute.destination.toLowerCase().replace(/\s+/g, '-'))}`
-      } else if (ctx.destination) {
-        target = `${target}/en/travel/${encodeURIComponent(ctx.destination.toLowerCase().replace(/\s+/g, '-'))}`
+      const toAsciiSlug = (raw?: string): string => {
+        if (!raw) return ''
+        const slug = raw.trim().toLowerCase().replace(/\s+/g, '-')
+        return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ? slug : ''
       }
-      const marker = AFFILIATE_IDS.travelpayouts
+      const originSlug = toAsciiSlug(ctx.transferRoute?.origin)
+      const destSlug = toAsciiSlug(ctx.transferRoute?.destination)
+      const singleDestSlug = toAsciiSlug(ctx.destination)
+      if (originSlug && destSlug) {
+        target = `${target}/en/travel/${encodeURIComponent(originSlug)}/${encodeURIComponent(destSlug)}`
+      } else if (singleDestSlug) {
+        target = `${target}/en/travel/${encodeURIComponent(singleDestSlug)}`
+      }
+      const marker = getAffiliateIds().travelpayouts
       if (marker) {
         const separator = target.includes('?') ? '&' : '?'
         return `${target}${separator}marker=${encodeURIComponent(marker)}`
       }
       return target
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    // Q2: Disabled by default via feature flag until 12Go program approval is confirmed
+    get enabled() {
+      const ids = getAffiliateIds()
+      return ids.twelveGoEnabled && !!ids.travelpayouts
+    },
   },
 
   // ============================================================
@@ -553,15 +841,24 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     badge: { en: 'Must Have', zh: '旅行必備' },
     buildUrl: (ctx) => {
+      const ids = getAffiliateIds()
       const base = 'https://www.airalo.com'
-      const target = ctx.countryCode ? `${base}/${ctx.countryCode.toLowerCase()}` : base
-      
-      if (AFFILIATE_IDS.airalo) {
-        return `${target}?ref=${AFFILIATE_IDS.airalo}`
+      // 25/25 live-verified /{country-slug}-esim paths (eliminates 18-country 404 & 7-country locale hijack)
+      const slug = resolveAiraloSlug(ctx.countryCode)
+      const target = slug ? `${base}/${slug}` : base
+
+      if (ids.airalo) {
+        return `${target}?ref=${encodeURIComponent(ids.airalo)}`
       }
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 8310, target)
+      return buildTpMediaUrl(ids.travelpayouts, 8310, target, {
+        subId: ctx.placement,
+        campaignId: 541,
+      })
     },
-    enabled: !!AFFILIATE_IDS.airalo || !!AFFILIATE_IDS.travelpayouts,
+    get enabled() {
+      const ids = getAffiliateIds()
+      return !!ids.airalo || !!ids.travelpayouts
+    },
   },
   {
     id: 'yesim',
@@ -576,10 +873,12 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       zh: '全球 eSIM 內建 VPN，覆蓋 150+ 國家',
     },
     badge: { en: 'Built-in VPN', zh: '內建 VPN' },
-    buildUrl: () => {
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 5998, 'https://yesim.app/')
+    buildUrl: (ctx) => {
+      const slug = resolveYesimSlug(ctx.countryCode)
+      const target = slug ? `https://yesim.app/country/${slug}/` : 'https://yesim.app/'
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 5998, target, { subId: ctx.placement })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'saily',
@@ -593,10 +892,10 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       en: 'eSIM by NordVPN — fast, private & secure data abroad',
       zh: 'NordVPN 推出的 eSIM — 出國上網又快又安全',
     },
-    buildUrl: () => {
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 8979, 'https://saily.com/')
+    buildUrl: (ctx) => {
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 8979, 'https://saily.com/', { subId: ctx.placement })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
 
   // ============================================================
@@ -616,9 +915,9 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     badge: { en: 'Global', zh: '全球理賠' },
     buildUrl: () => {
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 4552, 'https://www.visitorscoverage.com/')
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 4552, 'https://www.visitorscoverage.com/')
     },
-    // ⚠️ Temporarily disabled — EKTA website under maintenance (TP announcement June 2026)
+    // Disabled: EKTA p=4552 unsubscribed / under maintenance
     enabled: false,
   },
 
@@ -639,10 +938,11 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
     },
     buildUrl: (ctx) => {
       const base = 'https://radicalstorage.com'
-      const target = ctx.destination ? `${base}/search?q=${encodeURIComponent(ctx.destination)}` : base
-      return buildTpMediaUrl(AFFILIATE_IDS.travelpayouts, 5867, target)
+      const slug = resolveRadicalStorageSlug(ctx.destination)
+      const target = slug ? `${base}/luggage-storage/${slug}` : base
+      return buildTpMediaUrl(getAffiliateIds().travelpayouts, 5867, target, { subId: ctx.placement })
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    get enabled() { return !!getAffiliateIds().travelpayouts },
   },
   {
     id: 'nordvpn',
@@ -657,9 +957,11 @@ export const AFFILIATE_PLATFORMS: AffiliatePlatform[] = [
       zh: '出國時保護你在公共 Wi-Fi 上的資料安全',
     },
     buildUrl: () => {
-      return `https://nordvpn.com/?marker=${AFFILIATE_IDS.travelpayouts}`
+      const marker = getAffiliateIds().travelpayouts
+      return marker ? `https://nordvpn.com/?marker=${encodeURIComponent(marker)}` : 'https://nordvpn.com/'
     },
-    enabled: !!AFFILIATE_IDS.travelpayouts,
+    // Disabled: bare ?marker= has no server-side Travelpayouts attribution
+    enabled: false,
   },
 ]
 
@@ -680,4 +982,19 @@ export function getPlatformsByCategory(cat: AffiliateCategory): AffiliatePlatfor
 export function getAvailableCategories(): AffiliateCategory[] {
   const cats = new Set(getEnabledPlatforms().map(p => p.category))
   return ['all', ...Array.from(cats)] as AffiliateCategory[]
+}
+
+/**
+ * Build a placement-attributed contextual affiliate URL for a specific enabled platform.
+ * Returns null if the platform is disabled or not found.
+ */
+export function buildContextualPlatformUrl(
+  platformId: string,
+  ctx: TripContext,
+  placement: AffiliatePlacement
+): string | null {
+  const platform = AFFILIATE_PLATFORMS.find(p => p.id === platformId)
+  if (!platform || !platform.enabled) return null
+  const url = platform.buildUrl({ ...ctx, placement })
+  return url ? url : null
 }

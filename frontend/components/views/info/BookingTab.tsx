@@ -7,8 +7,9 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import type { TripContext, AffiliateCategory } from '@/lib/affiliate-config'
-import { getEnabledPlatforms, getPlatformsByCategory, getAvailableCategories } from '@/lib/affiliate-config'
+import { getEnabledPlatforms } from '@/lib/affiliate-config'
 import { isAsianTrip } from '@/lib/activity-mapping'
+import { useLanguage } from '@/lib/LanguageContext'
 import { CategoryPills } from './CategoryPills'
 import { AffiliateCard } from './AffiliateCard'
 import { SmartRecommendation } from './SmartRecommendation'
@@ -31,21 +32,36 @@ const CATEGORY_META: Record<AffiliateCategory, { emoji: string; en: string; zh: 
 }
 
 export function BookingTab({ tripContext, lang = 'zh' }: BookingTabProps) {
+  const { t } = useLanguage()
   const [activeCategory, setActiveCategory] = useState<AffiliateCategory>('all')
 
-  const enabledPlatforms = getEnabledPlatforms()
-  const availableCategories = getAvailableCategories()
-  const rawPlatforms = getPlatformsByCategory(activeCategory)
+  const bookingContext: TripContext = {
+    ...tripContext,
+    placement: 'booking_tab',
+  }
 
-  // 🛡️ 智慧地理過濾：12Go Asia 專注亞洲交通，非亞洲行程（如義大利、歐洲）自動過濾隱藏
-  const filteredPlatforms = rawPlatforms.filter(p => {
+  // 🛡️ 先執行地理過濾，再衍生分類膠囊，確保絕不出現空白分類分頁
+  const eligiblePlatforms = getEnabledPlatforms().filter(p => {
     if (p.id === '12go') {
-      return isAsianTrip(tripContext)
+      return isAsianTrip(bookingContext)
     }
     return true
   })
 
-  // Build category pills data from available categories
+  const availableCategories: AffiliateCategory[] = [
+    'all',
+    ...Array.from(new Set(eligiblePlatforms.map(p => p.category))),
+  ]
+
+  const effectiveCategory: AffiliateCategory = availableCategories.includes(activeCategory)
+    ? activeCategory
+    : 'all'
+
+  const filteredPlatforms = effectiveCategory === 'all'
+    ? eligiblePlatforms
+    : eligiblePlatforms.filter(p => p.category === effectiveCategory)
+
+  // Build category pills data from geo-filtered available categories
   const categoryPills = availableCategories.map(cat => ({
     value: cat,
     label: CATEGORY_META[cat]?.[lang] || cat,
@@ -53,7 +69,7 @@ export function BookingTab({ tripContext, lang = 'zh' }: BookingTabProps) {
   }))
 
   // Empty state: No affiliate IDs configured
-  if (enabledPlatforms.length === 0) {
+  if (eligiblePlatforms.length === 0) {
     return (
       <div className="px-4 py-12 text-center">
         <div className="text-5xl mb-4">🛒</div>
@@ -73,13 +89,13 @@ export function BookingTab({ tripContext, lang = 'zh' }: BookingTabProps) {
   return (
     <div className="px-4 py-4 space-y-3">
       {/* Smart Recommendation Banner */}
-      <SmartRecommendation tripContext={tripContext} lang={lang} />
+      <SmartRecommendation tripContext={bookingContext} lang={lang} />
 
       {/* Category Filter Pills */}
       {availableCategories.length > 2 && (
         <CategoryPills
           categories={categoryPills}
-          activeCategory={activeCategory}
+          activeCategory={effectiveCategory}
           onCategoryChange={setActiveCategory}
         />
       )}
@@ -87,7 +103,7 @@ export function BookingTab({ tripContext, lang = 'zh' }: BookingTabProps) {
       {/* Platform Cards */}
       <AnimatePresence mode="wait">
         <motion.div
-          key={activeCategory}
+          key={effectiveCategory}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -96,9 +112,9 @@ export function BookingTab({ tripContext, lang = 'zh' }: BookingTabProps) {
         >
           {filteredPlatforms.map((platform, idx) => (
             <AffiliateCard
-              key={`${platform.id}-${tripContext.tripId || ''}-${tripContext.destination || ''}-${tripContext.arrivalAirport || ''}-${tripContext.departureAirport || ''}`}
+              key={`${platform.id}-${bookingContext.tripId || ''}-${bookingContext.destination || ''}-${bookingContext.arrivalAirport || ''}-${bookingContext.departureAirport || ''}`}
               platform={platform}
-              tripContext={tripContext}
+              tripContext={bookingContext}
               lang={lang}
               index={idx}
             />
@@ -106,7 +122,13 @@ export function BookingTab({ tripContext, lang = 'zh' }: BookingTabProps) {
         </motion.div>
       </AnimatePresence>
 
-
+      {/* FTC / Partner Affiliate Disclosure Notice */}
+      <p
+        data-testid="booking-disclosure"
+        className="pt-2 pb-4 text-center text-[11px] leading-relaxed text-slate-400 dark:text-slate-500"
+      >
+        {t('booking_disclosure')}
+      </p>
     </div>
   )
 }

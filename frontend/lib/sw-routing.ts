@@ -48,6 +48,10 @@ export function isExternalCdnImageRequest({
   return isNextImage || isExternalCdn;
 }
 
+export function isAffiliateGatewayPath(pathname: string): boolean {
+  return pathname === "/go" || pathname.startsWith("/go/");
+}
+
 export function isSensitiveOrDynamicApiRequest({
   url,
   sameOrigin = false,
@@ -60,13 +64,14 @@ export function isSensitiveOrDynamicApiRequest({
     url.pathname.includes("/auth/v1/");
   const isSameOriginApi =
     sameOrigin && (url.pathname === "/api" || url.pathname.startsWith("/api/"));
+  const isSameOriginAffiliateGateway = sameOrigin && isAffiliateGatewayPath(url.pathname);
   const isExplicitSensitiveApiPath =
     url.pathname.startsWith("/api/auth/") ||
     url.pathname.startsWith("/api/sign-cloudinary") ||
     url.pathname.startsWith("/api/parse-receipt") ||
     url.pathname === "/api/trips" ||
     url.pathname.startsWith("/api/trips/");
-  return isSupabaseAuth || isSameOriginApi || isExplicitSensitiveApiPath;
+  return isSupabaseAuth || isSameOriginApi || isSameOriginAffiliateGateway || isExplicitSensitiveApiPath;
 }
 
 export function isNavigationFallbackRequest({
@@ -80,8 +85,33 @@ export function isNavigationFallbackRequest({
     request.mode === "navigate" &&
     url.pathname !== "/api" &&
     !url.pathname.startsWith("/api/") &&
+    !isAffiliateGatewayPath(url.pathname) &&
     !url.searchParams.has("_rsc")
   );
+}
+
+export function isDocumentFallbackAllowed(
+  request: Pick<Request, "destination" | "url">,
+  selfOrigin?: string
+): boolean {
+  if (request.destination !== "document") return false;
+  try {
+    const parsed = new URL(request.url);
+    if (selfOrigin && parsed.origin !== selfOrigin) {
+      return false;
+    }
+    if (
+      parsed.pathname === "/api" ||
+      parsed.pathname.startsWith("/api/") ||
+      isAffiliateGatewayPath(parsed.pathname) ||
+      parsed.searchParams.has("_rsc")
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function hasControlOrBackslash(input: string): boolean {

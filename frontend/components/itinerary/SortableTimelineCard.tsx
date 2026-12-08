@@ -13,6 +13,7 @@ import { useSortable } from "@dnd-kit/sortable"
 import { cn } from "@/lib/utils"
 import { TimelineCard } from "@/components/timeline-card"
 import { Activity } from "@/lib/itinerary-types"
+import type { TripContext } from "@/lib/affiliate-config"
 import { motion, useSpring } from "framer-motion"
 
 interface SortableTimelineCardProps {
@@ -24,6 +25,7 @@ interface SortableTimelineCardProps {
     onDelete: (id: string) => void
     onUpdateActivity: (id: string, updates: Partial<Activity>) => Promise<boolean>
     onOpenDetail?: (item: Activity) => void
+    tripContext?: TripContext
 }
 
 interface MemoizedCardProps extends SortableTimelineCardProps {
@@ -31,7 +33,7 @@ interface MemoizedCardProps extends SortableTimelineCardProps {
 }
 
 // ⚡ 1. Memoized Inner Component: 防止拖曳時內容重繪
-const MemoizedTimelineCard = memo(({ activity, index, isLast, onEdit, onDelete, onUpdateActivity, onOpenDetail, dragHandleProps }: MemoizedCardProps) => {
+const MemoizedTimelineCard = memo(({ activity, index, isLast, onEdit, onDelete, onUpdateActivity, onOpenDetail, dragHandleProps, tripContext }: MemoizedCardProps) => {
     return (
         <TimelineCard
             activity={activity}
@@ -42,6 +44,7 @@ const MemoizedTimelineCard = memo(({ activity, index, isLast, onEdit, onDelete, 
             onUpdateActivity={onUpdateActivity}
             onOpenDetail={onOpenDetail}
             dragHandleProps={dragHandleProps}
+            tripContext={tripContext}
         />
     )
 }, (prev, next) => {
@@ -67,6 +70,10 @@ const MemoizedTimelineCard = memo(({ activity, index, isLast, onEdit, onDelete, 
         prev.activity.is_highlight === next.activity.is_highlight &&
         JSON.stringify(prev.activity.sub_items) === JSON.stringify(next.activity.sub_items) &&
         JSON.stringify(prev.activity.tags) === JSON.stringify(next.activity.tags) &&
+        prev.tripContext?.destination === next.tripContext?.destination &&
+        prev.tripContext?.countryCode === next.tripContext?.countryCode &&
+        prev.tripContext?.checkinDate === next.tripContext?.checkinDate &&
+        prev.tripContext?.lang === next.tripContext?.lang &&
         prev.index === next.index &&
         prev.isLast === next.isLast
 })

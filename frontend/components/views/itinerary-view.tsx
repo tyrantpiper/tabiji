@@ -53,6 +53,7 @@ import { TripSettingsView } from "@/components/itinerary/TripSettingsView"
 import { saveTripSnapshot } from "@/lib/idb-storage"
 import { PoiPoolView } from "@/components/poi/PoiPoolView"
 import { POIItem } from "@/lib/poi-types"
+import { buildTripContext } from "@/lib/affiliate-utils"
 
 /**
  * 🔧 Helper to access day data with number/string key fallback
@@ -74,7 +75,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
     const pendingRefreshRef = useRef(false)
     const { t, lang } = useLanguage()
     const zh = lang === 'zh'
-    const { activeTripId, mutate: reloadTrips, userId, trips, setActiveTripId, isLoading: isTripsLoading, handleTripNotFound } = useTripContext()
+    const { activeTripId, activeTrip, mutate: reloadTrips, userId, trips, setActiveTripId, isLoading: isTripsLoading, handleTripNotFound } = useTripContext()
     const day = useTripStore((s) => s.focusedDay)
     const setDay = useTripStore((s) => s.setFocusedDay)
     const [viewMode, setViewMode] = useState<'list' | 'detail'>(() => {
@@ -127,6 +128,11 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
 
     // Use activeTripId from context, pass userId for privacy filtering
     const { trip: currentTrip, mutate: reloadTripDetail, isValidating } = useTripDetail(activeTripId, userId, refreshInterval, handleTripNotFound) as { trip: Trip, mutate: (data?: unknown, shouldRevalidate?: boolean) => Promise<void>, isValidating: boolean }
+
+    const affiliateTripContext = useMemo(
+        () => buildTripContext(activeTrip || currentTrip, currentTrip, lang as "zh" | "en"),
+        [activeTrip, currentTrip, lang]
+    )
     
     // 📮 旅伴時光膠囊 (Trip Time Capsule Hook & State)
     const { capsules, summary: capsuleSummary, mutate: reloadCapsules } = useTripCapsules(activeTripId, userId)
@@ -2098,6 +2104,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                                     day={day}
                                     items={currentDayChecklistItems}
                                     userId={userId || undefined}
+                                    tripContext={affiliateTripContext}
                                     onUpdate={async (items) => {
                                         if (!activeTripId) return false
                                         // ⚡ 1. 0ms SWR 樂觀快照更新與儲存同步
@@ -2170,6 +2177,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                             }}
                             onAddPOI={handleAddPOI}
                             currentTrip={currentTrip}
+                            tripContext={affiliateTripContext}
                         />
                     </>
                 )}

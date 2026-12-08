@@ -6,6 +6,7 @@ import {
   isExternalCdnImageRequest,
   isSensitiveOrDynamicApiRequest,
   isNavigationFallbackRequest,
+  isDocumentFallbackAllowed,
   sanitizePushLink,
   isSameOriginClientUrl,
   purgeLegacyApiCaches,
@@ -39,7 +40,7 @@ const serwist: Serwist = new Serwist({
       {
         url: "/",
         matcher({ request }) {
-          return request.destination === "document";
+          return request.destination === "document" && isDocumentFallbackAllowed(request, self.location.origin);
         },
       },
     ],
@@ -155,7 +156,11 @@ const serwist: Serwist = new Serwist({
           }),
           {
             // 🛡️ 關鍵容錯保險：任何未快取子路徑離線訪問失敗時，保底自快取吐出根目錄 App Shell (/)
-            handlerDidError: async (): Promise<Response> => {
+            // HandlerDidErrorCallbackParam 僅提供 { request, event, error, state }（無 url），需以 request.url 守衛排除 /api 與 /go
+            handlerDidError: async ({ request }): Promise<Response | undefined> => {
+              if (!isDocumentFallbackAllowed(request, self.location.origin)) {
+                return undefined;
+              }
               try {
                 const navCache = await caches.open("app-shell-navigation");
                 const cachedNav = await navCache.match("/", { ignoreSearch: true });

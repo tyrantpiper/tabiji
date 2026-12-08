@@ -1,10 +1,14 @@
 'use client'
 
 import { Trip, Activity } from '@/lib/itinerary-types'
-import { useState } from 'react'
-import { Calendar, MapPin, Clock, ChevronDown, ChevronUp } from 'lucide-react'
+import { useState, useMemo } from 'react'
+import { Calendar, MapPin, Clock, ChevronDown, ChevronUp, Sparkles } from 'lucide-react'
 import Image from 'next/image'
 import { getTripCoverUrl } from '@/lib/destination-covers'
+import { buildContextualPlatformUrl } from '@/lib/affiliate-config'
+import { buildTripContext } from '@/lib/affiliate-utils'
+import { useOnlineStatus } from '@/lib/hooks/useOnlineStatus'
+import { ContextualAffiliatePillRow } from '@/components/affiliate/ContextualAffiliatePill'
 
 interface PublicTripViewProps {
     trip: Trip
@@ -27,6 +31,32 @@ export default function PublicTripView({ trip }: PublicTripViewProps) {
     }
 
     const coverUrl = getTripCoverUrl(trip.cover_image, trip.title)
+    const isOnline = useOnlineStatus()
+    const shareTripContext = useMemo(() => buildTripContext(trip, trip, 'zh'), [trip])
+    const shareAffiliateItems = useMemo(() => ([
+        {
+            id: 'tripcom_hotel',
+            emoji: '🌏',
+            label: shareTripContext.destination ? `Trip.com ${shareTripContext.destination}住宿` : 'Trip.com 飯店',
+            url: buildContextualPlatformUrl('tripcom', { ...shareTripContext, serviceType: 'hotel' }, 'share_footer'),
+            accent: 'sky' as const,
+        },
+        {
+            id: 'klook',
+            emoji: '🎫',
+            label: shareTripContext.destination ? `Klook ${shareTripContext.destination}門票` : 'Klook 門票體驗',
+            url: buildContextualPlatformUrl('klook', shareTripContext, 'share_footer'),
+            accent: 'orange' as const,
+        },
+        {
+            id: 'airalo',
+            emoji: '📶',
+            label: 'Airalo eSIM 網卡',
+            url: buildContextualPlatformUrl('airalo', shareTripContext, 'share_footer'),
+            accent: 'violet' as const,
+        },
+    ]), [shareTripContext])
+    const hasShareAffiliateLinks = isOnline && shareAffiliateItems.some((item) => Boolean(item.url && item.url.trim()))
 
     return (
         <div className="min-h-screen bg-linear-to-br from-slate-50 to-slate-100 dark:from-slate-900 dark:to-slate-800">
@@ -136,6 +166,31 @@ export default function PublicTripView({ trip }: PublicTripViewProps) {
                     </div>
                 ))}
             </main>
+
+            {/* Contextual Booking Card (SSR-safe via useOnlineStatus; hidden cleanly when offline or unconfigured) */}
+            {hasShareAffiliateLinks && (
+                <section className="max-w-4xl mx-auto px-4 pb-2">
+                    <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-4 space-y-2">
+                        <div className="flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                                {shareTripContext.destination
+                                    ? `一鍵預訂同款「${shareTripContext.destination}」行程`
+                                    : '一鍵預訂同款行程'}
+                            </h2>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                            已自動帶入目的地與日期，直接前往合作平台比價預訂
+                        </p>
+                        <ContextualAffiliatePillRow
+                            placement="share_footer"
+                            showDisclosure
+                            disclosureText="此區域包含聯盟行銷連結，你的消費不會增加任何費用。"
+                            items={shareAffiliateItems}
+                        />
+                    </div>
+                </section>
+            )}
 
             {/* Footer */}
             <footer className="py-8 text-center text-slate-500 dark:text-slate-400 text-sm">

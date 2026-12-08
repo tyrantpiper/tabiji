@@ -993,6 +993,27 @@ export const aiApi = {
  * 🔍 Travel Data API (Phase 2A)
  * Fetches real-time flight prices via backend proxy
  */
+export interface FlightPrice {
+    price: number
+    airline: string
+    departure_at: string
+    return_at: string | null
+    transfers: number
+    flight_number?: string | number
+    duration?: number
+    gate?: string
+    link?: string | null
+}
+
+export interface FlightPricesResponse {
+    origin: string
+    destination: string
+    currency: string
+    prices: FlightPrice[]
+    lowest_price: number | null
+    cached: boolean
+}
+
 export const travelDataApi = {
     /** Get lowest flight prices for a route */
     getFlightPrices: async (params: {
@@ -1000,7 +1021,7 @@ export const travelDataApi = {
         destination: string
         departure_at?: string
         currency?: string
-    }) => {
+    }): Promise<FlightPricesResponse | null> => {
         const searchParams = new URLSearchParams()
         searchParams.set('origin', params.origin)
         searchParams.set('destination', params.destination)
@@ -1012,23 +1033,7 @@ export const travelDataApi = {
                 `${API.TRAVEL_DATA}/flight-prices?${searchParams.toString()}`
             )
             if (!res.ok) return null  // Non-blocking: price lookup failure won't break UI
-            return await res.json() as {
-                origin: string
-                destination: string
-                currency: string
-                prices: Array<{
-                    price: number
-                    airline: string
-                    departure_at: string
-                    return_at: string | null
-                    transfers: number
-                    flight_number?: string | number
-                    duration?: number
-                    gate?: string
-                }>
-                lowest_price: number | null
-                cached: boolean
-            }
+            return await res.json() as FlightPricesResponse
         } catch {
             return null  // Network error — silent fail
         }

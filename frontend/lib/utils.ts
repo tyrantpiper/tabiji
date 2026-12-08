@@ -18,38 +18,116 @@ export function formatCurrency(
 
 export { formatNumberSafe } from "./format"
 
+export interface OpenExternalLinkOptions {
+    /**
+     * Only for strictly whitelisted HTTPS affiliate partner hosts:
+     * omits `noreferrer` (always retaining `noopener`) and applies strict-origin-when-cross-origin
+     * so affiliate anti-fraud verification receives a clean Origin Referer.
+     */
+    allowOriginReferrer?: boolean;
+}
+
+const AFFILIATE_ORIGIN_REFERRER_HOSTS = new Set([
+    'tp.media',
+    'tw.trip.com',
+    'www.trip.com',
+    'www.klook.com',
+    'www.kkday.com',
+    'www.airalo.com',
+    'www.aviasales.com',
+    'www.booking.com',
+    'www.agoda.com',
+    'yesim.app',
+    'saily.com',
+    'www.welcomepickups.com',
+    'radicalstorage.com',
+    '12go.asia',
+    'kiwitaxi.com',
+    'www.tiqets.com',
+    'www.kiwi.com',
+    'www.airhelp.com',
+    'c1.travelpayouts.com',
+    'c89.travelpayouts.com',
+    'c111.travelpayouts.com',
+    'c120.travelpayouts.com',
+]);
+
 /**
  * 🌍 Safe PWA External Link Opener
  * 解決 iOS 17.4+ PWA (Standalone WebKit) 環境下，直接使用 window.open 
  * 觸發 Universal Link (如 Google Maps) 會跳出「不支援的連結無法開啟」的問題。
  */
-export function openExternalLink(url?: string | null) {
-    if (!url) return;
+export function openExternalLink(url?: string | null, options?: OpenExternalLinkOptions) {
+    if (
+        !url ||
+        typeof window === 'undefined' ||
+        typeof document === 'undefined' ||
+        typeof navigator === 'undefined'
+    ) {
+        return;
+    }
 
     const trimmed = url.trim();
-    // 🛡️ Sentinel Defense: 僅允許安全的外部協議，阻斷 javascript: / data: / vbscript:
-    if (!/^(https?|maps|geo|tel|mailto):/i.test(trimmed)) {
+    // 🛡️ Sentinel Defense: 阻斷內嵌 ASCII/C1 控制字元 (CR/LF/TAB/NUL) 與非白名單協議
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed) || !/^(https?|maps|geo|tel|mailto):/i.test(trimmed)) {
         console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
         return;
     }
-    
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || 
+
+    let safeHref = trimmed;
+    let shouldSendOriginReferrer = false;
+
+    // 🛡️ HTTP(S) 權威主機嚴格驗證：強制 /^https?:\/\/[^/\\]/i 與 new URL() 並以標準化 parsed.href 開啟
+    if (/^https?:/i.test(trimmed)) {
+        if (!/^https?:\/\/[^/\\]/i.test(trimmed)) {
+            console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
+            return;
+        }
+        try {
+            const parsed = new URL(trimmed);
+            if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+                console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
+                return;
+            }
+            safeHref = parsed.href;
+            if (
+                options?.allowOriginReferrer === true &&
+                parsed.protocol === 'https:' &&
+                !parsed.username &&
+                !parsed.password &&
+                !parsed.port
+            ) {
+                const normalizedHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+                if (AFFILIATE_ORIGIN_REFERRER_HOSTS.has(normalizedHost)) {
+                    shouldSendOriginReferrer = true;
+                }
+            }
+        } catch {
+            console.warn(`[Security] Blocked unsafe external link protocol: ${trimmed}`);
+            return;
+        }
+    }
+
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
                   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    
+
     const nav = window.navigator as unknown as { standalone?: boolean };
-    
+
     if (isIOS && nav.standalone) {
-        // iOS PWA 專用降級解法：動態建立 <a> 標籤，模擬實體點擊
+        // iOS PWA 專用降級解法：動態建立 <a> 標籤，模擬實體點擊（永保 noopener）
         const a = document.createElement('a');
-        a.href = trimmed;
+        a.href = safeHref;
         a.target = '_blank';
-        a.rel = 'noopener noreferrer';
+        a.rel = shouldSendOriginReferrer ? 'noopener' : 'noopener noreferrer';
+        if (shouldSendOriginReferrer) {
+            a.referrerPolicy = 'strict-origin-when-cross-origin';
+        }
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
     } else {
-        // Android, Web, 與非 PWA 環境：維持原生呼叫
-        window.open(trimmed, '_blank', 'noopener,noreferrer');
+        // Android, Web, 與非 PWA 環境：永保 noopener，僅白名單 https 合作商省略 noreferrer
+        window.open(safeHref, '_blank', shouldSendOriginReferrer ? 'noopener' : 'noopener,noreferrer');
     }
 }
 

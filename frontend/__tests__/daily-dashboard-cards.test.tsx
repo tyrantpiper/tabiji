@@ -224,7 +224,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
         })
     )
 
-    render(
+    const { unmount: unmountFirst } = render(
       <EditableDailyChecklist
         tripId="trip-1"
         day={1}
@@ -243,6 +243,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     await act(async () => {
       resolveUpdate(true)
     })
+    unmountFirst()
 
     // Now test rejected promise handling on addItem
     const rejectingOnUpdate = vi.fn().mockRejectedValueOnce(new Error("Offline network drop"))

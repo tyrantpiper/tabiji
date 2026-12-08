@@ -3,7 +3,6 @@ import { Inter } from "next/font/google";
 import { Suspense } from "react";
 import "./globals.css";
 import { Toaster } from "@/components/ui/sonner"
-import Script from "next/script";
 import { LanguageProvider } from "@/lib/LanguageContext"
 import { ThemeProvider } from "@/lib/ThemeContext"
 import { TripProvider } from "@/lib/trip-context"
@@ -86,12 +85,6 @@ export default function RootLayout({
       </head>
       <body className={inter.className} suppressHydrationWarning>
         <PwaHardSkeleton />
-        {process.env.NEXT_PUBLIC_TP_DRIVE_URL && (
-          <Script 
-            src={process.env.NEXT_PUBLIC_TP_DRIVE_URL} 
-            strategy="afterInteractive" 
-          />
-        )}
         {/* 🚀 Global PWA Install Event Trap (Pre-Hydration) */}
         <script
           dangerouslySetInnerHTML={{

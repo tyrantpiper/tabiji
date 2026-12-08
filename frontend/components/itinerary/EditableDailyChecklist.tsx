@@ -10,6 +10,9 @@ import { ChecklistItem } from "@/lib/itinerary-types"
 import { mergeIncomingWithLocalPrivate } from "@/lib/hooks/useTripRealtime"
 import { useLanguage } from "@/lib/LanguageContext"
 import { cn } from "@/lib/utils"
+import { buildContextualPlatformUrl, type TripContext } from "@/lib/affiliate-config"
+import { matchChecklistAffiliateIntent } from "@/lib/affiliate-utils"
+import { ContextualAffiliatePillRow } from "@/components/affiliate/ContextualAffiliatePill"
 
 interface EditableDailyChecklistProps {
     tripId: string
@@ -18,6 +21,7 @@ interface EditableDailyChecklistProps {
     onUpdate: (items: ChecklistItem[]) => Promise<boolean>
     readOnly?: boolean
     userId?: string
+    tripContext?: TripContext
 }
 
 const QUICK_ADD_PRESETS = [
@@ -27,12 +31,32 @@ const QUICK_ADD_PRESETS = [
     { id: "adapter", zh: "萬用轉接頭", en: "Universal Adapter" },
 ] as const
 
-// 🛡️ 安全讀取使用者識別碼，防禦 Safari 隱私模式 / WebView Storage SecurityError
+function normalizePresetText(text: string): string {
+    return text
+        .trim()
+        .replace(/／/g, "/")
+        .replace(/\s*\/\s*/g, "/")
+        .replace(/\s+/g, " ")
+        .toLowerCase()
+}
+
+function getRemainingPresets(items: ChecklistItem[]) {
+    const existing = new Set(items.map((item) => normalizePresetText(item.text || "")))
+    return QUICK_ADD_PRESETS.filter(
+        (preset) =>
+            !existing.has(normalizePresetText(preset.zh)) &&
+            !existing.has(normalizePresetText(preset.en))
+    )
+}
+
+// 🛡️ 安全讀取使用者識別碼，防禦 Safari 隱私模式 / WebView Storage SecurityError 與空白字串污染
 function resolveOwnerId(userId?: string): string | undefined {
-    if (userId) return userId
+    const trimmedProp = userId?.trim()
+    if (trimmedProp) return trimmedProp
     try {
         if (typeof localStorage !== "undefined") {
-            return localStorage.getItem("user_uuid") || undefined
+            const stored = localStorage.getItem("user_uuid")?.trim()
+            return stored || undefined
         }
     } catch {
         // Ignore storage SecurityError in restricted environments
@@ -54,9 +78,10 @@ export default function EditableDailyChecklist({
     items,
     onUpdate,
     readOnly = false,
-    userId
+    userId,
+    tripContext,
 }: EditableDailyChecklistProps) {
-    const { lang } = useLanguage()
+    const { t, lang } = useLanguage()
     const zh = lang === 'zh'
     const haptic = useHaptic()
     const shouldReduceMotion = Boolean(useReducedMotion())
@@ -77,6 +102,8 @@ export default function EditableDailyChecklist({
     const hasPendingDebounceRef = useRef(false)
     const committedItemsRef = useRef<ChecklistItem[]>(items || [])
     const localItemsRef = useRef<ChecklistItem[]>(items || [])
+    const lastSyncedItemsPropRef = useRef<ChecklistItem[] | undefined>(items)
+    const latestItemsPropRef = useRef<ChecklistItem[] | undefined>(items)
     // 🛡️ Synchronous single-frame lock to prevent double-tap duplicate creation
     const actionLockRef = useRef(false)
 
@@ -87,14 +114,22 @@ export default function EditableDailyChecklist({
         localItemsRef.current = nextItems
         if (markCommitted) {
             committedItemsRef.current = nextItems
+            lastSyncedItemsPropRef.current = latestItemsPropRef.current
         }
         setLocalItems(nextItems)
     }, [])
 
+    useEffect(() => {
+        latestItemsPropRef.current = items
+    }, [items])
+
     // 🔧 FIX: Sync local items when props update (async data loading)
-    // 🛡️ L4 Protection: Skip sync if user is currently adding an item, editing, or mutation in-flight
+    // 🛡️ L4 Protection: Skip sync if user is currently adding an item, editing, or mutation in-flight;
+    //    only overwrite when the parent `items` prop reference actually changed (prevents wiping locally committed quick-add items on cancel).
     useEffect(() => {
         if (pendingUpdatesCount.current > 0 || hasPendingDebounceRef.current || isAdding || isEditing) return
+        if (items === lastSyncedItemsPropRef.current) return
+        lastSyncedItemsPropRef.current = items
         updateLocalItemsState(items || [], true)
     }, [items, isAdding, isEditing, updateLocalItemsState])
 
@@ -179,6 +214,7 @@ export default function EditableDailyChecklist({
                     toast.error(zh ? "更新失敗" : "Update failed")
                 } else {
                     committedItemsRef.current = itemsToCommit
+                    lastSyncedItemsPropRef.current = latestItemsPropRef.current
                 }
             } catch {
                 updateLocalItemsState(baselineItems, true)
@@ -193,10 +229,27 @@ export default function EditableDailyChecklist({
         }, 500)
     }, [onUpdate, readOnly, isUpdating, haptic, zh, updateLocalItemsState])
 
-    // 新增項目 (支援表單輸入與空狀態快選晶片一鍵寫入，含同步互斥鎖與錯誤捕捉回滾)
-    const addItemWithText = async (rawText: string, isPrivateOverride?: boolean) => {
+    // 新增項目 (支援表單輸入與個人必備快選晶片一鍵寫入，含同步互斥鎖與錯誤捕捉回滾)
+    const addItemWithText = async (
+        rawText: string,
+        isPrivateOverride?: boolean,
+        options?: { resetForm?: boolean; dedupePreset?: boolean }
+    ) => {
         const trimmed = rawText.trim()
         if (!trimmed || isUpdating || actionLockRef.current || readOnly) return
+
+        const prevItems = localItemsRef.current
+        if (options?.dedupePreset) {
+            const normalizedTarget = normalizePresetText(trimmed)
+            const matchedPreset = QUICK_ADD_PRESETS.find(
+                (p) =>
+                    normalizePresetText(p.zh) === normalizedTarget ||
+                    normalizePresetText(p.en) === normalizedTarget
+            )
+            if (matchedPreset && !getRemainingPresets(prevItems).some((p) => p.id === matchedPreset.id)) {
+                return
+            }
+        }
 
         cancelPendingDebounce()
         actionLockRef.current = true
@@ -204,7 +257,7 @@ export default function EditableDailyChecklist({
         haptic.success()
         pendingUpdatesCount.current++
 
-        const prevItems = localItemsRef.current
+        const rollbackItems = committedItemsRef.current
         const isPrivate = isPrivateOverride ?? newItemPrivate
         const newItem: ChecklistItem = {
             id: generateId(),
@@ -220,17 +273,70 @@ export default function EditableDailyChecklist({
         try {
             const success = await onUpdate(newItems)
             if (!success) {
-                updateLocalItemsState(prevItems, true)
+                updateLocalItemsState(rollbackItems, true)
                 toast.error(zh ? "新增失敗" : "Failed to add")
             } else {
                 committedItemsRef.current = newItems
-                setNewItemText("")
-                setNewItemPrivate(false)
-                setIsAdding(false)
+                lastSyncedItemsPropRef.current = latestItemsPropRef.current
+                if (options?.resetForm !== false) {
+                    setNewItemText("")
+                    setNewItemPrivate(false)
+                    setIsAdding(false)
+                }
                 toast.success(zh ? "已新增項目" : "Item added")
             }
         } catch {
-            updateLocalItemsState(prevItems, true)
+            updateLocalItemsState(rollbackItems, true)
+            toast.error(zh ? "新增失敗" : "Failed to add")
+        } finally {
+            setIsUpdating(false)
+            actionLockRef.current = false
+            pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
+        }
+    }
+
+    // 🆕 一鍵批次加入全部尚未新增的個人必備快選（單次原子 onUpdate，自動去重且預設私人）
+    const addAllRemainingPresets = async () => {
+        if (readOnly || isUpdating || actionLockRef.current) return
+
+        const prevItems = localItemsRef.current
+        const rollbackItems = committedItemsRef.current
+        const presetsToAdd = getRemainingPresets(prevItems)
+        if (presetsToAdd.length === 0) return
+
+        cancelPendingDebounce()
+        actionLockRef.current = true
+        setIsUpdating(true)
+        haptic.success()
+        pendingUpdatesCount.current++
+
+        const ownerId = resolveOwnerId(userId)
+        const batchItems: ChecklistItem[] = presetsToAdd.map((preset) => ({
+            id: generateId(),
+            text: zh ? preset.zh : preset.en,
+            checked: false,
+            is_private: true,
+            private_owner_id: ownerId,
+        }))
+        const newItems = [...prevItems, ...batchItems]
+        updateLocalItemsState(newItems, false)
+
+        try {
+            const success = await onUpdate(newItems)
+            if (!success) {
+                updateLocalItemsState(rollbackItems, true)
+                toast.error(zh ? "新增失敗" : "Failed to add")
+            } else {
+                committedItemsRef.current = newItems
+                lastSyncedItemsPropRef.current = latestItemsPropRef.current
+                toast.success(
+                    zh
+                        ? `已加入 ${batchItems.length} 項個人必備`
+                        : `Added ${batchItems.length} personal essentials`
+                )
+            }
+        } catch {
+            updateLocalItemsState(rollbackItems, true)
             toast.error(zh ? "新增失敗" : "Failed to add")
         } finally {
             setIsUpdating(false)
@@ -253,6 +359,7 @@ export default function EditableDailyChecklist({
         pendingUpdatesCount.current++
         setProcessingItems(prev => new Set(prev).add(id))
         const prevItems = localItemsRef.current
+        const rollbackItems = committedItemsRef.current
         const newItems = prevItems.filter(item => item.id !== id)
         updateLocalItemsState(newItems, false)
 
@@ -260,13 +367,14 @@ export default function EditableDailyChecklist({
         try {
             const success = await onUpdate(newItems)
             if (!success) {
-                updateLocalItemsState(prevItems, true)
+                updateLocalItemsState(rollbackItems, true)
                 toast.error(zh ? "刪除失敗" : "Delete failed")
             } else {
                 committedItemsRef.current = newItems
+                lastSyncedItemsPropRef.current = latestItemsPropRef.current
             }
         } catch {
-            updateLocalItemsState(prevItems, true)
+            updateLocalItemsState(rollbackItems, true)
             toast.error(zh ? "刪除失敗" : "Delete failed")
         } finally {
             setIsUpdating(false)
@@ -290,6 +398,7 @@ export default function EditableDailyChecklist({
         pendingUpdatesCount.current++
         setProcessingItems(prev => new Set(prev).add(id))
         const prevItems = localItemsRef.current
+        const rollbackItems = committedItemsRef.current
         const ownerId = resolveOwnerId(userId)
         const newItems: ChecklistItem[] = prevItems.map(item =>
             item.id === id ? {
@@ -304,15 +413,16 @@ export default function EditableDailyChecklist({
         try {
             const success = await onUpdate(newItems)
             if (!success) {
-                updateLocalItemsState(prevItems, true)
+                updateLocalItemsState(rollbackItems, true)
                 toast.error(zh ? "更新失敗" : "Update failed")
             } else {
                 committedItemsRef.current = newItems
+                lastSyncedItemsPropRef.current = latestItemsPropRef.current
                 const item = newItems.find(i => i.id === id)
                 toast.success(item?.is_private ? (zh ? "已設為私人" : "Set to private") : (zh ? "已設為公開" : "Set to public"))
             }
         } catch {
-            updateLocalItemsState(prevItems, true)
+            updateLocalItemsState(rollbackItems, true)
             toast.error(zh ? "更新失敗" : "Update failed")
         } finally {
             setIsUpdating(false)
@@ -447,6 +557,18 @@ export default function EditableDailyChecklist({
         })
     }, [localItems])
 
+    const remainingPresets = useMemo(() => getRemainingPresets(localItems), [localItems])
+
+    const tr = (key: Parameters<typeof t>[0], zhFallback: string, enFallback: string) => {
+        const resolved = t(key)
+        return resolved && resolved !== key ? resolved : (zh ? zhFallback : enFallback)
+    }
+    const quickAddLabel = tr("checklist_quick_add_label", "快速加入個人必備", "Quick-add personal essentials")
+    const quickAddAllLabel = tr("checklist_quick_add_all", "一鍵加入全部", "Add All")
+    const quickAddPrivateHint = tr("checklist_quick_add_private_hint", "預設僅自己可見", "Private by default")
+    const showEmptyState = localItems.length === 0 && !isAdding && !isEditing
+    const showCompactQuickAddBar = !readOnly && !isEditing && !showEmptyState && remainingPresets.length > 0
+
     const secondaryPillBtnClass =
         "inline-flex items-center justify-center h-8 px-2.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 bg-tabiji-mist/70 hover:bg-tabiji-mist text-tabiji-charcoal dark:bg-white/8 dark:hover:bg-white/14 dark:text-tabiji-paper transition-colors touch-manipulation disabled:opacity-50"
     const primaryActionBtnClass =
@@ -562,18 +684,34 @@ export default function EditableDailyChecklist({
                                     {zh ? "新增第一筆項目" : "Add First Item"}
                                 </button>
                                 <div className="mt-4 pt-3.5 border-t border-tabiji-forest/10 dark:border-white/10">
-                                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-2">
-                                        {zh ? "快速加入旅途必備：" : "Quick-add essentials:"}
-                                    </p>
+                                    <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 mb-2.5">
+                                        <p className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                            <EyeOff className="w-3 h-3 text-amber-500 shrink-0" aria-hidden="true" />
+                                            <span>{quickAddLabel}</span>
+                                            <span className="text-[10px] text-amber-600/90 dark:text-amber-400/90">
+                                                ({quickAddPrivateHint})
+                                            </span>
+                                        </p>
+                                        <button
+                                            type="button"
+                                            data-testid="checklist-add-all-presets"
+                                            disabled={isUpdating}
+                                            onClick={addAllRemainingPresets}
+                                            className="inline-flex items-center gap-1 px-2.5 h-6 rounded-full text-[11px] font-semibold whitespace-nowrap bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:bg-indigo-400/15 dark:hover:bg-indigo-400/25 dark:text-indigo-200 border border-indigo-500/25 dark:border-indigo-400/30 transition-colors touch-manipulation disabled:opacity-50"
+                                        >
+                                            <ListChecks className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                            <span>{quickAddAllLabel}</span>
+                                        </button>
+                                    </div>
                                     <div className="flex flex-wrap items-center justify-center gap-1.5">
-                                        {QUICK_ADD_PRESETS.map((preset) => {
+                                        {remainingPresets.map((preset) => {
                                             const label = zh ? preset.zh : preset.en
                                             return (
                                                 <button
                                                     key={preset.id}
                                                     type="button"
                                                     disabled={isUpdating}
-                                                    onClick={() => addItemWithText(label, false)}
+                                                    onClick={() => addItemWithText(label, true, { resetForm: false, dedupePreset: true })}
                                                     className="inline-flex items-center gap-1 px-2.5 h-7 rounded-full text-xs font-medium bg-white/90 dark:bg-white/6 text-tabiji-charcoal dark:text-tabiji-paper border border-tabiji-forest/12 dark:border-white/12 hover:bg-indigo-500/10 hover:text-indigo-700 dark:hover:bg-indigo-400/15 dark:hover:text-indigo-300 transition-colors touch-manipulation disabled:opacity-50"
                                                 >
                                                     <span>+ {label}</span>
@@ -618,7 +756,13 @@ export default function EditableDailyChecklist({
                 {/* 正常模式：顯示清單（解耦同級按鈕 DOM 架構） */}
                 {!isEditing && (
                     <AnimatePresence mode="popLayout">
-                        {sortedItems.map((item) => (
+                        {sortedItems.map((item) => {
+                            const affiliateIntent = !item.checked ? matchChecklistAffiliateIntent(item.text) : null
+                            const effectiveCtx: TripContext = {
+                                ...(tripContext || {}),
+                                lang: lang as "zh" | "en",
+                            }
+                            return (
                             <motion.div
                                 key={item.id}
                                 layout={!shouldReduceMotion}
@@ -634,13 +778,14 @@ export default function EditableDailyChecklist({
                                           }
                                 }
                                 className={cn(
-                                    "group flex items-center gap-2 p-2.5 rounded-xl border transition-colors",
+                                    "group flex flex-col gap-1.5 p-2.5 rounded-xl border transition-colors",
                                     item.checked
                                         ? "bg-indigo-500/8 dark:bg-indigo-400/10 border-indigo-500/15 dark:border-indigo-400/20"
                                         : "bg-tabiji-paper/55 dark:bg-white/[0.03] border-tabiji-forest/8 dark:border-white/8 hover:bg-tabiji-paper/85 dark:hover:bg-white/[0.06]",
                                     item.is_private && "opacity-75 border-dashed border-amber-500/35"
                                 )}
                             >
+                                <div className="flex items-center gap-2 min-w-0">
                                 {/* 同級勾選主按鈕 (Sibling Button 1: 完整無障礙鍵盤與點擊區) */}
                                 <button
                                     type="button"
@@ -735,8 +880,62 @@ export default function EditableDailyChecklist({
                                         </button>
                                     </div>
                                 )}
+                                </div>
+
+                                {/* 🎯 情境直埋（未勾選時顯示於項目下方獨立 flex-wrap 次列，打勾即消失） */}
+                                {affiliateIntent === "esim" && (
+                                    <div className="pl-7">
+                                        <ContextualAffiliatePillRow
+                                            placement="chk_esim"
+                                            compact
+                                            hint={t("booking_ctx_esim_hint")}
+                                            items={[
+                                                {
+                                                    id: "airalo",
+                                                    emoji: "📶",
+                                                    label: "Airalo eSIM",
+                                                    url: buildContextualPlatformUrl("airalo", effectiveCtx, "chk_esim"),
+                                                    accent: "violet",
+                                                },
+                                                {
+                                                    id: "tripcom_esim",
+                                                    emoji: "🌏",
+                                                    label: "Trip.com eSIM",
+                                                    url: buildContextualPlatformUrl("tripcom", { ...effectiveCtx, serviceType: "esim" }, "chk_esim"),
+                                                    accent: "sky",
+                                                },
+                                            ]}
+                                        />
+                                    </div>
+                                )}
+                                {affiliateIntent === "transit" && (
+                                    <div className="pl-7">
+                                        <ContextualAffiliatePillRow
+                                            placement="chk_transit"
+                                            compact
+                                            hint={t("booking_ctx_transit_hint")}
+                                            items={[
+                                                {
+                                                    id: "klook",
+                                                    emoji: "🎫",
+                                                    label: "Klook",
+                                                    url: buildContextualPlatformUrl("klook", { ...effectiveCtx, customActivityQuery: item.text }, "chk_transit"),
+                                                    accent: "orange",
+                                                },
+                                                {
+                                                    id: "kkday",
+                                                    emoji: "🎪",
+                                                    label: "KKday",
+                                                    url: buildContextualPlatformUrl("kkday", { ...effectiveCtx, customActivityQuery: item.text }, "chk_transit"),
+                                                    accent: "emerald",
+                                                },
+                                            ]}
+                                        />
+                                    </div>
+                                )}
                             </motion.div>
-                        ))}
+                            )
+                        })}
                     </AnimatePresence>
                 )}
 
@@ -807,6 +1006,54 @@ export default function EditableDailyChecklist({
                                     {zh ? "新增" : "Add"}
                                 </button>
                             </div>
+                        </div>
+                    </div>
+                )}
+                {/* 🆕 已有項目後仍保留常駐精簡快選列（僅顯示尚未加入的預設項目，預設私人並支援一鍵加入全部） */}
+                {showCompactQuickAddBar && (
+                    <div
+                        data-testid="checklist-quick-add-bar"
+                        className="mt-2.5 pt-2.5 border-t border-dashed border-tabiji-forest/12 dark:border-white/10 space-y-2"
+                    >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span
+                                title={quickAddPrivateHint}
+                                aria-label={`${quickAddLabel} (${quickAddPrivateHint})`}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 min-w-0 max-w-full"
+                            >
+                                <EyeOff className="w-3 h-3 text-amber-500 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{quickAddLabel}</span>
+                            </span>
+                            <button
+                                type="button"
+                                data-testid="checklist-add-all-presets"
+                                disabled={isUpdating}
+                                onClick={addAllRemainingPresets}
+                                className="inline-flex items-center gap-1 px-2.5 h-6 rounded-full text-[11px] font-semibold whitespace-nowrap bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:bg-indigo-400/15 dark:hover:bg-indigo-400/25 dark:text-indigo-200 border border-indigo-500/25 dark:border-indigo-400/30 transition-colors touch-manipulation disabled:opacity-50 shrink-0"
+                            >
+                                <ListChecks className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>
+                                    {remainingPresets.length < QUICK_ADD_PRESETS.length
+                                        ? `${quickAddAllLabel} (${remainingPresets.length})`
+                                        : quickAddAllLabel}
+                                </span>
+                            </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {remainingPresets.map((preset) => {
+                                const label = zh ? preset.zh : preset.en
+                                return (
+                                    <button
+                                        key={preset.id}
+                                        type="button"
+                                        disabled={isUpdating}
+                                        onClick={() => addItemWithText(label, true, { resetForm: false, dedupePreset: true })}
+                                        className="inline-flex items-center gap-1 px-2.5 h-7 rounded-full text-xs font-medium bg-tabiji-paper/75 dark:bg-white/6 text-tabiji-charcoal dark:text-tabiji-paper border border-tabiji-forest/12 dark:border-white/12 hover:bg-indigo-500/10 hover:text-indigo-700 dark:hover:bg-indigo-400/15 dark:hover:text-indigo-300 transition-colors touch-manipulation disabled:opacity-50"
+                                    >
+                                        <span>+ {label}</span>
+                                    </button>
+                                )
+                            })}
                         </div>
                     </div>
                 )}

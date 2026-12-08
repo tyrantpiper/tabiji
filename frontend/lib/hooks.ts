@@ -241,8 +241,8 @@ export function useFlightPrice(
             if (cleanDate && (!res || !res.prices || res.prices.length === 0)) {
                 try {
                     const fallbackRes = await travelDataApi.getFlightPrices({
-                        origin: origin!.toUpperCase(),
-                        destination: destination!.toUpperCase(),
+                        origin: cleanOrigin!,
+                        destination: cleanDest!,
                         currency: 'twd',
                     })
                     if (fallbackRes && fallbackRes.prices && fallbackRes.prices.length > 0) {
@@ -261,6 +261,7 @@ export function useFlightPrice(
 
     return {
         lowestPrice: data?.lowest_price ?? null,
+        cheapestLink: data?.prices?.[0]?.link ?? null,
         prices: data?.prices ?? [],
         currency: data?.currency ?? 'TWD',
         isLoading,
@@ -315,30 +316,9 @@ export function useHaptic() {
 
 /**
  * Online status hook for detecting network connectivity
- * Usage: const isOnline = useOnlineStatus();
- * Returns false when user is offline, useful for showing offline notifications
+ * Re-exported from standalone module so partial mocks of `@/lib/hooks` never break consumers.
  */
-export function useOnlineStatus() {
-    const [isOnline, setIsOnline] = useState(true)
-
-    useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- Sync with browser state on mount
-        setIsOnline(navigator.onLine)
-
-        const handleOnline = () => setIsOnline(true)
-        const handleOffline = () => setIsOnline(false)
-
-        window.addEventListener('online', handleOnline)
-        window.addEventListener('offline', handleOffline)
-
-        return () => {
-            window.removeEventListener('online', handleOnline)
-            window.removeEventListener('offline', handleOffline)
-        }
-    }, [])
-
-    return isOnline
-}
+export { useOnlineStatus } from './hooks/useOnlineStatus'
 
 /**
  * Service Worker registration hook

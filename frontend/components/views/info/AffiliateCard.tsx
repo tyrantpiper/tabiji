@@ -6,12 +6,13 @@
 
 import { useState, useEffect, useTransition } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ExternalLink, ChevronDown, Copy, Check, Plane, MapPin, Search, Ticket, Car, Train, Building, Calendar } from 'lucide-react'
+import { ExternalLink, ChevronDown, Copy, Check, Plane, MapPin, Search, Ticket, Car, Train, Building, Calendar, Wifi } from 'lucide-react'
 import { openExternalLink } from '@/lib/utils'
 import { useFlightPrice } from '@/lib/hooks'
 import { travelDataApi } from '@/lib/api'
 import { getAirlineName, DEFAULT_ORIGIN_HUBS, getDestinationHubs, resolveAirportFromDestination } from '@/lib/airport-mapping'
 import { getDestinationTransportRoutes, type TransportRouteItem } from '@/lib/activity-mapping'
+import { isEuropeanDestination } from '@/lib/affiliate-destinations'
 import type { AffiliatePlatform, TripContext } from '@/lib/affiliate-config'
 import { sanitizeActivityQuery } from '@/lib/affiliate-config'
 import { toast } from 'sonner'
@@ -102,13 +103,14 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
       ...tripContext,
       departureAirport: selectedOrigin,
       arrivalAirport: selectedArrival,
+      placement: tripContext.placement || 'booking_tab',
     }
     const url = platform.buildUrl(effectiveContext)
 
     // 📊 Affiliate click tracking
     trackAffiliateClick(platform, tripContext.destination)
 
-    openExternalLink(url)
+    openExternalLink(url, { allowOriginReferrer: true })
   }
 
   const handleCopyFlight = (e: React.MouseEvent, flightKey: string, text: string) => {
@@ -122,7 +124,7 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
     })
   }
 
-  const handleFlightDirectBook = (e: React.MouseEvent, departureDate?: string, returnDate?: string | null) => {
+  const handleFlightDirectBook = (e: React.MouseEvent, departureDate?: string, returnDate?: string | null, flightLink?: string | null) => {
     e.stopPropagation()
     const cleanDepDate = departureDate ? departureDate.split('T')[0] : tripContext.checkinDate
     const cleanRetDate = returnDate ? returnDate.split('T')[0] : undefined
@@ -132,13 +134,15 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
       arrivalAirport: selectedArrival,
       checkinDate: cleanDepDate,
       checkoutDate: cleanRetDate,
+      flightLink: flightLink || undefined,
+      placement: tripContext.placement || 'booking_tab',
     }
     const url = platform.buildUrl(directContext)
 
     // 📊 Affiliate click tracking
     trackAffiliateClick(platform, tripContext.destination)
 
-    openExternalLink(url)
+    openExternalLink(url, { allowOriginReferrer: true })
   }
 
   const toggleAccordion = (e: React.MouseEvent) => {
@@ -164,13 +168,14 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
     const directContext: TripContext = {
       ...tripContext,
       customActivityQuery: targetQuery,
+      placement: tripContext.placement || 'booking_tab',
     }
     const url = platform.buildUrl(directContext)
 
     // 📊 Affiliate click tracking
     trackAffiliateClick(platform, tripContext.destination)
 
-    openExternalLink(url)
+    openExternalLink(url, { allowOriginReferrer: true })
   }
 
   const handleTransportDirectBook = (e: React.MouseEvent, route: TransportRouteItem) => {
@@ -182,10 +187,11 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
         origin: route.origin,
         destination: route.destination,
       },
+      placement: tripContext.placement || 'booking_tab',
     }
     const url = platform.buildUrl(directContext)
     trackAffiliateClick(platform, tripContext.destination)
-    openExternalLink(url)
+    openExternalLink(url, { allowOriginReferrer: true })
   }
 
   const handleCopyTransportRoute = (e: React.MouseEvent, routeText: string) => {
@@ -199,15 +205,18 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
     })
   }
 
-  const handleTripComDirectBook = (e: React.MouseEvent, serviceType: 'hotel' | 'train') => {
+  const handleTripComDirectBook = (e: React.MouseEvent, serviceType: 'hotel' | 'flight' | 'train' | 'activity' | 'esim') => {
     e.stopPropagation()
     const directContext: TripContext = {
       ...tripContext,
       serviceType,
+      departureAirport: selectedOrigin,
+      arrivalAirport: selectedArrival,
+      placement: tripContext.placement || 'booking_tab',
     }
     const url = platform.buildUrl(directContext)
     trackAffiliateClick(platform, tripContext.destination)
-    openExternalLink(url)
+    openExternalLink(url, { allowOriginReferrer: true })
   }
 
   const handleAirportSearchInput = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -377,11 +386,11 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
               </div>
             )}
 
-            {/* 🏨 Trip.com 住宿與火車票手風琴按鈕 */}
+            {/* 🏨 Trip.com 全品類 4 模式手風琴按鈕 */}
             {isTripCom && (
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100/80 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 text-[11px] font-bold">
-                  ✨ {lang === 'zh' ? '住宿與火車票' : 'Hotels & Trains'}
+                  ✨ {lang === 'zh' ? '住宿・機票・火車・門票' : 'Hotels · Flights · Trains · Tickets'}
                 </span>
 
                 <button
@@ -633,10 +642,10 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
                           )}
                         </button>
 
-                        {/* 直達按鈕 (英文國際版帶參跳轉) */}
+                        {/* 直達按鈕 (單班次精準 link + 國際版帶參跳轉) */}
                         <button
                           type="button"
-                          onClick={(e) => handleFlightDirectBook(e, p.departure_at, p.return_at)}
+                          onClick={(e) => handleFlightDirectBook(e, p.departure_at, p.return_at, p.link)}
                           title={lang === 'zh' ? '前往預訂 (Aviasales)' : 'Book now (Aviasales)'}
                           className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors"
                         >
@@ -893,7 +902,7 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
               </div>
             )}
 
-            {/* 🏨 Trip.com 住宿與歐亞火車票快捷切換 */}
+            {/* 🏨 Trip.com 4 模式快捷切換 (飯店 / 機票 / 歐亞火車 / 門票與 eSIM) */}
             {isTripCom && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -909,7 +918,7 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {/* 飯店預訂卡 */}
+                  {/* 1. 飯店預訂卡 */}
                   <div className="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-100 dark:border-slate-700/60 shadow-2xs hover:border-sky-300 dark:hover:border-sky-700 transition-colors flex flex-col justify-between">
                     <div>
                       <div className="flex items-center gap-1.5 mb-1">
@@ -919,7 +928,9 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {tripContext.destination ? `${tripContext.destination} 飯店、度假村與公寓` : 'Hotels & Resorts'}
+                        {tripContext.destination
+                          ? (lang === 'zh' ? `${tripContext.destination} 飯店、度假村與公寓` : `${tripContext.destination} hotels & resorts`)
+                          : (lang === 'zh' ? '全球飯店與度假村' : 'Hotels & Resorts')}
                       </p>
                       {(tripContext.checkinDate || tripContext.checkoutDate) && (
                         <div className="flex items-center gap-1 text-[10px] text-slate-400 mt-1">
@@ -938,7 +949,32 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
                     </button>
                   </div>
 
-                  {/* 火車票預訂卡 */}
+                  {/* 2. 機票預訂卡 */}
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-100 dark:border-slate-700/60 shadow-2xs hover:border-blue-300 dark:hover:border-blue-700 transition-colors flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <Plane className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                        <span className="font-semibold text-xs text-slate-900 dark:text-slate-100">
+                          {lang === 'zh' ? '即時機票比價' : 'Flight Search'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {selectedArrival && selectedOrigin !== selectedArrival
+                          ? `${selectedOrigin} ➔ ${selectedArrival}`
+                          : (lang === 'zh' ? '全球直飛與轉機航班' : 'Global flights & deals')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => handleTripComDirectBook(e, 'flight')}
+                      className="mt-2.5 w-full py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                    >
+                      <span>{lang === 'zh' ? '查詢機票' : 'Search Flights'}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {/* 3. 火車票預訂卡 (保留 train 分支並使用詞界歐洲判斷) */}
                   <div className="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-100 dark:border-slate-700/60 shadow-2xs hover:border-emerald-300 dark:hover:border-emerald-700 transition-colors flex flex-col justify-between">
                     <div>
                       <div className="flex items-center gap-1.5 mb-1">
@@ -948,7 +984,7 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {/義大利|法國|英國|德國|瑞士|西班牙|歐洲|Italy|France|UK|Germany|Europe/i.test(tripContext.destination || '')
+                        {isEuropeanDestination(tripContext.destination, tripContext.countryCode)
                           ? (lang === 'zh' ? '歐洲國鐵、義鐵 Trenitalia、歐洲之星' : 'Trenitalia, Eurostar & European Rail')
                           : (lang === 'zh' ? '亞洲高鐵、新幹線與跨城鐵路' : 'High-Speed Rail & Intercity Trains')}
                       </p>
@@ -961,6 +997,41 @@ export function AffiliateCard({ platform, tripContext, lang, index = 0 }: Affili
                       <span>{lang === 'zh' ? '查詢火車班次' : 'Search Trains'}</span>
                       <ExternalLink className="w-3 h-3" />
                     </button>
+                  </div>
+
+                  {/* 4. 景點門票與 eSIM 卡 */}
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-100 dark:border-slate-700/60 shadow-2xs hover:border-violet-300 dark:hover:border-violet-700 transition-colors flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <Ticket className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+                        <span className="font-semibold text-xs text-slate-900 dark:text-slate-100">
+                          {lang === 'zh' ? '門票與旅遊 eSIM' : 'Tickets & eSIM'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {tripContext.destination
+                          ? (lang === 'zh' ? `${tripContext.destination} 景點通票與高速網卡` : `${tripContext.destination} attractions & eSIM`)
+                          : (lang === 'zh' ? '熱門門票與高速上網卡' : 'Attractions & travel eSIM')}
+                      </p>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => handleTripComDirectBook(e, 'activity')}
+                        className="py-1.5 px-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                      >
+                        <span>{lang === 'zh' ? '找門票' : 'Tickets'}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleTripComDirectBook(e, 'esim')}
+                        className="py-1.5 px-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors shadow-2xs"
+                      >
+                        <Wifi className="w-3 h-3 shrink-0" />
+                        <span>eSIM</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

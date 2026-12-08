@@ -1,27 +1,14 @@
 "use client"
 
-import { createContext, useContext, useEffect, useRef, ReactNode, useTransition, useCallback } from "react"
+import { useContext, useEffect, useRef, ReactNode, useTransition, useCallback } from "react"
 import { toast } from "sonner"
 import { useTrips } from "./hooks"
 import { useTripStore } from "./stores/tripStore"
 import { sampleTripApi } from "./api"
 import { deleteTripSnapshot } from "./idb-storage"
+import { TripContext, useTripContextSafe } from "./trip-context-core"
 
-interface TripContextType {
-    activeTripId: string | null
-    setActiveTripId: (id: string | null) => void
-    handleTripNotFound: (invalidId: string) => void
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    trips: any[]
-    isLoading: boolean
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    activeTrip: any | null
-    mutate: () => Promise<unknown>
-    userId: string | null
-    isTransitioning: boolean
-}
-
-const TripContext = createContext<TripContextType | undefined>(undefined)
+export { useTripContextSafe }
 
 // 🛡️ Identity Validation (Support legacy & modern UUID)
 const isValidUserId = (id: string | null): id is string => {
@@ -277,13 +264,5 @@ export function useTripContext() {
         throw new Error("useTripContext must be used within a TripProvider")
     }
     return context
-}
-
-/**
- * 🛡️ 安全版 TripContext 讀取 Hook
- * 即使脫離 TripProvider 也不會拋出未捕獲錯誤，符合 React Rules of Hooks 頂層調用規範
- */
-export function useTripContextSafe() {
-    return useContext(TripContext) ?? null
 }
 

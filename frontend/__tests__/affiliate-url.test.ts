@@ -260,7 +260,7 @@ describe('Transport platforms (Kiwitaxi, Welcome Pickups, 12Go) deep linking', (
 describe('Trip.com polymorphic buildUrl (Hotels vs Trains)', () => {
   const tripCom = AFFILIATE_PLATFORMS.find(p => p.id === 'tripcom')!
 
-  it('buildUrl generates hotel search by default with dates', () => {
+  it('buildUrl generates hotel search by default with verified numeric cityId and dates', () => {
     const ctx: TripContext = {
       destination: 'Rome',
       checkinDate: '2026-10-01',
@@ -269,7 +269,7 @@ describe('Trip.com polymorphic buildUrl (Hotels vs Trains)', () => {
     const url = tripCom.buildUrl(ctx)
     const decodedUrl = decodeURIComponent(decodeURIComponent(url))
     expect(decodedUrl).toContain('trip.com/hotels/list')
-    expect(decodedUrl).toContain('city=Rome')
+    expect(decodedUrl).toContain('city=343')
     expect(decodedUrl).toContain('checkin=2026-10-01')
     expect(decodedUrl).toContain('checkout=2026-10-10')
   })
@@ -281,7 +281,7 @@ describe('Trip.com polymorphic buildUrl (Hotels vs Trains)', () => {
     }
     const url = tripCom.buildUrl(ctx)
     const decodedUrl = decodeURIComponent(decodeURIComponent(url))
-    expect(decodedUrl).toContain('trip.com/trains/eu/')
+    expect(decodedUrl).toContain('trip.com/trains/europe/')
   })
 
   it('buildUrl generates Asian train search when serviceType is train and destination is in Asia', () => {

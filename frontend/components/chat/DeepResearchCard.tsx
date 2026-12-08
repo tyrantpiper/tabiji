@@ -1,12 +1,17 @@
 "use client"
 
-import React, { useState } from "react"
-import { Sparkles, CheckCircle2, AlertCircle, XCircle, ExternalLink, Plus, Loader2 } from "lucide-react"
+import React, { useState, useMemo } from "react"
+import { Sparkles, CheckCircle2, AlertCircle, XCircle, Plus, Loader2 } from "lucide-react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useLanguage } from "@/lib/LanguageContext"
+import { useTripContextSafe } from "@/lib/trip-context-core"
+import { buildContextualPlatformUrl, type TripContext } from "@/lib/affiliate-config"
+import { extractCountryCode, extractKnownDestination } from "@/lib/affiliate-utils"
+import { resolveAirportFromDestination } from "@/lib/airport-mapping"
+import { ContextualAffiliatePillRow } from "@/components/affiliate/ContextualAffiliatePill"
 import SourceCitation, { type GroundingSource } from "@/components/chat/SourceCitation"
 
 export interface DeepResearchData {
@@ -25,8 +30,6 @@ interface DeepResearchCardProps {
     onAddToItinerary?: (content: string) => void
 }
 
-const TP_MARKER = process.env.NEXT_PUBLIC_TP_MARKER || "602410"
-
 export default function DeepResearchCard({
     data,
     onCancel,
@@ -34,12 +37,36 @@ export default function DeepResearchCard({
 }: DeepResearchCardProps) {
     const { lang } = useLanguage()
     const zh = lang === "zh"
+    const tripCtx = useTripContextSafe()
     const [added, setAdded] = useState(false)
 
     const isRunning = data.status === "running"
     const isCompleted = data.status === "completed"
     const isFailed = data.status === "failed"
     const isCancelled = data.status === "cancelled"
+
+    // 🛡️ 僅以已知城市/國家字典推斷研究目的地（結合 activeTrip），嚴禁把問句片段當作城市名
+    const researchTripContext = useMemo<TripContext>(() => {
+        const activeTrip = tripCtx?.activeTrip
+        const knownDest =
+            extractKnownDestination(data.prompt) ||
+            extractKnownDestination(activeTrip?.title) ||
+            extractKnownDestination(data.outputText?.slice(0, 600))
+        const countryCode = extractCountryCode(knownDest)
+        const arrivalAirport = resolveAirportFromDestination(knownDest)
+        const departureAirport = arrivalAirport && arrivalAirport !== "TPE" ? "TPE" : undefined
+
+        return {
+            tripId: activeTrip?.id,
+            destination: knownDest,
+            countryCode,
+            arrivalAirport,
+            departureAirport,
+            checkinDate: activeTrip?.start_date || undefined,
+            checkoutDate: activeTrip?.end_date || undefined,
+            lang: lang as "zh" | "en",
+        }
+    }, [data.prompt, data.outputText, tripCtx?.activeTrip, lang])
 
     const handleAdd = () => {
         if (data.outputText && onAddToItinerary) {
@@ -134,19 +161,41 @@ export default function DeepResearchCard({
                     </div>
                 )}
 
-                {/* 4. Action Bar (Affiliate Booking + One-click Import) */}
+                {/* 4. Action Bar (Contextual Research Affiliate CTAs + One-click Import) */}
                 {isCompleted && data.outputText && (
                     <div className="pt-2 border-t border-indigo-100 dark:border-indigo-900/30 flex flex-wrap items-center justify-between gap-2">
-                        {/* Travelpayouts Affiliate Deep Link Button */}
-                        <a
-                            href={`https://tp.media/r?marker=${TP_MARKER}&p=4114&u=https%3A%2F%2Fwww.aviasales.com`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/40 hover:bg-amber-100 transition-colors"
-                        >
-                            <span>✈️ {zh ? "查詢即時優惠機票" : "Search Live Flights"}</span>
-                            <ExternalLink className="w-3 h-3 opacity-70" />
-                        </a>
+                        <ContextualAffiliatePillRow
+                            placement="research_cta"
+                            compact
+                            className="pt-0"
+                            items={[
+                                {
+                                    id: "tripcom_flight",
+                                    emoji: "🌏",
+                                    label: researchTripContext.destination
+                                        ? (zh ? `Trip.com ${researchTripContext.destination}機票` : `Trip.com ${researchTripContext.destination} Flights`)
+                                        : (zh ? "Trip.com 查機票" : "Trip.com Flights"),
+                                    url: buildContextualPlatformUrl("tripcom", { ...researchTripContext, serviceType: "flight" }, "research_cta"),
+                                    accent: "sky",
+                                },
+                                {
+                                    id: "aviasales",
+                                    emoji: "✈️",
+                                    label: zh ? "Aviasales 比價" : "Aviasales",
+                                    url: buildContextualPlatformUrl("aviasales", researchTripContext, "research_cta"),
+                                    accent: "amber",
+                                },
+                                {
+                                    id: "klook",
+                                    emoji: "🎫",
+                                    label: researchTripContext.destination
+                                        ? (zh ? `Klook ${researchTripContext.destination}門票` : `Klook ${researchTripContext.destination}`)
+                                        : (zh ? "Klook 找體驗" : "Klook Activities"),
+                                    url: buildContextualPlatformUrl("klook", researchTripContext, "research_cta"),
+                                    accent: "orange",
+                                },
+                            ]}
+                        />
 
                         {/* Batch Add to Itinerary Button */}
                         {onAddToItinerary && (

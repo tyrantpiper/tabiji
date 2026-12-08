@@ -9,6 +9,7 @@ import { SortableTimelineCard } from "@/components/itinerary/SortableTimelineCar
 import { TimelineCardOverlay } from "@/components/itinerary/TimelineCardOverlay"
 import { Button } from "@/components/ui/button"
 import { Activity, Trip } from "@/lib/itinerary-types"
+import type { TripContext } from "@/lib/affiliate-config"
 import { POIBasicData } from "@/components/POIDetailDrawer"
 import { useLanguage } from "@/lib/LanguageContext"
 import { TransitSegmentConnector } from "@/components/itinerary/TransitSegmentConnector"
@@ -37,6 +38,7 @@ interface ItineraryTimelineProps {
     onAddActivity: () => void
     onAddPOI: (poi: POIBasicData, time: string, notes?: string) => void
     currentTrip?: Trip
+    tripContext?: TripContext
 }
 
 export function ItineraryTimeline({
@@ -55,7 +57,8 @@ export function ItineraryTimeline({
     mounted,
     onAddActivity,
     onAddPOI,
-    currentTrip
+    currentTrip,
+    tripContext
 }: ItineraryTimelineProps) {
     const { lang } = useLanguage()
     const zh = lang === 'zh'
@@ -118,6 +121,7 @@ export function ItineraryTimeline({
                                             onEdit={onEditActivity}
                                             onDelete={onDeleteActivity}
                                             onUpdateActivity={onUpdateActivity}
+                                            tripContext={tripContext}
                                         />
                                         {canShowTransit && (
                                             <div className={cn("transition-opacity duration-150", activeId ? "opacity-0 pointer-events-none" : "opacity-100")}>

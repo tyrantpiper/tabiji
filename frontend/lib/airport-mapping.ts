@@ -1,6 +1,8 @@
 // 📍 frontend/lib/airport-mapping.ts
 // Intelligent destination to IATA airport inference, Global Multi-Hubs & Airline dictionary
 
+import { COUNTRY_OR_REGION_KEYS, matchesDestinationKey } from './affiliate-destinations'
+
 export interface AirportHub {
   code: string
   labelZh: string
@@ -108,7 +110,7 @@ const DESTINATION_AIRPORT_MAP: Record<string, string> = {
   '成都': 'TFU', 'chengdu': 'TFU',
 
   // === Americas ===
-  '美國': 'LAX', 'usa': 'LAX', 'united states': 'LAX',
+  '美國': 'LAX', 'usa': 'LAX', 'us': 'LAX', 'united states': 'LAX',
   '紐約': 'JFK', 'new york': 'JFK',
   '洛杉磯': 'LAX', 'los angeles': 'LAX',
   '舊金山': 'SFO', 'san francisco': 'SFO',
@@ -266,21 +268,39 @@ const AIRLINE_NAME_MAP: Record<string, string> = {
 export const DEFAULT_ORIGIN_HUBS = ['TPE', 'TSA', 'KHH', 'HKG'] as const
 export type OriginHub = typeof DEFAULT_ORIGIN_HUBS[number]
 
+const SORTED_DESTINATION_AIRPORT_ENTRIES = Object.entries(DESTINATION_AIRPORT_MAP).sort((a, b) => {
+  const aIsRegion = COUNTRY_OR_REGION_KEYS.has(a[0]) ? 1 : 0
+  const bIsRegion = COUNTRY_OR_REGION_KEYS.has(b[0]) ? 1 : 0
+  if (aIsRegion !== bIsRegion) return aIsRegion - bIsRegion
+  return b[0].length - a[0].length
+})
+
+const SORTED_MULTI_HUB_ENTRIES = Object.entries(DESTINATION_MULTI_HUBS).sort(
+  (a, b) => b[0].length - a[0].length
+)
+
 /**
- * Resolve destination city/country to nearest main international airport IATA code
+ * Resolve destination city/country to nearest main international airport IATA code.
+ * Enforces word-bounded matching for ASCII keys (preventing "Shinjuku"/"Tsukiji"/"Fukuoka 5 Days" -> LHR
+ * and preventing "US" from substring-matching "brussels" -> BRU).
  */
 export function resolveAirportFromDestination(destination?: string): string | undefined {
   if (!destination) return undefined
   const cleaned = destination.toLowerCase().trim()
+  if (cleaned.length < 2) return undefined
 
   // 1. Exact match
-  if (DESTINATION_AIRPORT_MAP[cleaned]) {
+  if (Object.prototype.hasOwnProperty.call(DESTINATION_AIRPORT_MAP, cleaned)) {
     return DESTINATION_AIRPORT_MAP[cleaned]
   }
 
-  // 2. Substring match (e.g. "義大利蜜月" -> "義大利" -> FCO, "米蘭時尚" -> "米蘭" -> MXP)
-  for (const [pattern, iata] of Object.entries(DESTINATION_AIRPORT_MAP)) {
-    if (cleaned.includes(pattern) || pattern.includes(cleaned)) {
+  // 2. Priority word-bounded / CJK match (cities before countries, longest-first)
+  for (const [pattern, iata] of SORTED_DESTINATION_AIRPORT_ENTRIES) {
+    if (/^[a-z\s]+$/.test(pattern)) {
+      if (matchesDestinationKey(cleaned, pattern, destination)) {
+        return iata
+      }
+    } else if (cleaned.includes(pattern)) {
       return iata
     }
   }
@@ -294,15 +314,20 @@ export function resolveAirportFromDestination(destination?: string): string | un
 export function getDestinationHubs(destination?: string): AirportHub[] {
   if (!destination) return []
   const cleaned = destination.toLowerCase().trim()
+  if (cleaned.length < 2) return []
 
   // Exact match in multi-hub clusters
-  if (DESTINATION_MULTI_HUBS[cleaned]) {
+  if (Object.prototype.hasOwnProperty.call(DESTINATION_MULTI_HUBS, cleaned)) {
     return DESTINATION_MULTI_HUBS[cleaned]
   }
 
-  // Substring match in multi-hub clusters
-  for (const [pattern, hubs] of Object.entries(DESTINATION_MULTI_HUBS)) {
-    if (cleaned.includes(pattern) || pattern.includes(cleaned)) {
+  // Word-bounded / CJK match in multi-hub clusters
+  for (const [pattern, hubs] of SORTED_MULTI_HUB_ENTRIES) {
+    if (/^[a-z\s]+$/.test(pattern)) {
+      if (matchesDestinationKey(cleaned, pattern, destination)) {
+        return hubs
+      }
+    } else if (cleaned.includes(pattern)) {
       return hubs
     }
   }

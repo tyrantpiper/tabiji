@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useRef, useCallback } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import { motion, AnimatePresence } from "framer-motion"
 import {
     Plane, Hotel as HotelIcon, ShoppingBag, Bed, Save, Edit3, Clock, MapPin,
@@ -29,6 +29,8 @@ import { broadcastTripEvent } from "@/lib/hooks/useTripRealtime"
 import { FlightCard } from "./info/FlightCard"
 import { BookingTab } from "./info/BookingTab"
 import { buildTripContext } from "@/lib/affiliate-utils"
+import { buildContextualPlatformUrl, resolveTripComCityId } from "@/lib/affiliate-config"
+import { ContextualAffiliatePillRow, type ContextualAffiliateItem } from "@/components/affiliate/ContextualAffiliatePill"
 import { extractCoordsFromUrl, isGoogleMapsShortlink, dedupeGeocodeResults } from "@/lib/location-utils"
 
 // --- 🛡️ Step 1: Type Infrastructure ---
@@ -134,6 +136,11 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
     const [isResolvingHotel, setIsResolvingHotel] = useState(false)
     const [flightTab, setFlightTab] = useState<'outbound' | 'inbound'>('outbound')
     const [activeSection, setActiveSection] = useState("flights")
+
+    const tripAffiliateContext = useMemo(
+        () => buildTripContext(activeTrip, activeTripData, lang as 'en' | 'zh'),
+        [activeTrip, activeTripData, lang]
+    )
 
     // Reset inner modal draft state cleanly whenever switching trips so drafts never leak across trips
     useEffect(() => {
@@ -639,8 +646,41 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
                                                     </div>
                                                 )}
 
-                                                {flights[flightTab].map((segment, idx) => (
-                                                    <div key={idx} className="relative group">
+                                                {flights[flightTab].map((segment, idx) => {
+                                                    const hasNonEmptyPnrs = Array.isArray(segment.pnrs) && segment.pnrs.some((p) => Boolean(p?.trim()))
+                                                    const isEmptySegment =
+                                                        !isEditing &&
+                                                        !segment.airline?.trim() &&
+                                                        !segment.code?.trim() &&
+                                                        !segment.pnr?.trim() &&
+                                                        !segment.dep_time?.trim() &&
+                                                        !hasNonEmptyPnrs
+                                                    const segDep = segment.dep_airport?.trim().toUpperCase() || ''
+                                                    const segArr = segment.arr_airport?.trim().toUpperCase() || ''
+                                                    const isUntouchedDefaultAirports =
+                                                        (flightTab === 'outbound' && segDep === 'TPE' && segArr === 'NRT') ||
+                                                        (flightTab === 'inbound' && segDep === 'NRT' && segArr === 'TPE')
+                                                    const hasCustomSegRoute = !isUntouchedDefaultAirports && /^[A-Z]{3}$/.test(segDep) && /^[A-Z]{3}$/.test(segArr)
+                                                    const baseOrigin = tripAffiliateContext.departureAirport || 'TPE'
+                                                    const baseDest = tripAffiliateContext.arrivalAirport
+                                                    const legDep = hasCustomSegRoute ? segDep : (flightTab === 'outbound' ? baseOrigin : baseDest)
+                                                    const legArr = hasCustomSegRoute ? segArr : (flightTab === 'outbound' ? baseDest : baseOrigin)
+                                                    const canSuggestFlight = isEmptySegment && !!legDep && !!legArr && legDep !== legArr
+                                                    const flightLegCtx = canSuggestFlight
+                                                        ? {
+                                                            ...tripAffiliateContext,
+                                                            departureAirport: legDep,
+                                                            arrivalAirport: legArr,
+                                                            checkinDate: flightTab === 'outbound'
+                                                                ? tripAffiliateContext.checkinDate
+                                                                : (tripAffiliateContext.checkoutDate || tripAffiliateContext.checkinDate),
+                                                            checkoutDate: flightTab === 'outbound' ? tripAffiliateContext.checkoutDate : undefined,
+                                                            lang: lang as 'en' | 'zh',
+                                                        }
+                                                        : null
+
+                                                    return (
+                                                    <div key={idx} className="relative group space-y-2">
                                                         {isEditing && (
                                                             <div className="absolute -top-3 -right-3 z-30 flex gap-2">
                                                                 {flights[flightTab].length > 1 && (
@@ -680,8 +720,34 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
                                                                 }}
                                                             />
                                                         </div>
+                                                        {flightLegCtx && (
+                                                            <div className="px-3 py-2 rounded-xl bg-white/80 dark:bg-[#1E2927]/70 border border-[#0B3026]/8 dark:border-white/10">
+                                                                <ContextualAffiliatePillRow
+                                                                    placement="empty_flight"
+                                                                    compact
+                                                                    hint={`${t('booking_ctx_empty_flight_hint')} (${legDep} → ${legArr})`}
+                                                                    items={[
+                                                                        {
+                                                                            id: "tripcom_flight",
+                                                                            emoji: "🌏",
+                                                                            label: lang === "zh" ? "Trip.com 查機票" : "Trip.com Flights",
+                                                                            url: buildContextualPlatformUrl("tripcom", { ...flightLegCtx, serviceType: "flight" }, "empty_flight"),
+                                                                            accent: "sky",
+                                                                        },
+                                                                        {
+                                                                            id: "aviasales",
+                                                                            emoji: "✈️",
+                                                                            label: lang === "zh" ? "Aviasales 比價" : "Aviasales",
+                                                                            url: buildContextualPlatformUrl("aviasales", flightLegCtx, "empty_flight"),
+                                                                            accent: "amber",
+                                                                        },
+                                                                    ]}
+                                                                />
+                                                            </div>
+                                                        )}
                                                     </div>
-                                                ))}
+                                                    )
+                                                })}
                                             </motion.div>
                                         </AnimatePresence>
                                     </div>
@@ -962,6 +1028,54 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
                                                                             </div>
                                                                         )}
                                                                     </div>
+
+                                                                    {/* 🎯 情境直埋：住宿卡片未填名稱且非編輯模式時顯示（命中實測 cityId 或啟用備選平台時渲染，填完飯店名即消失） */}
+                                                                    {!isEditing && !item.name?.trim() && (() => {
+                                                                        const hasVerifiedCity = resolveTripComCityId(tripAffiliateContext.destination) !== undefined
+                                                                        const hotelItems: ContextualAffiliateItem[] = []
+                                                                        if (hasVerifiedCity) {
+                                                                            hotelItems.push({
+                                                                                id: "tripcom_hotel",
+                                                                                emoji: "🌏",
+                                                                                label: tripAffiliateContext.destination
+                                                                                    ? (lang === "zh" ? `Trip.com 找${tripAffiliateContext.destination}飯店` : `Trip.com ${tripAffiliateContext.destination} Hotels`)
+                                                                                    : (lang === "zh" ? "Trip.com 找飯店" : "Trip.com Hotels"),
+                                                                                url: buildContextualPlatformUrl("tripcom", { ...tripAffiliateContext, serviceType: "hotel" }, "empty_hotel"),
+                                                                                accent: "sky",
+                                                                            })
+                                                                        }
+                                                                        const bookingUrl = buildContextualPlatformUrl("booking", tripAffiliateContext, "empty_hotel")
+                                                                        if (bookingUrl) {
+                                                                            hotelItems.push({
+                                                                                id: "booking_hotel",
+                                                                                emoji: "🛏️",
+                                                                                label: "Booking.com",
+                                                                                url: bookingUrl,
+                                                                                accent: "emerald",
+                                                                            })
+                                                                        }
+                                                                        const agodaUrl = buildContextualPlatformUrl("agoda", tripAffiliateContext, "empty_hotel")
+                                                                        if (agodaUrl) {
+                                                                            hotelItems.push({
+                                                                                id: "agoda_hotel",
+                                                                                emoji: "🏨",
+                                                                                label: "Agoda",
+                                                                                url: agodaUrl,
+                                                                                accent: "orange",
+                                                                            })
+                                                                        }
+                                                                        if (hotelItems.length === 0) return null
+                                                                        return (
+                                                                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                                                                                <ContextualAffiliatePillRow
+                                                                                    placement="empty_hotel"
+                                                                                    compact
+                                                                                    hint={t("booking_ctx_empty_hotel_hint")}
+                                                                                    items={hotelItems}
+                                                                                />
+                                                                            </div>
+                                                                        )
+                                                                    })()}
                                                                 </div>
                                                             </CardContent>
                                                         </Card>
@@ -969,6 +1083,41 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
                                                 ))}
                                             </AnimatePresence>
                                         </motion.div>
+
+                                        {/* 若所有住宿被清空 (hotels.length === 0) 且非編輯模式，同樣提供情境導購 */}
+                                        {!isEditing && hotels.length === 0 && (() => {
+                                            const hasVerifiedCity = resolveTripComCityId(tripAffiliateContext.destination) !== undefined
+                                            const hotelItems: ContextualAffiliateItem[] = []
+                                            if (hasVerifiedCity) {
+                                                hotelItems.push({
+                                                    id: "tripcom_hotel",
+                                                    emoji: "🌏",
+                                                    label: tripAffiliateContext.destination
+                                                        ? (lang === "zh" ? `Trip.com 找${tripAffiliateContext.destination}飯店` : `Trip.com ${tripAffiliateContext.destination} Hotels`)
+                                                        : (lang === "zh" ? "Trip.com 找飯店" : "Trip.com Hotels"),
+                                                    url: buildContextualPlatformUrl("tripcom", { ...tripAffiliateContext, serviceType: "hotel" }, "empty_hotel"),
+                                                    accent: "sky",
+                                                })
+                                            }
+                                            const bookingUrl = buildContextualPlatformUrl("booking", tripAffiliateContext, "empty_hotel")
+                                            if (bookingUrl) {
+                                                hotelItems.push({ id: "booking_hotel", emoji: "🛏️", label: "Booking.com", url: bookingUrl, accent: "emerald" })
+                                            }
+                                            const agodaUrl = buildContextualPlatformUrl("agoda", tripAffiliateContext, "empty_hotel")
+                                            if (agodaUrl) {
+                                                hotelItems.push({ id: "agoda_hotel", emoji: "🏨", label: "Agoda", url: agodaUrl, accent: "orange" })
+                                            }
+                                            if (hotelItems.length === 0) return null
+                                            return (
+                                                <div className="p-3.5 rounded-2xl bg-white/80 dark:bg-[#1E2927]/70 border border-[#0B3026]/8 dark:border-white/10">
+                                                    <ContextualAffiliatePillRow
+                                                        placement="empty_hotel"
+                                                        hint={t("booking_ctx_empty_hotel_hint")}
+                                                        items={hotelItems}
+                                                    />
+                                                </div>
+                                            )
+                                        })()}
                                     </div>
                                 </motion.section>
                             </TabsContent>
@@ -982,7 +1131,7 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
                                 >
                                     <BookingTab
                                         key={activeTrip?.id || 'no-trip'}
-                                        tripContext={buildTripContext(activeTrip, activeTripData, lang as 'en' | 'zh')}
+                                        tripContext={tripAffiliateContext}
                                         lang={lang as 'en' | 'zh'}
                                     />
                                 </motion.section>
