@@ -15,7 +15,7 @@ import re
 import time
 from urllib.parse import quote, unquote, urlparse
 import httpx
-import orjson
+import json
 from utils.deps import get_supabase, get_verified_user, build_supabase_rest_headers
 from models.base import UpdateProfileRequest
 import os
@@ -390,7 +390,7 @@ async def update_user_profile(
             
             raise HTTPException(status_code=check_resp.status_code, detail=f"Supabase check failed: {check_resp.text}")
 
-        raw_check_rows = orjson.loads(check_resp.content) if check_resp.content else []
+        raw_check_rows = json.loads(check_resp.content) if check_resp.content else []
         check_rows = raw_check_rows if isinstance(raw_check_rows, list) else []
         user_exists = len(check_rows) > 0
         old_avatar_url = (
@@ -410,7 +410,11 @@ async def update_user_profile(
                 update_data["avatar_url"] = request.avatar_url
             
             update_url = f"{supabase_url}/rest/v1/users?id=eq.{user_uuid}"
-            resp = await HTTPX_CLIENT.patch(update_url, headers=headers, content=orjson.dumps(update_data))
+            resp = await HTTPX_CLIENT.patch(
+                update_url,
+                headers=headers,
+                content=json.dumps(update_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            )
         else:
             # Step 2b: User doesn't exist - POST to insert
             print(f"🆕 Creating new user: {user_uuid}")
@@ -420,10 +424,14 @@ async def update_user_profile(
                 "avatar_url": request.avatar_url
             }
             insert_url = f"{supabase_url}/rest/v1/users"
-            resp = await HTTPX_CLIENT.post(insert_url, headers=headers, content=orjson.dumps(insert_data))
+            resp = await HTTPX_CLIENT.post(
+                insert_url,
+                headers=headers,
+                content=json.dumps(insert_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            )
         
         if resp.is_success:
-            result_data = orjson.loads(resp.content) if resp.content else []
+            result_data = json.loads(resp.content) if resp.content else []
             if (
                 user_exists
                 and request.avatar_url is not None

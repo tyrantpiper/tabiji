@@ -39,16 +39,24 @@ def test_benign_affiliate_open_redirect_baseline_defense():
     assert client.get("/go/klook/\\evil.com", follow_redirects=False).status_code == 400
 
 
+def _extract_redirect_target_hostname(location: str) -> str | None:
+    parsed = urllib.parse.urlparse(location)
+    if parsed.hostname == "tp.media":
+        target = urllib.parse.parse_qs(parsed.query).get("u", [""])[0]
+        return urllib.parse.urlparse(target).hostname
+    return parsed.hostname
+
+
 def test_benign_affiliate_klook_redirect_still_reaches_klook():
     """Legitimate /go/klook search (including safe punctuation like Doge's Palace) 302 redirects to klook.com."""
     resp = client.get("/go/klook/東京?item=東京晴空塔", follow_redirects=False)
     assert resp.status_code == 302
     loc = resp.headers["location"]
-    assert "klook.com" in urllib.parse.unquote(loc)
+    assert _extract_redirect_target_hostname(loc) == "www.klook.com"
 
     resp_punct = client.get("/go/klook/Venice?item=Doge's Palace (Express)", follow_redirects=False)
     assert resp_punct.status_code == 302
-    assert "klook.com" in urllib.parse.unquote(resp_punct.headers["location"])
+    assert _extract_redirect_target_hostname(resp_punct.headers["location"]) == "www.klook.com"
 
 
 def test_benign_travel_data_same_city_short_circuit(monkeypatch):
@@ -173,10 +181,24 @@ def test_exploit_4_affiliate_triple_encoded_control_chars_length_caps_and_intern
     assert client.get("/go/klook/tokyo?url=https%25252525253A%25252525252F%25252525252Fevil.com", follow_redirects=False).status_code == 400
     assert client.get("/go/klook/activity/%25252e%25252e%25252fadmin", follow_redirects=False).status_code == 400
 
-    # Path query/fragment injection (%3F / %23) must be blocked on partner path branches
+    # Path query/fragment injection (%3F / %23) and decoded userinfo '@' (%40 / %2540) must be blocked
     assert client.get("/go/booking/hotel/jp/test%3Faid=999999", follow_redirects=False).status_code == 400
     assert client.get("/go/klook/activity/123%3Fsub_id=evil", follow_redirects=False).status_code == 400
     assert client.get("/go/klook/activity/123%2523fragment", follow_redirects=False).status_code == 400
+    assert client.get("/go/klook/activity%40evil.com", follow_redirects=False).status_code == 400
+    assert client.get("/go/klook/activity%2540evil.com", follow_redirects=False).status_code == 400
+    assert client.get("/go/klook/tokyo?item=cafe%40evil.com", follow_redirects=False).status_code == 400
+
+    # Defense-in-depth: explicit destination host allowlist blocks any off-whitelist/non-https/userinfo/port URL
+    for hostile_dest in (
+        "https://evil.com/phish",
+        "http://www.klook.com/zh-TW/",
+        "https://user@www.klook.com/zh-TW/",
+        "https://www.klook.com:8443/zh-TW/",
+        "https://www.klook.com//evil.com",
+    ):
+        with patch.object(affiliate_router, "build_affiliate_url", return_value=hostile_dest):
+            assert client.get("/go/klook/tokyo", follow_redirects=False).status_code == 400
 
     # Control characters (raw LF rejected at ASGI 404; triple-encoded LF & double-encoded CR/NUL/C1 reach handler -> 400)
     assert client.get("/go/klook/tokyo%0d%0aSet-Cookie:a=b", follow_redirects=False).status_code in (400, 404)

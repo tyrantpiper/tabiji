@@ -94,6 +94,15 @@ ALLOWED_AFFILIATE_PARTNERS = {
     "tripcom": "https://www.trip.com/",
 }
 
+ALLOWED_REDIRECT_HOSTS = {
+    "tp.media": "tp.media",
+    "www.klook.com": "www.klook.com",
+    "www.kkday.com": "www.kkday.com",
+    "www.booking.com": "www.booking.com",
+    "www.trip.com": "www.trip.com",
+    "tw.trip.com": "tw.trip.com",
+}
+
 # Explicit single space instead of \s (blocks \r/\n/\t/\v/\f) + safe attraction punctuation ()',:
 PARAM_REGEX = re.compile(r"^[\w\-\./\?=&%~+ ()',:]+$", re.UNICODE)
 UUID_REGEX = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
@@ -148,11 +157,11 @@ def _fixed_point_unquote(value: str, max_rounds: int = MAX_UNQUOTE_ROUNDS) -> tu
 
 
 def _has_unsafe_redirect_tokens(raw: str, decoded: str, *, block_traversal: bool = False) -> bool:
-    """Check both raw and fully-decoded strings for control chars, scheme/protocol injection, traversal, and path query/fragment injection."""
+    """Check both raw and fully-decoded strings for control chars, scheme/protocol/userinfo injection, traversal, and path query/fragment injection."""
     for candidate in (raw, decoded):
         if _CONTROL_CHAR_RE.search(candidate):
             return True
-        if "://" in candidate or "//" in candidate or "\\" in candidate:
+        if "://" in candidate or "//" in candidate or "\\" in candidate or "@" in candidate:
             return True
         if block_traversal and (".." in candidate or "?" in candidate or "#" in candidate):
             return True
@@ -397,8 +406,29 @@ async def redirect_to_partner(partner: str, request: Request, target_id: str = "
         lang=lang_param,
         service_type=service_type_param,
     )
+    parsed_dest = urllib.parse.urlparse(final_destination)
+    dest_host = parsed_dest.hostname or ""
+    if (
+        _CONTROL_CHAR_RE.search(final_destination)
+        or parsed_dest.scheme != "https"
+        or dest_host not in ALLOWED_REDIRECT_HOSTS
+        or parsed_dest.netloc != dest_host
+        or not parsed_dest.path.startswith("/")
+        or parsed_dest.path.startswith("//")
+        or "\\" in parsed_dest.path
+        or "@" in parsed_dest.netloc
+    ):
+        raise HTTPException(status_code=400, detail="Disallowed redirect destination")
+
+    canonical_host = ALLOWED_REDIRECT_HOSTS[dest_host]
+    safe_path = parsed_dest.path.lstrip("/")
+    safe_destination = (
+        f"https://{canonical_host}/{safe_path}?{parsed_dest.query}"
+        if parsed_dest.query
+        else f"https://{canonical_host}/{safe_path}"
+    )
     return RedirectResponse(
-        url=final_destination,
+        url=safe_destination,
         status_code=302,
         headers={"Cache-Control": "no-store"},
     )

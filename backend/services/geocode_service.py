@@ -19,7 +19,6 @@ if sys.stdout and hasattr(sys.stdout, 'buffer') and 'pytest' not in sys.modules:
     except Exception:
         pass
 
-import orjson
 import httpx
 import asyncio
 import re
@@ -220,7 +219,7 @@ def get_brands_db():
     BRANDS_PATH = Path(__file__).parent.parent / "data" / "brands.json"
     if BRANDS_PATH.exists():
         try:
-            _BRANDS_DB = orjson.loads(BRANDS_PATH.read_bytes())
+            _BRANDS_DB = json.loads(BRANDS_PATH.read_bytes())
             print(f"[OK] [Lazy] Loaded brands.json")
         except Exception as e:
             print(f"⚠️ Error loading brands.json: {e}")
@@ -418,8 +417,8 @@ async def geocode_with_arcgis(place_name: str):
                 "token": ARCGIS_API_KEY
             }
         )
-        # 🆕 Use orjson for faster response parsing
-        data = orjson.loads(res.content)
+        # Use stdlib json for response parsing
+        data = json.loads(res.content)
         if data.get("candidates"):
             loc = data["candidates"][0]["location"]
             attrs = data["candidates"][0].get("attributes", {})
@@ -455,7 +454,7 @@ async def geocode_with_nominatim(place_name: str):
             },
             headers={"User-Agent": "TabijiTravelPWA/1.0 (https://www.tabijiapp.com; contact@tabijiapp.com)"}
         )
-        data = orjson.loads(res.content)
+        data = json.loads(res.content)
         if data and len(data) > 0:
             result = data[0]
             print(f"🌍 Nominatim: {place_name} → ({result['lat']}, {result['lon']})")
@@ -966,7 +965,7 @@ async def geocode_with_photon(
             _PHOTON_CONSECUTIVE_ERRORS = 0
             _PHOTON_BREAKER_UNTIL = 0.0
 
-            data = orjson.loads(res.content)
+            data = json.loads(res.content)
             if data.get("features") and len(data["features"]) > 0:
                 results = []
                 for feature in data["features"]:
@@ -1071,7 +1070,7 @@ async def search_overpass_by_name(
             if isinstance(op_status, int) and op_status != 200:
                 print(f"[Overpass] HTTP {op_status} for '{clean_name}'")
                 return None
-            data = orjson.loads(res.content)
+            data = json.loads(res.content)
             elements = data.get("elements", [])
             if not elements:
                 return None
@@ -1119,7 +1118,7 @@ async def reverse_geocode_with_photon(lat: float, lng: float):
             params={"lat": lat, "lon": lng},
             headers={"User-Agent": user_agent}
         )
-        data = orjson.loads(res.content)
+        data = json.loads(res.content)
         if data.get("features") and len(data["features"]) > 0:
             props = data["features"][0].get("properties", {})
             address_parts = []
@@ -1184,8 +1183,8 @@ async def reverse_geocode_with_ai_enhancement(lat: float, lng: float, api_key: s
         if json_match:
             text = json_match.group()
         
-        # 🆕 Use orjson for faster AI response parsing
-        enhanced = orjson.loads(text)
+        # Use stdlib json for AI response parsing
+        enhanced = json.loads(text)
         
         result = {
             **base_result,
@@ -2549,7 +2548,7 @@ def get_fuzzy_index():
     try:
         data_path = Path(__file__).parent.parent / "data" / "landmarks.json"
         if data_path.exists():
-            external_data = orjson.loads(data_path.read_bytes())
+            external_data = json.loads(data_path.read_bytes())
             valid_entries = {k: v for k, v in external_data.items() if isinstance(v, dict) and not k.startswith("_")}
             LANDMARKS_DB.update(valid_entries)
             print(f"📦 Loaded {len(valid_entries)} external landmarks")
@@ -2564,7 +2563,7 @@ def get_fuzzy_index():
                 if country_path.is_dir():
                     for json_file in country_path.glob("*.json"):
                         try:
-                            country_data = orjson.loads(json_file.read_bytes())
+                            country_data = json.loads(json_file.read_bytes())
                             valid_entries = {k: v for k, v in country_data.items() if isinstance(v, dict) and not k.startswith("_")}
                             LANDMARKS_DB.update(valid_entries)
                             if "restaurant" in json_file.stem.lower():

@@ -20,7 +20,6 @@ import binascii
 import json
 import asyncio
 import traceback
-import orjson
 import random
 import secrets
 import string

@@ -89,7 +89,9 @@ describe("Security Sentinel & Affiliate Safety Net (Round 2 Comprehensive Suite)
         transferRoute: { origin: "Narita International Airport (NRT)", destination: "東京" },
       })
       expect(cjkUrl).not.toContain("/en/travel/")
-      expect(cjkUrl.startsWith("https://12go.asia")).toBe(true)
+      const parsedCjkUrl = new URL(cjkUrl)
+      expect(parsedCjkUrl.protocol).toBe("https:")
+      expect(parsedCjkUrl.hostname).toBe("12go.asia")
       // Q2: disabled by default unless NEXT_PUBLIC_TP_12GO_ENABLED === 'true'
       if (process.env.NEXT_PUBLIC_TP_12GO_ENABLED !== "true") {
         expect(twelveGo.enabled).toBe(false)

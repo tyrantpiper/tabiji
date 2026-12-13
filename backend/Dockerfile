@@ -3,7 +3,7 @@ FROM python:3.14-slim AS builder
 
 WORKDIR /build
 
-# 安裝系統依賴 (需要編譯 C extensions 如 rapidfuzz/orjson)
+# 安裝系統依賴 (需要編譯 C extensions 如 rapidfuzz)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     build-essential \
