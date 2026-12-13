@@ -133,9 +133,11 @@ vi.mock("sonner", () => ({
     toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 
-import { MAPLIBRE_WORKER_URL, configureMapLibreWorker } from "@/lib/maplibre-worker"
+import { MAPLIBRE_WORKER_URL, MAPLIBRE_WORKER_VERSION, configureMapLibreWorker } from "@/lib/maplibre-worker"
 import DayMap from "@/components/day-map"
 import FullscreenMapModal from "@/components/FullscreenMapModal"
+import { MultiDayMasterMap } from "@/components/itinerary/MultiDayMasterMap"
+import type { Trip } from "@/lib/itinerary-types"
 
 describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sentinel", () => {
     beforeEach(() => {
@@ -147,7 +149,7 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         vi.useRealTimers()
     })
 
-    it("configures MapLibre worker with physical versioned filename (no ?v= query) and purges stale files via copy-maplibre-worker.mjs", () => {
+    it("configures MapLibre worker with physical versioned filename (no ?v= query, no package.json bundle leak, no dangling sourceMappingURL) and purges stale files via copy-maplibre-worker.mjs", () => {
         mockSetWorkerUrl.mockClear()
         configureMapLibreWorker()
         expect(mockSetWorkerUrl).toHaveBeenCalledTimes(1)
@@ -155,12 +157,24 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         expect(MAPLIBRE_WORKER_URL).toBe("/maplibre/maplibre-gl-worker-6.22.0.mjs")
 
         const frontendDir = path.resolve(__dirname, "..")
+        const installedPkg = JSON.parse(
+            fs.readFileSync(path.join(frontendDir, "node_modules", "maplibre-gl", "package.json"), "utf-8")
+        ) as { version: string }
+        expect(MAPLIBRE_WORKER_VERSION).toBe(installedPkg.version)
+
+        // Prevent Turbopack from bundling 6.7KB maplibre-gl/package.json devDependencies into client chunks
+        const workerLibSrc = fs.readFileSync(path.join(frontendDir, "lib", "maplibre-worker.ts"), "utf-8")
+        expect(workerLibSrc).not.toMatch(/from\s+["']maplibre-gl\/package\.json["']/)
+        const nextConfigSrc = fs.readFileSync(path.join(frontendDir, "next.config.mjs"), "utf-8")
+        expect(nextConfigSrc).toContain("NEXT_PUBLIC_MAPLIBRE_VERSION")
+
         const maplibrePublicDir = path.join(frontendDir, "public", "maplibre")
         fs.mkdirSync(maplibrePublicDir, { recursive: true })
-        // Plant stale legacy / previous-version worker artifacts
+        // Plant stale legacy / previous-version worker & source map artifacts
         fs.writeFileSync(path.join(maplibrePublicDir, "maplibre-gl-worker.mjs"), "// stale unversioned")
         fs.writeFileSync(path.join(maplibrePublicDir, "maplibre-gl-shared.mjs"), "// stale shared")
         fs.writeFileSync(path.join(maplibrePublicDir, "maplibre-gl-worker-6.9.0.mjs"), "// stale 6.9.0")
+        fs.writeFileSync(path.join(maplibrePublicDir, "maplibre-gl-worker.mjs.map"), "{}")
 
         execFileSync(process.execPath, [path.join(frontendDir, "scripts", "copy-maplibre-worker.mjs")], {
             cwd: frontendDir,
@@ -169,10 +183,12 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
 
         const files = fs.readdirSync(maplibrePublicDir)
         expect(files).toEqual(["maplibre-gl-worker-6.22.0.mjs"])
-        expect(fs.statSync(path.join(maplibrePublicDir, "maplibre-gl-worker-6.22.0.mjs")).size).toBeGreaterThan(500_000)
+        const workerOutPath = path.join(maplibrePublicDir, "maplibre-gl-worker-6.22.0.mjs")
+        expect(fs.statSync(workerOutPath).size).toBeGreaterThan(500_000)
+        expect(fs.readFileSync(workerOutPath, "utf-8")).not.toMatch(/sourceMappingURL/i)
     })
 
-    it("DayMap: resets isMoveDetectedRef on single-touch onTouchStart without duplicate 500ms timer so native contextmenu works after drag", () => {
+    it("DayMap: resets isMoveDetectedRef on single-touch, re-locks on Finger1->Finger2 pinch, and prevents right-click hold double-trigger", () => {
         render(
             <DayMap
                 activities={[]}
@@ -203,8 +219,9 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         })
         expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
 
-        // 3. Multi-touch pinch (2 fingers) MUST NOT unlock isMoveDetectedRef
+        // 3. Single-finger touch then 2nd finger joins (pinch gesture) -> MUST re-lock isMoveDetectedRef
         act(() => {
+            onTouchStart({ originalEvent: { touches: [{}] } })
             onTouchStart({ originalEvent: { touches: [{}, {}] } })
             onContextMenu({
                 lngLat: { lat: 35.68, lng: 139.76 },
@@ -213,14 +230,26 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         })
         expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
 
-        // 4. Single-finger touch resets isMoveDetectedRef WITHOUT firing a duplicate 500ms timer
+        // 4. Desktop right-click hold (button === 2) resets lock for contextmenu WITHOUT starting a duplicate 500ms timer
         act(() => {
+            onMouseDown({
+                point: { x: 100, y: 100 },
+                lngLat: { lat: 35.69, lng: 139.77 },
+                originalEvent: { button: 2 },
+            })
+            vi.advanceTimersByTime(600)
+        })
+        expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
+
+        // 5. Single-finger touch resets isMoveDetectedRef WITHOUT firing a duplicate 500ms timer
+        act(() => {
+            onMoveStart()
             onTouchStart({ originalEvent: { touches: [{}] } })
             vi.advanceTimersByTime(600)
         })
         expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
 
-        // 5. MapLibre v6.11+ native contextmenu fires -> opens POI drawer at long-press coordinates
+        // 6. MapLibre v6.11+ native contextmenu fires -> opens POI drawer at long-press coordinates
         act(() => {
             onContextMenu({
                 lngLat: { lat: 35.71, lng: 139.81 },
@@ -230,7 +259,7 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         expect(screen.getByTestId("poi-drawer-open")).toHaveTextContent("map_location_point:35.71,139.81")
     })
 
-    it("FullscreenMapModal: resets isMoveDetectedRef on single-touch onTouchStart without duplicate 500ms timer so native contextmenu works after drag", () => {
+    it("FullscreenMapModal: resets isMoveDetectedRef on single-touch, re-locks on Finger1->Finger2 pinch, and prevents right-click hold double-trigger", () => {
         render(
             <FullscreenMapModal
                 isOpen={true}
@@ -244,12 +273,15 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         const onMoveStart = props.onMoveStart as () => void
         const onTouchStart = props.onTouchStart as (e: unknown) => void
         const onContextMenu = props.onContextMenu as (e: unknown) => void
+        const onMouseDown = props.onMouseDown as (e: unknown) => void
 
         expect(typeof onTouchStart).toBe("function")
 
-        // Pan -> lock -> single-touch reset -> no 500ms duplicate timer -> native contextmenu triggers
+        // Pan -> lock -> Finger1->Finger2 pinch re-locks -> suppressed
         act(() => {
             onMoveStart()
+            onTouchStart({ originalEvent: { touches: [{}] } })
+            onTouchStart({ originalEvent: { touches: [{}, {}] } })
             onContextMenu({
                 lngLat: { lat: 35.68, lng: 139.76 },
                 originalEvent: { preventDefault: vi.fn() },
@@ -257,7 +289,20 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         })
         expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
 
+        // Desktop right-click hold (button === 2) does not fire duplicate 500ms timer
         act(() => {
+            onMouseDown({
+                point: { x: 80, y: 80 },
+                lngLat: { lat: 35.69, lng: 139.77 },
+                originalEvent: { button: 2 },
+            })
+            vi.advanceTimersByTime(600)
+        })
+        expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
+
+        // Single-touch reset -> no duplicate 500ms timer -> native contextmenu triggers
+        act(() => {
+            onMoveStart()
             onTouchStart({ originalEvent: { touches: [{}] } })
             vi.advanceTimersByTime(600)
         })
@@ -270,5 +315,79 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
             })
         })
         expect(screen.getByTestId("poi-drawer-open")).toHaveTextContent("map_location_point:35.6586,139.7454")
+    })
+
+    it("MultiDayMasterMap: resets isMoveDetectedRef on single-touch, re-locks on Finger1->Finger2 pinch, and prevents right-click hold double-trigger", () => {
+        const mockTrip = {
+            id: "trip-wave3-test",
+            title: "Tokyo Trip",
+            days: [
+                {
+                    day: 1,
+                    items: [
+                        {
+                            id: "act-1",
+                            place: "Tokyo Station",
+                            lat: 35.6812,
+                            lng: 139.7671,
+                        },
+                    ],
+                },
+            ],
+        } as unknown as Trip
+
+        render(
+            <MultiDayMasterMap
+                trip={mockTrip}
+                selectedDay={1}
+            />
+        )
+
+        const props = getCapturedMapProps()
+        const onMoveStart = props.onMoveStart as () => void
+        const onTouchStart = props.onTouchStart as (e: unknown) => void
+        const onContextMenu = props.onContextMenu as (e: unknown) => void
+        const onMouseDown = props.onMouseDown as (e: unknown) => void
+
+        expect(typeof onTouchStart).toBe("function")
+
+        // Pan -> Finger1 -> Finger2 pinch -> locked
+        act(() => {
+            onMoveStart()
+            onTouchStart({ originalEvent: { touches: [{}] } })
+            onTouchStart({ originalEvent: { touches: [{}, {}] } })
+            onContextMenu({
+                lngLat: { lat: 35.68, lng: 139.76 },
+                originalEvent: { preventDefault: vi.fn() },
+            })
+        })
+        expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
+
+        // Desktop right-click hold (button === 2) does not fire duplicate 500ms timer
+        act(() => {
+            onMouseDown({
+                point: { x: 50, y: 50 },
+                lngLat: { lat: 35.69, lng: 139.77 },
+                originalEvent: { button: 2 },
+            })
+            vi.advanceTimersByTime(600)
+        })
+        expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
+
+        // Single-touch reset -> no duplicate 500ms timer -> native contextmenu triggers
+        act(() => {
+            onMoveStart()
+            onTouchStart({ originalEvent: { touches: [{}] } })
+            vi.advanceTimersByTime(600)
+        })
+        expect(screen.queryByTestId("poi-drawer-open")).toBeNull()
+
+        act(() => {
+            onContextMenu({
+                lngLat: { lat: 35.7023, lng: 139.7745 },
+                originalEvent: { preventDefault: vi.fn() },
+            })
+        })
+        expect(screen.getByTestId("poi-drawer-open")).toHaveTextContent("35.7023,139.7745")
     })
 })

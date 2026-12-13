@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -29,12 +29,13 @@ const versionedWorkerFile = `maplibre-gl-worker-${version}.mjs`;
 
 mkdirSync(dest, { recursive: true });
 
-// Purge stale/unversioned worker & shared artifacts so sw.js precache manifest only tracks the active versioned worker
+// Purge stale/unversioned worker, shared & source map artifacts so sw.js precache manifest only tracks the active versioned worker
 for (const existing of readdirSync(dest)) {
     if (
         existing === 'maplibre-gl-worker.mjs' ||
         existing === 'maplibre-gl-shared.mjs' ||
-        /^maplibre-gl-worker-.*\.mjs$/.test(existing)
+        /^maplibre-gl-worker-.*\.mjs$/.test(existing) ||
+        /^maplibre-gl-.*\.map$/.test(existing)
     ) {
         rmSync(path.join(dest, existing), { force: true });
     }
@@ -44,7 +45,10 @@ const workerSrc = path.join(dist, 'maplibre-gl-worker.mjs');
 if (!existsSync(workerSrc) || statSync(workerSrc).size === 0) {
     throw new Error(`[copy-maplibre-worker] Missing or empty source worker: ${workerSrc}`);
 }
-copyFileSync(workerSrc, path.join(dest, versionedWorkerFile));
+// Strip dangling sourceMappingURL pointing to unversioned/unshipped maplibre-gl-worker.mjs.map (avoids DevTools 404)
+const rawWorkerCode = readFileSync(workerSrc, 'utf-8');
+const cleanWorkerCode = rawWorkerCode.replace(/\r?\n?\/\/[#@]\s*sourceMappingURL=[^\r\n]*/g, '');
+writeFileSync(path.join(dest, versionedWorkerFile), cleanWorkerCode, 'utf-8');
 
 // MapLibre v6.22.0 inlines shared code and ships a 0-byte maplibre-gl-shared.mjs stub; skip 0-byte stubs
 const sharedSrc = path.join(dist, 'maplibre-gl-shared.mjs');

@@ -416,6 +416,9 @@ async def redirect_to_partner(partner: str, request: Request, target_id: str = "
         or not parsed_dest.path.startswith("/")
         or parsed_dest.path.startswith("//")
         or "\\" in parsed_dest.path
+        or "\\" in parsed_dest.query
+        or parsed_dest.params
+        or parsed_dest.fragment
         or "@" in parsed_dest.netloc
     ):
         raise HTTPException(status_code=400, detail="Disallowed redirect destination")

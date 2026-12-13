@@ -1,13 +1,28 @@
 import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
+import { readFileSync } from 'fs';
 import path from 'path';
 import { withSerwist } from '@serwist/turbopack';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const req = createRequire(import.meta.url);
+const maplibreVersion = (() => {
+    try {
+        const pkgPath = req.resolve('maplibre-gl/package.json');
+        const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+        return String(pkg.version || '').replace(/[^0-9A-Za-z._-]/g, '');
+    } catch {
+        return '';
+    }
+})();
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
     reactStrictMode: true,
     reactCompiler: true,      // 自動 Memoization
+    env: {
+        NEXT_PUBLIC_MAPLIBRE_VERSION: maplibreVersion,
+    },
     turbopack: {
         root: __dirname,      // 物理座標鎖定
     },

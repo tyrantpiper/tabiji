@@ -1060,7 +1060,14 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
         touchStartPosRef.current = { x, y }
         isMoveDetectedRef.current = false
 
-        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
+        if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current)
+            longPressTimerRef.current = null
+        }
+
+        // 右鍵/中鍵交由原生 onContextMenu 觸發，不重複啟動 500ms 計時器避免長按右鍵雙重觸發
+        const mouseButton = !isTouchEvent ? (e.originalEvent as MouseEvent | undefined)?.button : undefined
+        if (typeof mouseButton === "number" && mouseButton !== 0) return
 
         longPressTimerRef.current = setTimeout(() => {
             handleMapLongPress(e)
@@ -1095,10 +1102,16 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
         touchStartPosRef.current = null
     }, [])
 
-    // 🆕 MapLibre v6.11+ 原生觸控 contextmenu 支援：單指按下時重置平移鎖，不重複加 500ms timer
+    // 🆕 MapLibre v6.11+ 原生觸控 contextmenu 支援：單指按下時重置平移鎖，不重複加 500ms timer；多指手勢立即上鎖防誤觸
     const handleTouchStart = useCallback((e: MapLayerTouchEvent) => {
         if ((e.originalEvent?.touches?.length ?? 1) <= 1) {
             isMoveDetectedRef.current = false
+        } else {
+            isMoveDetectedRef.current = true
+            if (longPressTimerRef.current) {
+                clearTimeout(longPressTimerRef.current)
+                longPressTimerRef.current = null
+            }
         }
     }, [])
 

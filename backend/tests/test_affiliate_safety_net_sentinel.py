@@ -189,13 +189,16 @@ def test_exploit_4_affiliate_triple_encoded_control_chars_length_caps_and_intern
     assert client.get("/go/klook/activity%2540evil.com", follow_redirects=False).status_code == 400
     assert client.get("/go/klook/tokyo?item=cafe%40evil.com", follow_redirects=False).status_code == 400
 
-    # Defense-in-depth: explicit destination host allowlist blocks any off-whitelist/non-https/userinfo/port URL
+    # Defense-in-depth: explicit destination host allowlist blocks any off-whitelist/non-https/userinfo/port/params/fragment/backslash URL
     for hostile_dest in (
         "https://evil.com/phish",
         "http://www.klook.com/zh-TW/",
         "https://user@www.klook.com/zh-TW/",
         "https://www.klook.com:8443/zh-TW/",
         "https://www.klook.com//evil.com",
+        "https://www.klook.com/zh-TW/item;sid=123",
+        "https://www.klook.com/zh-TW/item#injected",
+        "https://tp.media/r?p=4110&u=a\\b",
     ):
         with patch.object(affiliate_router, "build_affiliate_url", return_value=hostile_dest):
             assert client.get("/go/klook/tokyo", follow_redirects=False).status_code == 400
