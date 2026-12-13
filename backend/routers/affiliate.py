@@ -94,14 +94,14 @@ ALLOWED_AFFILIATE_PARTNERS = {
     "tripcom": "https://www.trip.com/",
 }
 
-ALLOWED_REDIRECT_HOSTS = {
-    "tp.media": "tp.media",
-    "www.klook.com": "www.klook.com",
-    "www.kkday.com": "www.kkday.com",
-    "www.booking.com": "www.booking.com",
-    "www.trip.com": "www.trip.com",
-    "tw.trip.com": "tw.trip.com",
-}
+ALLOWED_REDIRECT_HOSTS = frozenset({
+    "tp.media",
+    "www.klook.com",
+    "www.kkday.com",
+    "www.booking.com",
+    "www.trip.com",
+    "tw.trip.com",
+})
 
 # Explicit single space instead of \s (blocks \r/\n/\t/\v/\f) + safe attraction punctuation ()',:
 PARAM_REGEX = re.compile(r"^[\w\-\./\?=&%~+ ()',:]+$", re.UNICODE)
@@ -420,13 +420,22 @@ async def redirect_to_partner(partner: str, request: Request, target_id: str = "
     ):
         raise HTTPException(status_code=400, detail="Disallowed redirect destination")
 
-    canonical_host = ALLOWED_REDIRECT_HOSTS[dest_host]
     safe_path = parsed_dest.path.lstrip("/")
-    safe_destination = (
-        f"https://{canonical_host}/{safe_path}?{parsed_dest.query}"
-        if parsed_dest.query
-        else f"https://{canonical_host}/{safe_path}"
-    )
+    suffix = f"{safe_path}?{parsed_dest.query}" if parsed_dest.query else safe_path
+    if dest_host == "tp.media":
+        safe_destination = "https://tp.media/" + suffix
+    elif dest_host == "www.klook.com":
+        safe_destination = "https://www.klook.com/" + suffix
+    elif dest_host == "www.kkday.com":
+        safe_destination = "https://www.kkday.com/" + suffix
+    elif dest_host == "www.booking.com":
+        safe_destination = "https://www.booking.com/" + suffix
+    elif dest_host == "www.trip.com":
+        safe_destination = "https://www.trip.com/" + suffix
+    elif dest_host == "tw.trip.com":
+        safe_destination = "https://tw.trip.com/" + suffix
+    else:
+        raise HTTPException(status_code=400, detail="Disallowed redirect destination")
     return RedirectResponse(
         url=safe_destination,
         status_code=302,
