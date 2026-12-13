@@ -372,16 +372,83 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
         expect(sitemapRes.some((e) => e.url === 'https://www.tabijiapp.com/official')).toBe(true)
     })
 
-    it('package-lock.json upgrades cross-spawn >= 7.1.0 while keeping maplibre-gl & tailwind-merge untouched', () => {
+    it('package-lock.json locks Wave 3 maplibre-gl@6.22.0, tailwind-merge@3.7.3, next@16.5.1 and clears all 12 security floors without breaking eslint/tailwind', async () => {
+        const semverGte = (actual: string | undefined, min: string): boolean => {
+            if (!actual) return false
+            const a = actual.split('-')[0].split('.').map(Number)
+            const m = min.split('-')[0].split('.').map(Number)
+            for (let i = 0; i < 3; i++) {
+                const av = a[i] ?? 0
+                const mv = m[i] ?? 0
+                if (av !== mv) return av > mv
+            }
+            return true
+        }
+
         const lock = JSON.parse(
             fs.readFileSync(path.resolve(__dirname, '../package-lock.json'), 'utf-8'),
         ) as { packages?: Record<string, { version?: string }> }
         const pkgs = lock.packages || {}
 
-        const crossSpawnVer = pkgs['node_modules/cross-spawn']?.version || ''
-        const [maj, min] = crossSpawnVer.split('.').map(Number)
-        expect(maj > 7 || (maj === 7 && min >= 1), `cross-spawn was ${crossSpawnVer}`).toBe(true)
-        expect(pkgs['node_modules/maplibre-gl']?.version).toBe('6.9.0')
-        expect(pkgs['node_modules/tailwind-merge']?.version).toBe('3.7.0')
+        // Core Wave 3 upgrades & preserved pins
+        expect(semverGte(pkgs['node_modules/cross-spawn']?.version, '7.1.0')).toBe(true)
+        expect(pkgs['node_modules/maplibre-gl']?.version).toBe('6.22.0')
+        expect(pkgs['node_modules/tailwind-merge']?.version).toBe('3.7.3')
+        expect(semverGte(pkgs['node_modules/next']?.version, '16.5.1')).toBe(true)
+        expect(semverGte(pkgs['node_modules/eslint-config-next']?.version, '16.5.1')).toBe(true)
+        expect(pkgs['node_modules/tailwindcss']?.version).toBe('4.3.5')
+        expect(pkgs['node_modules/@tailwindcss/postcss']?.version).toBe('4.3.5')
+
+        // Preserved eslint-plugin-react-hooks@7.0.1 override and eslint@9 minimatch@3.1.5
+        const reactHooksVer =
+            pkgs['node_modules/eslint-config-next/node_modules/eslint-plugin-react-hooks']?.version ||
+            pkgs['node_modules/eslint-plugin-react-hooks']?.version
+        expect(reactHooksVer).toBe('7.0.1')
+        expect(pkgs['node_modules/minimatch']?.version).toBe('3.1.5')
+
+        // 12 transitive security advisories cleared
+        expect(semverGte(pkgs['node_modules/ws']?.version, '8.23.2')).toBe(true)
+        expect(semverGte(pkgs['node_modules/js-yaml']?.version, '4.3.3')).toBe(true)
+        expect(semverGte(pkgs['node_modules/flatted']?.version, '3.5.0')).toBe(true)
+        expect(semverGte(pkgs['node_modules/brace-expansion']?.version, '1.1.22')).toBe(true)
+        expect(semverGte(pkgs['node_modules/glob']?.version, '14.0.9')).toBe(true)
+        expect(semverGte(pkgs['node_modules/path-scurry']?.version, '3.0.2')).toBe(true)
+
+        const minimatch11Entries = Object.entries(pkgs).filter(
+            ([k, v]) => k.endsWith('node_modules/minimatch') && (v.version || '').startsWith('11.'),
+        )
+        expect(minimatch11Entries.length).toBeGreaterThan(0)
+        for (const [pkgPath, meta] of minimatch11Entries) {
+            expect(semverGte(meta.version, '11.0.12'), `${pkgPath} was ${meta.version}`).toBe(true)
+        }
+
+        // Physical versioned MapLibre worker URL (no ?v= query) wired across all 4 map components
+        const { MAPLIBRE_WORKER_URL, MAPLIBRE_WORKER_VERSION } = await import('@/lib/maplibre-worker')
+        expect(MAPLIBRE_WORKER_VERSION).toBe('6.22.0')
+        expect(MAPLIBRE_WORKER_URL).toBe('/maplibre/maplibre-gl-worker-6.22.0.mjs')
+        expect(MAPLIBRE_WORKER_URL).not.toContain('?')
+
+        const mapFiles = [
+            '../components/day-map.tsx',
+            '../components/FullscreenMapModal.tsx',
+            '../components/itinerary/MultiDayMasterMap.tsx',
+            '../components/poi/PoiPoolMap.tsx',
+        ]
+        for (const rel of mapFiles) {
+            const src = fs.readFileSync(path.resolve(__dirname, rel), 'utf-8')
+            expect(src, `${rel} must use configureMapLibreWorker`).toContain('configureMapLibreWorker')
+            expect(src, `${rel} must not hardcode legacy unversioned worker`).not.toContain('/maplibre/maplibre-gl-worker.mjs')
+        }
+
+        // Mobile touch long-press guard: reset isMoveDetectedRef on onTouchStart (no duplicate 500ms touch timer)
+        for (const rel of [
+            '../components/day-map.tsx',
+            '../components/FullscreenMapModal.tsx',
+            '../components/itinerary/MultiDayMasterMap.tsx',
+        ]) {
+            const src = fs.readFileSync(path.resolve(__dirname, rel), 'utf-8')
+            expect(src, `${rel} must wire onTouchStart`).toContain('onTouchStart={handleTouchStart}')
+            expect(src, `${rel} must reset isMoveDetectedRef in handleTouchStart`).toContain('isMoveDetectedRef.current = false')
+        }
     })
 })

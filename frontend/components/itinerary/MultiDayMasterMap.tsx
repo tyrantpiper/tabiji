@@ -2,14 +2,12 @@
 
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react"
 import Map, { MapRef, Marker, Source, Layer, NavigationControl, AttributionControl } from "react-map-gl/maplibre"
-import type { MapLayerMouseEvent } from "react-map-gl/maplibre"
+import type { MapLayerMouseEvent, MapLayerTouchEvent } from "react-map-gl/maplibre"
 import { Satellite, Map as MapIcon, Route, ArrowRight, Plane, Footprints, Car, Bus, Eye, Calendar, Bookmark } from "lucide-react"
 import "maplibre-gl/dist/maplibre-gl.css"
-import { setWorkerUrl } from "maplibre-gl"
+import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 
-if (typeof window !== "undefined") {
-    setWorkerUrl("/maplibre/maplibre-gl-worker.mjs")
-}
+configureMapLibreWorker()
 
 import { Trip, Activity } from "@/lib/itinerary-types"
 import { MAP_STYLES, MAP_LOCALIZATION, MAPILLARY } from "@/lib/constants"
@@ -316,6 +314,13 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
             longPressTimerRef.current = null
         }
         touchStartPosRef.current = null
+    }, [])
+
+    // MapLibre v6.11+ 原生觸控 contextmenu 支援：單指按下時重置平移鎖，不重複加 500ms timer
+    const handleTouchStart = useCallback((e: MapLayerTouchEvent) => {
+        if ((e.originalEvent?.touches?.length ?? 1) <= 1) {
+            isMoveDetectedRef.current = false
+        }
     }, [])
 
     // 監聽地圖原生移動事件，一旦開始平移則鎖定狀態並取消計時
@@ -947,6 +952,7 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                         onMouseDown={handlePointerStart}
                         onMouseMove={handlePointerMove}
                         onMouseUp={handlePointerEnd}
+                        onTouchStart={handleTouchStart}
                         onClick={(e) => {
                             if ((e.originalEvent.target as HTMLElement).closest('button')) return
                             handleMapClick(e)

@@ -1,16 +1,14 @@
 "use client"
 
 import { useState, useRef, useCallback, useEffect } from "react"
-import Map, { MapRef, Marker, Source, Layer, NavigationControl, AttributionControl, MapLayerMouseEvent, GlobeControl } from "react-map-gl/maplibre"
+import Map, { MapRef, Marker, Source, Layer, NavigationControl, AttributionControl, MapLayerMouseEvent, MapLayerTouchEvent, GlobeControl } from "react-map-gl/maplibre"
 import { motion, AnimatePresence } from "framer-motion"
 import { ArrowLeft, Satellite, Map as MapIcon, Search, X, Loader2, MapPin, Clock, Crosshair } from "lucide-react"
 import { toast } from "sonner"
 import "maplibre-gl/dist/maplibre-gl.css"
-import { setWorkerUrl } from "maplibre-gl"
+import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 
-if (typeof window !== "undefined") {
-    setWorkerUrl("/maplibre/maplibre-gl-worker.mjs")
-}
+configureMapLibreWorker()
 import { Input } from "@/components/ui/input"
 import { MAP_STYLES, MAP_LOCALIZATION } from "@/lib/constants"
 import { geocodeApi } from "@/lib/api"
@@ -518,6 +516,13 @@ export default function FullscreenMapModal({
         touchStartPosRef.current = null
     }, [])
 
+    // 🆕 MapLibre v6.11+ 原生觸控 contextmenu 支援：單指按下時重置平移鎖，不重複加 500ms timer
+    const handleTouchStart = useCallback((e: MapLayerTouchEvent) => {
+        if ((e.originalEvent?.touches?.length ?? 1) <= 1) {
+            isMoveDetectedRef.current = false
+        }
+    }, [])
+
     // 🆕 2026 修復：監聽地圖原生移動事件，一旦開始平移則鎖定狀態並取消計時
     const handleMapMoveStart = useCallback(() => {
         isMoveDetectedRef.current = true
@@ -563,6 +568,7 @@ export default function FullscreenMapModal({
                     onMouseDown={handlePointerStart}
                     onMouseMove={handlePointerMove}
                     onMouseUp={handlePointerEnd}
+                    onTouchStart={handleTouchStart}
                     onClick={handleMapClick}
                     onContextMenu={(e) => {
                         // 🆕 2026 修復：僅在非觸控移動時允許觸發長按邏輯

@@ -8,13 +8,11 @@
 
 import { useEffect, useState, useRef, useCallback, useMemo } from "react"
 import Map, { Marker, Popup, Source, Layer, AttributionControl } from "react-map-gl/maplibre"
-import type { MapRef, LngLatBoundsLike, MapLayerMouseEvent } from "react-map-gl/maplibre"
+import type { MapRef, LngLatBoundsLike, MapLayerMouseEvent, MapLayerTouchEvent } from "react-map-gl/maplibre"
 import "maplibre-gl/dist/maplibre-gl.css"
-import { setWorkerUrl } from "maplibre-gl"
+import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 
-if (typeof window !== "undefined") {
-    setWorkerUrl("/maplibre/maplibre-gl-worker.mjs")
-}
+configureMapLibreWorker()
 import { Bus, Car, Footprints, Satellite, Map as MapIcon, Search, X, Loader2, MapPin, Clock, Trash, Plane, Eye, Bookmark } from "lucide-react"
 import { usePoiPool } from "@/lib/hooks/usePoiPool"
 import { POIItem } from "@/lib/poi-types"
@@ -1097,7 +1095,14 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
         touchStartPosRef.current = null
     }, [])
 
-    // 🆕 2026 修復：監聽地圖原生移動事件，一旦開始平移則鎖定狀態並取消計時
+    // 🆕 MapLibre v6.11+ 原生觸控 contextmenu 支援：單指按下時重置平移鎖，不重複加 500ms timer
+    const handleTouchStart = useCallback((e: MapLayerTouchEvent) => {
+        if ((e.originalEvent?.touches?.length ?? 1) <= 1) {
+            isMoveDetectedRef.current = false
+        }
+    }, [])
+
+    // 🆕 監聽地圖原生移動事件，一旦開始平移則鎖定狀態並取消計時
     const handleMapMoveStart = useCallback(() => {
         isMoveDetectedRef.current = true
         touchStartPosRef.current = null
@@ -1520,6 +1525,7 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                     onMouseDown={handlePointerStart}
                     onMouseMove={handlePointerMove}
                     onMouseUp={handlePointerEnd}
+                    onTouchStart={handleTouchStart}
                     onClick={(e) => {
                         // 防止點擊 UI 時觸發地圖點擊
                         if ((e.originalEvent.target as HTMLElement).closest('button')) return

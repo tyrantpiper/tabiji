@@ -4,7 +4,7 @@ import React, { useRef, useEffect, useState, useMemo, useCallback } from "react"
 import Map, { Marker, Popup, NavigationControl, AttributionControl } from "react-map-gl/maplibre"
 import type { MapRef } from "react-map-gl/maplibre"
 import "maplibre-gl/dist/maplibre-gl.css"
-import { setWorkerUrl } from "maplibre-gl"
+import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 import { POIItem } from "@/lib/poi-types"
 import { parseCategory } from "@/lib/poi-category-protocol"
 import { MAP_STYLES } from "@/lib/constants"
@@ -12,9 +12,7 @@ import { MapPin, Plus, ExternalLink, Compass } from "lucide-react"
 import { cn, openExternalLink } from "@/lib/utils"
 import { useLanguage } from "@/lib/LanguageContext"
 
-if (typeof window !== "undefined") {
-    setWorkerUrl("/maplibre/maplibre-gl-worker.mjs")
-}
+configureMapLibreWorker()
 
 interface PoiPoolMapProps {
     pois: POIItem[]

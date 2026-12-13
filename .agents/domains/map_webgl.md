@@ -23,10 +23,10 @@
 
 - **Explicit maxzoom 12 Bound on Mapterhorn 3D DEM Raster Source**: Mapterhorn GLO-30 DEM elevation slices only exist up to Zoom 12 globally. TileJSON defaults to maxzoom: null which triggers MapLibre's maxzoom 22 default, causing massive 404 tile request storms when camera pitch >= 30 deg. All raster-dem sources using Mapterhorn must explicitly inject maxzoom: 12 to eliminate invalid network fetches and rely on GPU bilinear shader overzooming.
 
-- **Pinned Lock for MapLibre GL (^6.9.0) and Lucide React (^0.473.0)**: MapLibre GL must be pinned to ^6.9.0 to prevent mat4.invert singular projection crashes in >=6.10, and Lucide React must be pinned to ^0.473.0 to prevent icon renaming breaking changes. Never blindly bulk-upgrade major dependencies in Dependabot without standalone sandboxed verification.
+- **Controlled Wave 3 Upgrade for MapLibre GL (^6.22.0) and Standalone Verification Rule**: MapLibre GL has been upgraded from ^6.9.0 to ^6.22.0 (incorporating #9161 empty 3D terrain texture GPU savings, #9207 globe tangent marker fix, and #9223 globe back-face marker occlusion fix). Never blindly bulk-upgrade major map or UI dependencies in Dependabot without standalone sandboxed verification and checking @vis.gl/react-maplibre + style-spec symbol parity.
 
 - **MapLibre 宣告式圖層拓撲優先原則**: JSX 必須依物理由底至頂排列。禁止 beforeId 指向未宣告同級圖層。
-- **CSP Web Worker 同源靜態管線標準化**: 透過 copy-maplibre-worker.mjs 同步至 public/，宣告 maplibregl.workerUrl = '/maplibre-gl-csp-worker.js'。
+- **CSP Web Worker 同源實體版號檔名管線標準化**: 透過 `frontend/scripts/copy-maplibre-worker.mjs` 讀取 `maplibre-gl/package.json` 版號並輸出實體版號檔名至 `public/maplibre/maplibre-gl-worker-<version>.mjs`（自動清除舊版 worker 並跳過 0-byte `maplibre-gl-shared.mjs`），由共用模組 `frontend/lib/maplibre-worker.ts` 統一呼叫 `setWorkerUrl("/maplibre/maplibre-gl-worker-<version>.mjs")`（嚴禁使用 `?v=` query，避免 Serwist `PrecacheRoute` 離線快取未命中，同時防範 Cloudflare 4h `/sw.js` 快取與 `skipWaiting + clientsClaim` 切換期引發之 `#9268` `_mult` 版本錯配崩潰）。
 - **WebGL Canvas 與浮動手勢雙向硬體隔離**: 容器使用 transform-gpu will-change-transform，拖曳節點宣告 willChange 動態切換，杜絕主執行緒 Layout Reflow。
 - **景點抽屜容器內錨定原則**: isInternal={true} 模式將抽屜錨定於地圖內部 (absolute bottom-0)，不破壞全域 Header。
 - **大圓航線球面線性插值 (Slerp)**: 跨天長途移動以 geo-multi-day.ts 進行球面插值，色彩池映射天數。
