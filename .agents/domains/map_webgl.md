@@ -3,6 +3,8 @@
 > **所屬領域**: MapLibre GL JS, WebGL Canvas, 3D Globe, 大圓航線, 手勢隔離, CSP Worker
 
 ## 🏛️ 架構決策 (Decisions)
+- **MapLibre v6 transformStyle + global-state 旅遊雙語 Local Gloss、OpenMapTiles 實測欄位鏈與 bindMapRef 契約 (AD-296)**: maplibre-gl >= 6.22.0 已原生內建 BiDi 雙向排版與複雜文字塑形（嚴禁引入已廢棄且違 CSP worker-src 'self' 之 mapbox-gl-rtl-text）。全站 4 支地圖統一以模組常數 transformStyle={localizeOpenFreeMapStyle}（離線 100% 可切）+ global-state lang + useMapLanguageSync 回傳之 bindMapRef callback ref 同步；syncMapLanguage 必先以 getGlobalState?.()?.lang === lang 做 O(1) 早退，再以 Boolean(map.getStyle?.()) 判 style._loaded（禁依賴載磚中翻 false 之 isStyleLoaded()）。標籤鏈採 case 非空 buildNonEmptyTagChain（防空字串 '' 短路）：zh 為 name:zh-Hant -> name:zh -> name -> name:en -> name:latin；en 為 name:en -> name:ja-Latn -> name:ko-Latn -> name:latin -> name（徹底棄用砍字 name:nonlatin 與假英文 name_en）；點狀層採純小字無括號 Local Gloss（font-scale 0.82、\u2068/\u2069、collator 去重）、線狀層單行；isLocalizableNameLayer 保護 3 個 ref 公路盾牌；FullscreenMapModal 固定 MAP_STYLES.VECTOR 且將 satellite-layer 插於首個具 text-field 之 symbol 層（liberty Index 88）前；DayMap isStraightLine 必涵蓋 'straight-line' 與 'cross-region'。
+
 - **全天總覽路線跨海守衛、FOSSGIS Valhalla Polyline6 備援與 14 天邊緣快取契約 (AD-267)**: route.py 採合規 UA + WeakKeyDictionary Singleflight + 429 熔斷 + 分引擎獨立節流鎖（OSRM 與 Valhalla 互不互卡 1s），導入免 Key FOSSGIS Valhalla（Polyline6 1e-6 精度）備援，嚴禁將 straight-line 降級結果寫入 600s 快取，並於 edge-shield 啟用 /api/route SHA-256 14 天邊緣快取（僅快取真實道路結果）。MultiDayMasterMap.tsx 必套用跨海/超長途站點守衛、優先載入 selectedDay、單日超時 15s、過濾 lng===0、將 Ref 更新移入 useEffect 並於行程變更時清除陳舊 roadRoutesByDay。
 
 - **跨區確認座標保真（WYSIWYS）、外國/跨城自洽驗證與弱子字串拒寫契約 (AD-261)**: CreateItemRequest 支援 preserve_coords: bool = False，當前端 POIPreviewCard / BatchPOIPreviewCard 已視覺呈現有效座標或 ActivityEditModal 屬手動/搜尋/地圖解析座標時帶 preserve_coords=true，跳過單筆鎖國覆寫（但對無外國自洽線索之 HOMONYM_GUARD_KEYS 撞名地標仍強制自癒）。verify_and_heal_itinerary_coords 必納入 notes 與 address 並執行 is_self_consistent_foreign_place(..., allowed_countries)（攔截文字提母體國家卻帶外國座標之矛盾分店、排除裝飾性「の」與「大阪燒/廣島燒」料理尾詞）、is_self_consistent_explicit_city_place(...)（保護同國跨城明確城市景點，同時維持無城市線索單點幻覺攔截）與 _is_weak_out_of_country_match（於剝除空白前切分拉丁 token，拒絕短子字串誤撞覆寫有效原座標）。
@@ -36,6 +38,10 @@
 - **地圖控制膠囊呼吸降敏架構**: 靜止 3 秒進入 25% 晶透幽靈態，觸控或拖曳瞬間喚醒至 100%。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **@vis.gl/react-maplibre reuseMaps 同步 ref===null、setProps 忽略 globalState、isStyleLoaded 載磚誤判與 cross-region 漏接虛線陷阱 (FP-173)**: Maplibre.reuse() 於 createRef 前同步觸發 onLoad 致 mapRef.current===null；setProps() 不響應 globalState prop；未載入前呼 setGlobalStateProperty 直拋 Style is not done loading. 而 isStyleLoaded() 於載磚/404 期間誤判 false（必改 getGlobalState?.()?.lang===lang 早退 + Boolean(map.getStyle?.()) + bindMapRef callback ref）；將跨區 routeInfo.source 改為 'cross-region' 若漏同步 <Layer id='route-line'> 會使跨國虛線退化為粗實線。
+
+- **OpenMapTiles 假英文 name_en 短路、name:nonlatin 砍字、空字串穿透 coalesce 與 liberty 衛星誤插 Index 61 陷阱 (FP-172)**: OpenMapTiles name_en 實為 COALESCE(name:en, name) 置於 name:latin 前會 100% 短路；name:nonlatin 暴力刪英數毀損台北 298/首爾 528 店名；MapLibre coalesce 不跳過空字串 '' 會令 name:en:'' 蒸發路名；FullscreenMapModal 衛星層誤插首個 symbol 層（liberty Index 61 無字箭頭）會被 Index 63-84 橋樑與 3D 建築遮蓋，必插首個具 text-field 之 symbol 層（Index 88）前。
+
 - **Turbopack 前端直引 maplibre-gl/package.json 外洩 6.7KB 元資料進瀏覽器 Chunk 陷阱 (FP-169)**: 在前端模組直接 import maplibrePkg from 'maplibre-gl/package.json' 僅取 .version 時，Turbopack 不會 tree-shake JSON 鍵值，會把含 devDependencies 與建置腳本之整份 6.7KB JSON 序列化進瀏覽器 bundle；必於 next.config.mjs 建置期讀出並透過 env.NEXT_PUBLIC_MAPLIBRE_VERSION 內聯純字串。
 
 - **單筆新增景點無條件鎖國自癒覆寫有效跨區座標與短子字串模糊撞名陷阱 (FP-133)**: POST /api/trips/items 未傳 notes/address 且無座標確認旗標，在台北行程加入大阪「北海 -HOKKAI- お初天神店」(34.7024, 135.5002) 時遭 verify_and_heal_itinerary_coords 以 country='TW', strict=True 鎖國重搜，Photon 僅憑「北海」二字模糊撞到台灣新北 (25.0395, 121.4247) 並靜默覆寫原座標。必須同時落實 preserve_coords 保真、外國/跨城文字座標自洽檢核與低相關度短子字串拒寫防線。

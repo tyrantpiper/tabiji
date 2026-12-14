@@ -3,6 +3,8 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **Edge Shield Geocode v=2.3 語系快取升版與 Windows PowerShell gcloud 逗號參數單引號防拆解契約 (AD-299)**: cloudflare/edge-shield/worker.js /api/geocode/search 快取鍵升版為 v=2.3 並以 locale 隔離，凡變更 Geocode 語系契約必嚴守 Cloud Run 直打驗收（避開舊 v=2.2 7 天快取）-> 手動 wrangler deploy -> Git Push Vercel。在 Windows PowerShell 5.1 執行 gcloud run deploy 時，凡含逗號參數（如 --startup-probe=httpGet.path=/health,httpGet.port=8080,...）必以單引號完整包覆，防止 PowerShell 將逗號拆為陣列空格致探針請求錯誤路徑 404。
+
 - **分潤轉址閘道字面量 HTTPS Origin 前綴派發與 params/fragment/Query 反斜線阻斷契約 (AD-294)**: backend/routers/affiliate.py redirect_to_partner 於完成 5 輪固定點 unquote 與 6 主機 ALLOWED_REDIRECT_HOSTS 驗證後，必額外阻斷 parsed_dest.params（;）、parsed_dest.fragment（#）與 query 內反斜線（\），並以各主機硬編碼字面量 HTTPS origin 常數（'https://<host>/' + suffix）重組 302 目標，同時達執行期縱深防禦與 CodeQL py/url-redirection 零污染流結案。
 
 - **分波可控依賴升級、CI Node 24、React Compiler 鎖定與上游 Repo Advisory 巡檢契約 (AD-291/AD-295)**: 大型依賴升級必採分波隔離（Wave 1+2 基礎設施先對齊 CI Node 24 與 Vercel、保留 eslint-plugin-react-hooks@7.0.1 override 護 React Compiler、留守有回歸風險的 tailwind-merge/maplibre-gl 獨立驗證）；傳遞依賴修復禁全域 override minimatch 至 ^11（須保留 eslint@9 CJS minimatch@3.1.5）且禁盲跑 npm audit fix（會降版 tailwindcss@4.3.5）。資安稽核不可僅看 GitHub Global Advisory DB / Dependabot（存在同步滯後），必交叉查核上游 repo-level advisories；任何無修補 CVE 套件（如 orjson==3.13.0）一律徹底拔除並寫 Sentinel 測試永久禁引。
@@ -127,6 +129,8 @@
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **Windows PowerShell 5.1 未引號逗號拆解 gcloud --startup-probe 與 v=2.2 快取掩蓋線上驗收陷阱 (FP-176)**: PowerShell 5.1 將未加單引號之 --startup-probe=httpGet.path=/health,httpGet.port=8080,... 逗號轉為陣列空格致探針打錯路徑 404 部署失敗；五雲發布 Step 1 若誤打 www.tabijiapp.com 會命中舊 v=2.2 7 天中文快取，必直打 Cloud Run 驗收後再手動 wrangler deploy (v=2.3)。
+
 - **CodeQL py/url-redirection 驗證後原 URL 污點殘留與 tailwind-merge@3.7.1 #761 破壞性回歸陷阱 (FP-171)**: 即使驗證 urlparse().hostname 屬白名單，回傳原字串仍會觸發 CodeQL py/url-redirection（#181），須改以字面量常數 HTTPS origin 前綴派發重組目標；另 tailwind-merge@3.7.1（PR #761）曾停止字級覆寫 leading-* 破壞 88 處 leading-none（直至 3.7.2 PR #769 回滾），套件升級必查上游 PR 與類別回歸。
 
 - **GitHub Global Advisory DB 滯後盲區：未同步 4 項 orjson CVE 與 11 項前端漏洞陷阱 (FP-167)**: Dependabot 顯示 0 open 不代表零已知漏洞：上游 repo-level advisory 與未審查揭露（如 orjson==3.13.0 4 項 Trail of Bits CVE 與 11 項前端傳遞套件漏洞）存在同步延遲，深度升級與資安盤點必主動核查上游 advisory 與 lockfile。

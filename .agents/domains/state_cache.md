@@ -3,6 +3,8 @@
 > **所屬領域**: SWR v2, Zustand v5, 自癒狀態機, 深層連結 (Deep Link), 路由跳轉
 
 ## 🏛️ 架構決策 (Decisions)
+- **全棧行程天數單一真相 (trip-days.ts)、0ms 樂觀縮短隔離與純日曆防滾動契約 (AD-297)**: 前端全站天數與日期算術統一走 frontend/lib/trip-days.ts（MAX_TRIP_DAYS=365，嚴禁 || 7 或 Math.max(..., 5) 墊底）：parseLocalYmd 必回驗年月日防 2026-02-31 靜默滾動；diffDaysLocal 用 Date.UTC 免疫 DST 23h/25h；addDaysLocal/formatLocalYmd 全程本地日曆防跨時區 ±1 日偏移。當具明確起迄日（effectiveDates > 0）時僅採 Math.max(1, effectiveDates, effectiveActivities)，嚴禁計入 daily_locations 或陳舊 total_days（護 itinerary-view.tsx 0ms 樂觀縮短不反彈）；僅無日期草稿才參照正整數 daily_locations 與 total_days。ChatWidget 必以 tripDetail?.id === activeTripId 隔離殘留快取；DateTimePickers 無有效 tripStartDate 必隱藏月曆、上下月鎖定行程月份、於 Popover onOpenChange 同步月份（合規 React Compiler）；ExpenseDialog 統一 normalizeDateYmd 並為區間外舊帳自動保留原日期 <option>。
+
 - **城市優先詞界目的地推斷與彈窗／清單防 Stale Prop 彈回契約 (AD-290)**: affiliate-destinations.ts / affiliate-utils.ts / airport-mapping.ts 的目的地與機場推斷必採「城市鍵嚴格優先於國家／省級鍵、同層最長優先」＋ ASCII 詞界匹配＋句中 'us' 限大寫 US＋Token 級 CJK 去雜訊（剩餘長度>=2 才剝前綴以保護蜜月灣）。DetailDialog 必於關窗清除 isEditing/showCompareTickets、以 lastSyncedPropsRef 防止儲存清空 reservation_code 後遭舊 prop 彈回、統一 reservationCode.trim() 並於收合態省略 aria-controls。EditableDailyChecklist 必以 latestItemsPropRef 於本地提交與協同合併時推進同步指標，且 resolveOwnerId 必對 userId/localStorage 執行 .trim()。
 
 - **Token-Bound 200-Only 保險庫冷卻、CAS Epoch 與分頁作用域 Dirty-Flag 刷新契約 (AD-281)**: frontend/lib/auth-session.ts 背景保險庫同步強制檢查 document.visibilityState === 'visible'、綁定當前 token 與 CAS syncId epoch，且僅於 HTTP 200 時啟動 5 分鐘冷卻；全 5 支生產會話／換帳函式（ensureValidSession、restoreAccountWithKey、rotateAccountRecoveryKey、reanchorSessionWithKey、resetAndStartFreshSession）皆必須呼叫 resetVaultSyncState() 重置狀態。app-client-layer.tsx 顯式傳入 { force: true }；refresh-active-view 須於 target 過濾後以 if (!isActive) 記錄 pendingRefresh dirty-flag，待切回分頁再補刷（含 useMapillaryAutoFill 定向 itinerary），杜絕 45x credential 與 10x 全域刷新風暴。
@@ -69,6 +71,8 @@
 - **記憶體動態類別收割與零註冊表解耦法則 (Dynamic In-Memory Category Harvesting)**: 自訂分類嚴禁在後端建立 category 表與 CRUD 端點。類別自包含於 POI 的 custom:<emoji>:<name>:<colorHex> 字串中；UI 篩選器透過純函數 extractCategoriesFromPois 在記憶體中動態收割並依據 name 複合主鍵收斂，實現零伺服器負擔、離線天生相容與無 POI 時自動消退。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **activeTrip?.total_days 恆為 undefined 回退 7、單測自造欄位盲區、月曆無日期變 Day 25 與樂觀縮短反彈陷阱 (FP-174)**: GET /api/trips 缺 total_days 加單測 mock 捏造 total_days: 3 掩蓋全站 1-6 天顯示 7 天缺陷；DateTimePickers 硬鎖 Math.max(..., 5) 且無 start_date 時點擊 25 號直傳 onChangeDay(25)；有明確起迄日時將 daily_locations 計入天數會破壞 itinerary-view.tsx 0ms 樂觀縮短；Postgres 空白時間戳未經 normalizeDateYmd 會在 ExpenseDialog 產生畸形重複選項。
+
 - **裸子字串機場劫持、國家壓蓋城市與無邊界去雜訊截殘陷阱 (FP-165)**: airport-mapping.ts 雙向 includes 導致 Shinjuku/Tsukiji/Bukchon/Fukuoka 誤配 'uk'->LHR、'US' 反配 'brussels'->BRU；不分大小寫 'us' 劫持英文代詞 'Help us plan...'；國家與城市混表純按長度排序讓 '義大利羅馬5日遊' 匹配 '義大利' 丟失羅馬 cityId=343；無邊界剝除 CJK 雜訊前綴會把 '蜜月灣 2日遊' 截殘為 '灣'。
 
 - **前端 'undefined' 字串穿透路由、SSE 缺 EOF flush/reader.cancel 與 Tailwind v4 動態類別消失陷阱 (FP-141)**: JS 中 'undefined' 為 truthy，前端缺 isValidUuid(id) 致 2 秒連打 16 筆 /api/trips/undefined/* 炸 500；chat-widget.tsx 誤讀不存在之 tripDetail.items?.length 致深度研究景點數恆為 0 並錯傳中文標題當 IATA；sse-parser.ts 缺 EOF flush 與中止 reader.cancel() 會漏末事件或洩漏連線；Tailwind v4 若未靜態完整寫出亮/暗色類別（如 border-sky-500/30 dark:border-sky-500/20）將遭編譯期裁除。

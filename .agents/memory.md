@@ -58,5 +58,7 @@
 - **Silent Empty-Search Masking (`FP-154`)**: Cloudflare Worker `errors=0` 可遮蔽 DDG `202` CAPTCHA 78.4% 空搜，稽核必查 `console.warn`；免費搜尋改走官方免卡 API 池（Tavily Bearer + Firecrawl v2 + Exa/Linkup），禁 GAS 同步代理。
 - **CI 3.14 Parity & $O(n)$ JWT Depth Guard (`AD-284/285`)**: `ci.yml` 與 Cloud Run 齊鎖 Python `3.14`；`deps.py` 不單靠 `RecursionError`（3.14 可吞 5,000 層陣列），改於 `jwt.decode` 前做 32 層線性位元組掃描，測試簽章一律 canonical base64url；`.dockerignore` 必排 `tests/`。
 - **Cross-Stack URL Parity & Safe-422 (`AD-286`)**: 進入 `innerHTML` 之外部圖 URL（`cover_image`）必雙端同構驗 `<=2048`/ASCII 空白/`http(s)`/RFC 1123/正規埠/禁混淆 IPv4 與 zone ID，插值全 `escapeHtml()`；`main.py` 自訂 `RequestValidationError` 淨化孤立 surrogate/`NaN`，杜絕 `500` 剝除 CORS。
+- **MapLibre v6 Global-State Local Gloss (`AD-296`)**: `maplibre-gl@6.22+` 原生 BiDi（禁裝 `mapbox-gl-rtl-text`），全站地圖走 `transformStyle` ＋ `global-state` ＋ `bindMapRef` callback ref 與非空 `case` 鏈（棄 `name:nonlatin`/`name_en`、護 3 個 `ref` 盾牌、衛星插 Index 88 前、離線可切）。
+- **Unified Trip-Day SSOT & Private-Oracle Guard (`AD-297/298/299`)**: 前後端天數統一於 `trip-days.ts` / `helpers.py`（`1..365`、有日期排除 `daily_locations` 護 0ms 樂觀縮短、`isascii()` 防上標崩潰），`create_item` 禁選不存在欄並以 `_is_day_item_visible_to_user` 封殺 Private Item Oracle；PowerShell `gcloud` 逗號旗標必單引號包覆。
 - **Physical Versioned Worker & Zero-Patch Removal (`AD-291..294`)**: 4 項未修 CVE 之 `orjson` 全倉永久拔除改用 Python 3.14 標準庫 `json`；MapLibre Worker 採實體版號檔名（禁 `?v=` query 破 Serwist Precache、禁前端直引 `package.json` 洩 6.7KB、剝除懸空 `sourceMappingURL`）；`/go/*` 轉址採字面量 HTTPS origin 派發並封鎖 `params`/`fragment`/query `\`。
 
