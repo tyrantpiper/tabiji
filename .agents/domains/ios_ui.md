@@ -3,6 +3,8 @@
 > **所屬領域**: Tailwind CSS v4, Radix UI Primitives, Framer Motion, WebKit 防衛, 手勢互動
 
 ## 🏛️ 架構決策 (Decisions)
+- **MapLibre v6.11+ 觸控長按接軌、雙指捏合即時鎖定與桌機右鍵防重觸守衛契約 (AD-293)**: maplibre-gl >= 6.11 單指長按 500ms 原生派發合成 contextmenu。所有支援長按插針之地圖元件（day-map.tsx、FullscreenMapModal.tsx、MultiDayMasterMap.tsx）必同時實作：(1) 單指 onTouchStart 重置 isMoveDetectedRef.current = false 避免滑動後長按失效；(2) 多指 touches.length > 1 立刻設 isMoveDetectedRef.current = true 並清除長按計時器防止捏合縮放誤彈抽屜；(3) handlePointerStart 遇 mouseButton !== 0 早退，僅左鍵啟 500ms 計時器，右鍵交原生 onContextMenu 單次觸發防雙重開窗。
+
 - **行前清單個人快選私人預設、保留剩餘快捷列與景點已預約微入口契約 (AD-287)**: EditableDailyChecklist 個人快選預設建立為 is_private=true（避免多人行程中同伴勾選隱藏他人 eSIM CTA）、提供單次原子批次「一鍵加入全部」並於已有項目時持續顯示剩餘未加入之精簡快捷推薦列（嚴禁使用 variant='ghost' 與 pointer-events-none，遵守 daily-dashboard-cards.test.tsx 護欄）。TimelineCard 於可購票景點已填 reservation_code 時保留極簡收合式「比價／加購」微入口供各自購票旅伴展開使用；ContextualAffiliatePill 必以 useOnlineStatus() 確保 SSR 安全與離線隱藏。
 
 - **POI 方案 A 無裁切 Lightbox 隔離與 Deep Research 引文卡片防禦契約 (AD-268)**: POIDetailDrawer.tsx 採用方案 A（max-w-2xl mx-auto + 檔位自適應高度 + 極淡模糊底圖 + 前景 object-contain 零裁切 + Portal Lightbox），必落實與 FullscreenMapModal 的 ESC 鍵事件隔離、關閉後焦點復原與 iPhone 橫向 sm: 安全區 44x44 觸控熱區。DeepResearchCard 整合 <SourceCitation /> 必強制 Array.isArray/typeof/^https?:\/\//i 驗證與 Tailwind v4 靜態編譯亮/暗色類別（border-sky-500/30 dark:border-sky-500/20）；sse-parser.ts 必落實 EOF flush、sanitizeGroundingSources、onThinking(status, engine?) 即時切換深度沙盒徽章與中止時 reader.cancel()。
@@ -23,11 +25,9 @@
 
 - **Mobile Viewport Mini-Bar Auto-Dock**: On mobile screens (< 768px), floating chat dialogs must support docking into a <= 60px mini-bar to preserve underlying map interaction without losing conversation state.
 
-- **5000ms Dismiss Cooldown for Reauth Modal**: When user clicks 'Dismiss (Stay Offline)' in SessionReauthModal, dismissReauthPrompt must set a 5000ms cooldown timestamp to prevent rapid background SWR requests from reopening the modal immediately.
+- **In-Memory Dismiss Suppression & 5000ms Post-Restore Grace for Reauth Modal (AD-228)**: When user clicks 'Dismiss (Stay Offline)' in SessionReauthModal, `dismissReauthPrompt` sets `isReauthDismissedInMemory = true` to suppress modal reopening for the remainder of the page session (with 5000ms `lastDismissedAt` secondary guard and 5000ms `lastRestoredAt` grace window absorbing in-flight 401s after re-anchoring).
 
-- **UX 機能融合與雙軌自癒備援法則 (AD-151)**: 極簡行動端 UI 應避免突兀的孤立重整控制項。在即時長連線（增量廣播）與快照拉取（全量權威）的雙軌架構中，手動重整應無痕依附於使用者既有高頻操作（如點擊通知鈴鐺、下拉手勢），兼顧介面極致留白美感與 100% 狀態自癒備援。
-
-- **UX 機能融合與雙軌自癒備援法則 (INV-UI-024 / Dual-Purpose UI)**: 極簡行動端 UI 應避免突兀的孤立重整控制項。在即時長連線（增量廣播）與快照拉取（全量權威）的雙軌架構中，手動重整應無痕依附於使用者既有高頻操作（如點擊通知鈴鐺、下拉手勢），兼顧介面極致留白美感與 100% 狀態自癒備援。
+- **UX 機能融合與雙軌自癒備援法則 (INV-UI-024 / Dual-Purpose UI; 歷史曾用 AD-151)**: 極簡行動端 UI 應避免突兀的孤立重整控制項。在即時長連線（增量廣播）與快照拉取（全量權威）的雙軌架構中，手動重整應無痕依附於使用者既有高頻操作（如點擊通知鈴鐺、下拉手勢），兼顧介面極致留白美感與 100% 狀態自癒備援。
 
 - **POI 抽屜 2×3 微膠囊雙排矩陣與極限寬度防護法則 (Two-Row Grid Matrix & Viewport Clamping Invariance)**: 底抽二級快捷操作列採用 2 排 × 3 列網格矩陣 (grid grid-cols-3 gap-1.5 sm:gap-2) 常駐 6 顆微卡片；圖示規格統一為 20px (w-5 h-5)，文字標籤嚴格使用精簡雙字短詞 (繁中雙字 / 英文 <=6 字母)；容器與卡片全面配置 min-w-0 與 truncate，並宣告 touch-manipulation 與 onPointerDown stopPropagation，保證 iPhone SE 320px 螢幕下字串零截斷且手勢互不干擾。
 
@@ -56,6 +56,8 @@
 - **Framer Motion 一次性動畫遞增 key 重播**: 鈴鐺動畫以 key={ringCount} 重播，取代布林狀態重設，消除快速連點卡死。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **MapLibre v6.11+ 觸控長按缺 onTouchStart 重置、雙指捏合誤彈抽屜與桌機右鍵雙重觸發陷阱 (FP-170)**: 僅於 onMouseDown 重置 isMoveDetectedRef 會讓手機滑過地圖後永久鎖死長按插針；補 onTouchStart 若未攔截 touches.length > 1 會導致兩指縮放誤開景點抽屜；桌機右鍵按住 >=500ms 若未在 handlePointerStart 排除 button !== 0 則會與原生 onContextMenu 雙重觸發插針。
+
 - **DetailDialog 棄編卡死、清空預約碼彈回、懸空 aria-controls 與清單 mid-flight prop 抹除陷阱 (FP-166)**: DetailDialog 關窗未重設 isEditing 導致重開卡在編輯框且隱藏門票列；useEffect([isEditing]) 無法區分取消與儲存成功，清空 reservation_code 儲存瞬間彈回舊 prop；收合態無條件輸出 aria-controls 指向不存在 DOM；EditableDailyChecklist 未於提交成功推進 lastSyncedItemsPropRef 導致關閉新增表單時被舊 mid-flight prop 抹除剛提交的快選項。
 
 - **Radix onEscapeKeyDown 原生事件簽名誤判與 scrollIntoView 垂直跳頁陷阱 (FP-119)**: @radix-ui/react-dismissable-layer 傳入 onEscapeKeyDown 的參數為原生 KeyboardEvent（不同於 onPointerDownOutside 的 CustomEvent），讀取 e.detail?.originalEvent 恆為 undefined，會導致 IME isComposing 防誤關失效；須直接判斷 e.isComposing。另在長高度 IOSBottomSheet 內對橫向膠囊呼叫 el.scrollIntoView({ inline: 'nearest' }) 會連帶將父層垂直捲動至底部 (scrollTop > 2000px)，必須以 getBoundingClientRect() 僅調整橫向容器 container.scrollLeft。
@@ -64,7 +66,7 @@
 
 - **Sheet/Dialog/ScrollArea/Button 四重水平撐破與 MiniSearch 單字元 OR 假陽性陷阱 (FP-115)**: ActivityEditModal 僅設 overflow-y-auto + truncate、dialog.tsx grid 缺 grid-cols-1、scroll-area.tsx Radix 注入 display: table 及 button.tsx 預設 whitespace-nowrap 共同造成 320px 整頁左右滑動；useLocalGeocode 預設 combineWith: 'OR' 搭配單字元分詞造成搜芬蘭出一蘭拉麵、搜台中出海雲台區、搜 Starbucks 出 Mystays。
 
-- **iOS Safari WebP 靜默 PNG、空 MIME HEIC 破圖與 Node 20 jsdom 8 秒死鎖陷阱 (FP-108)**: 現代 iOS Safari 呼叫 canvas.toBlob('image/webp') 會靜默退回 2-6MB PNG；Windows/Android 選取 .heic 或部分 .jpg 時 file.type 為空字串，致 FileReader 輸出 application/octet-stream 遭後端 400 或傳上 Cloudinary 回 .heic URL 在 Chrome 100% 破圖；Node 20+ jsdom 具 URL.createObjectURL 但無 2D Canvas 實作會使未預檢之壓縮佇列卡死至 8s 逾時。必須以 1x1 探針＋blob.type 驗證、hasCanvas2dSupport() 預檢、SerialTaskSignal 取消訊號與 .heic->.jpg URL 正規化全面防禦。
+- **iOS Safari WebP 靜默 PNG、空 MIME HEIC 破圖與 Node 20+ jsdom 8 秒死鎖陷阱 (FP-108)**: 現代 iOS Safari 呼叫 canvas.toBlob('image/webp') 會靜默退回 2-6MB PNG；Windows/Android 選取 .heic 或部分 .jpg 時 file.type 為空字串，致 FileReader 輸出 application/octet-stream 遭後端 400 或傳上 Cloudinary 回 .heic URL 在 Chrome 100% 破圖；Node 20+ jsdom 具 URL.createObjectURL 但無 2D Canvas 實作會使未預檢之壓縮佇列卡死至 8s 逾時。必須以 1x1 探針＋blob.type 驗證、hasCanvas2dSupport() 預檢、SerialTaskSignal 取消訊號與 .heic->.jpg URL 正規化全面防禦。
 
 - **Radix ScrollArea 僅設 max-h 無固定 height 導致捲動截斷與 JSX 數值 0 渲染陷阱 (FP-100, FP-103)**: Radix UI ScrollArea 在外層僅設 max-h-[...] 而無明確固定 height 時，內層 Viewport height:100% 會退化成 auto，導致無捲動軸且超出部分被外層 overflow-hidden 截斷（實測 20 筆僅剩 4 筆）。動態高度上限清單應改用原生 div 配合 max-h-[...] 與四重軸向鎖定。另 JSX 條件渲染評分數值嚴禁寫 {rating && ...}（0 會印出字元 '0'），須顯式判別 (rating ?? 0) > 0。
 

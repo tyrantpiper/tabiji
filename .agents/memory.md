@@ -26,13 +26,12 @@
 ---
 
 ## 📖 [Core Vocabulary] 全域核心術語
-- **Storage-Transmission Decoupling**: 存儲身分永固（資料庫外鍵不輪換）與傳輸身分時效（30 天 JWT + 單向脫敏）之分離典範。
+- **Storage-Transmission & Dual-Track Decoupling**: 資料身分永固（UUID 內部外鍵永不輪換）、存取憑證獨立可輪換（`tbj_rec_*` 現代引繼碼 + 30 天 JWT）、協同公開層單向脫敏（`mem_*`）。
 - **CI CWD Isolation**: CI 測試目錄切換防斷線，以動態 `REPO_ROOT` 注入確保跨層引用永不失效。
 - **Double-Checked Healing**: 清單二次核驗後 300ms 靜默導正，杜絕誤殺。
 - **Great-Circle Slerp**: 跨天長途城際移動之球面幾何線性插值。
 - **Opaque Response**: Safari 外部圖片快取配額防膨脹與 CORS 穿透。
 - **Deterministic Guard**: 零依賴靜態腳本實施的不可妥協數學級品質門禁。
-- **Dual-Track Credential**: 資料身分永固（UUID 內部主鍵）與存取憑證（`tbj_rec_*` 現代引繼碼）之解耦模型。
 - **Opaque Realtime Signal**: WebSocket 廣播僅傳遞無狀態失效訊號（timestamp），敏感資料一律強制透過鑑權 HTTPS 拉取。
 - **Transit Corridor K-Partitioning**: 跨區高鐵/離島長途移動以物理跳躍與局部密度支撐動態切分多時序空間子群，杜絕中位數坍塌誤殺。
 - **Stateless Authorization Code Fallback**: OAuth 2.1 授權伺服器以記憶體字典 + HMAC-SHA256 Token 雙軌備援，杜絕 Cloud Run 多容器自動擴展時狀態遺失。
@@ -59,4 +58,5 @@
 - **Silent Empty-Search Masking (`FP-154`)**: Cloudflare Worker `errors=0` 可遮蔽 DDG `202` CAPTCHA 78.4% 空搜，稽核必查 `console.warn`；免費搜尋改走官方免卡 API 池（Tavily Bearer + Firecrawl v2 + Exa/Linkup），禁 GAS 同步代理。
 - **CI 3.14 Parity & $O(n)$ JWT Depth Guard (`AD-284/285`)**: `ci.yml` 與 Cloud Run 齊鎖 Python `3.14`；`deps.py` 不單靠 `RecursionError`（3.14 可吞 5,000 層陣列），改於 `jwt.decode` 前做 32 層線性位元組掃描，測試簽章一律 canonical base64url；`.dockerignore` 必排 `tests/`。
 - **Cross-Stack URL Parity & Safe-422 (`AD-286`)**: 進入 `innerHTML` 之外部圖 URL（`cover_image`）必雙端同構驗 `<=2048`/ASCII 空白/`http(s)`/RFC 1123/正規埠/禁混淆 IPv4 與 zone ID，插值全 `escapeHtml()`；`main.py` 自訂 `RequestValidationError` 淨化孤立 surrogate/`NaN`，杜絕 `500` 剝除 CORS。
+- **Physical Versioned Worker & Zero-Patch Removal (`AD-291..294`)**: 4 項未修 CVE 之 `orjson` 全倉永久拔除改用 Python 3.14 標準庫 `json`；MapLibre Worker 採實體版號檔名（禁 `?v=` query 破 Serwist Precache、禁前端直引 `package.json` 洩 6.7KB、剝除懸空 `sourceMappingURL`）；`/go/*` 轉址採字面量 HTTPS origin 派發並封鎖 `params`/`fragment`/query `\`。
 

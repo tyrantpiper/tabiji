@@ -1,13 +1,13 @@
 # 領域知識庫：後端高併發、資料庫與健康架構 (backend_concurrency)
 
-> **所屬領域**: FastAPI, Python 3.11+, Cloudflare D1, Supabase (PostgreSQL), Uvicorn, LinkResolver
+> **所屬領域**: FastAPI, Python 3.14, Cloudflare D1, Supabase (PostgreSQL), Uvicorn, LinkResolver
 
 ## 🏛️ 架構決策 (Decisions)
 - **分潤閘道與查價代理縱深防禦、動態憑證解析與 Aviasales Link 淨化契約 (AD-288)**: backend/routers/affiliate.py 必須以迴圈動態讀取環境變數並跳過空白字串與禁用碼 BANNED_TP_MARKERS={'602410'}（嚴禁硬編碼出站預設，但必保留 agents.py:781-818, 1240-1280 防洩漏黑名單），缺直簽 ID 一律 fail-open 回乾淨目標頁絕不回退未訂閱 c121/c84/c104。redirect_to_partner 必套用 5 輪收斂固定點 unquote（未收斂即 400）、長度上限（target<=512, query<=1024）、路徑阻斷 ? 與 #、雙檢控制字元與 ..、剝除 raw_query 內部參數、Cache-Control: no-store 與 @limiter.limit。travel_data.py 必採 OrderedDict(512) LRU + __reset_travel_data_cache_for_testing() + @limiter.limit + 非 dict/list JSON 防護，Aviasales link 採 5 輪解碼 + posixpath.normpath 強制以 /search/ 開頭且上限 1024 字元；flight_pricing_service.py 遇上游 401/403 必立即短路。
 
 - **無效 Key 快速失敗、並行 geo_task、Overpass 失敗衰減與單行 JSON 摘要遙測契約 (AD-280)**: 確認無效 Gemini API Key（400/401/403）即刻中止串流，阻斷 8.1s 搜尋放大。geo_task 與網頁搜尋並行執行（含外層 asyncio.Task.cancel() 與斷線取消回收），跨輪代名詞錨定 Stage 3 解析結果，排除純營業時間裸 hours 前必先遮罩 24-hour 與時長慣用語，並於 [:1000] 截斷前清除隱形字元。poi_service.py Overpass 單次失敗衰減視窗為 OVERPASS_FAILURE_WINDOW_SEC=600.0（空間快取 TTL 維持 300.0s、熔斷冷卻維持 120.0s）。SYSTEM_PROMPT 不可要求模型呼叫已被後端剝除之伺服端工具；DIAGNOSIS 保留 max_output_tokens=8192；/api/ai/test-key 採 3 模型探針（3.5-flash-lite/3.1-flash-lite/3.6-flash，單模型 3.0s / 總預算 8.5s）且 500 log 脫敏；每筆串流寫 1 行無 PII、無原文、無金鑰 JSON chat_stream_summary；worker.js 空回強制寫 diag console.warn。
 
-- **雙軌 AI 意圖路由 (hybrid / semantic_first)、intent_hint 與 destination_taxonomy 拆表契約 (AD-279)**: destination_taxonomy.py 必須拆表隔離 2 字母 ISO 國碼與歧義英文國名（Turkey/China/Jordan/Georgia），行程標題採結構規則且已知目的地優先 pass-through。UNIFIED_INTENT_REWRITE 合併 Stage 2b 與 Stage 3，Stage 2b 回復 WORKHORSE_ROUTING（單模型 1.2s / 總預算 3.5s）。Stage 2a 注入單行 <active_trip_context>（<=80 字）與淨化 <conversation_history>（最多 4 輪、<=500 字；SPOOFED_USER_TAG_RE 不分大小寫 O(n) 剝除防注入；main.py:2012 輕量路徑 2 輪）。以 ROUTER_MODE=hybrid|semantic_first 雙軌灰度（程式預設 hybrid，線上 00264-wuk 啟用 semantic_first，40 題實測 40/40 100% vs hybrid 82.5% / c22bb96 80.0%），嚴禁刪除舊正則（約 65-82 行），須保留作雙 AI 全掛救援（allow_legacy_rules=True）。前端快捷鈕傳遞 intent_hint 並於手動編輯自動清除（URL 優先於 intent_hint）。
+- **雙軌 AI 意圖路由 (hybrid / semantic_first)、intent_hint 與 destination_taxonomy 拆表契約 (AD-279)**: destination_taxonomy.py 必須拆表隔離 2 字母 ISO 國碼與歧義英文國名（Turkey/China/Jordan/Georgia），行程標題採結構規則且已知目的地優先 pass-through。UNIFIED_INTENT_REWRITE 合併 Stage 2b 與 Stage 3，Stage 2b 回復 WORKHORSE_ROUTING（單模型 1.2s / 總預算 3.5s）。Stage 2a 注入單行 <active_trip_context>（<=80 字）與淨化 <conversation_history>（最多 4 輪、<=500 字；SPOOFED_USER_TAG_RE 不分大小寫 O(n) 剝除防注入；輕量對話歷史截斷路徑 2 輪）。以 ROUTER_MODE=hybrid|semantic_first 雙軌灰度（程式預設 hybrid，線上 00264-wuk 啟用 semantic_first，40 題實測 40/40 100% vs hybrid 82.5% / c22bb96 80.0%），嚴禁刪除舊正則（約 65-82 行），須保留作雙 AI 全掛救援（allow_legacy_rules=True）。前端快捷鈕傳遞 intent_hint 並於手動編輯自動清除（URL 優先於 intent_hint）。
 
 - **Structured Output 地標豐富化與單一事實來源診斷門控契約 (AD-278)**: 廢除 pre-SSE 地標正則，改由 gemini-decision-1 結構化分數（cut-off 0.65，線上實測真地標 0.980 vs 非地標 0.010-0.056）於 post-SSE 觸發豐富化，括號地標採成對外框剝除。DIAGNOSIS_KEYWORDS 嚴禁收錄泛用口語詞（怎麼樣/好不好/幫我看/review），detect_diagnosis_intent() 採 isinstance/空值/500 字元截斷、英文詞邊界負向前瞻、醫療排除與零無界量詞線性 O(n) _DIAGNOSIS_SCOPED_RE。backend/main.py 單一信任 fast_intent == DIAGNOSIS（禁止重複呼叫 detect_diagnosis_intent()），且 raw_user_message 空訊息回退一律使用 is None（嚴禁 or）。
 
@@ -69,7 +69,7 @@
 
 - **免費金鑰 GoogleSearch 原生工具 429 嚴禁計入全域模型熔斷池**: Gemini 免費層呼叫原生 GoogleSearch() 產生的 429 屬於工具附加額度耗盡，非模型運算核心離線。此類錯誤絕不可傳遞至 record_model_error，避免將核心 Gemini 旗艦模型錯誤封鎖 300 秒。
 
-- **Google GenAI Interactions SDK 異常捕獲須相容 compat_errors.APIStatusError**: google-genai==2.16.0 的 client.interactions.* 呼叫拋出的是 google.genai._gaos.lib.compat_errors.APIStatusError（屬性為 status_code），而非 genai_errors.APIError（屬性為 code）。後端異常攔截必須使用雙重元組 (genai_errors.APIError, _compat_errors.APIError)，並透過相容取值器提取 HTTP 狀態碼，避免 400/401/404/429 被誤判為 500。
+- **Google GenAI Interactions SDK 異常捕獲須相容 compat_errors.APIStatusError**: google-genai>=2.16.0（現行 >=3.7.0）的 client.interactions.* 呼叫拋出的是 google.genai._gaos.lib.compat_errors.APIStatusError（屬性為 status_code），而非 genai_errors.APIError（屬性為 code）。後端異常攔截必須使用雙重元組 (genai_errors.APIError, _compat_errors.APIError)，並透過相容取值器提取 HTTP 狀態碼，避免 400/401/404/429 被誤判為 500。
 
 - **公益進度查詢 Fail-Closed 原則與個人隱私去法幣化**: 贊助與公益進度 API 僅回傳百分比與狀態 {available, percentage, month}，絕對禁止包含任何法幣金額欄位以避免使用者誤解。後端拋錯或未啟用時前端自動隱藏且不發起重複請求，骨架屏依實際內容縮小避免 CLS。
 
@@ -121,7 +121,7 @@
 
 - **Destination IANA Timezone Temporal Boundary Invariant**: All multi-day trip temporal boundaries (capsule locks, daily expenses, daily weather) must be evaluated against the destination IANA timezone [00:00:00, 23:59:59] converted to UTC. Never hardcode client or server local offsets.
 
-- **Native Pydantic v2 Rust Serialization Pipeline**: Do not declare default_response_class=ORJSONResponse in FastAPI v0.115+. Rely on native pydantic-core Rust serialization to eliminate double-conversion overhead and suppress deprecation warnings.
+- **Native Pydantic v2 Rust Serialization & Permanent `orjson` Ban (`f53be53`)**: 全倉永久禁止引入 `orjson` 或 `ORJSONResponse`（`orjson==3.13.0` 存在 4 項未修補 Trail of Bits CVE，包含單一 worker 跨請求雜湊碰撞 `CVE-2026-111182`，已由 `test_orjson_removal_sentinel.py` 永久鎖死）。FastAPI 統一使用原生 `pydantic-core` Rust 序列化，手動 JSON 編解碼一律使用 Python 3.14 標準庫 `json`。
 
 - **Application Layer Memory Lookup for Masked Member References**: When an endpoint accepts an opaque or masked reference (e.g. mem_*), it must never query a PostgreSQL UUID column directly. Lookup must be conducted in memory against native ID and masked hash, and mutations must use the native UUID primary key.
 
@@ -136,7 +136,7 @@
 - **台灣地址門牌與景點名稱決定性分離法則 (Deterministic Taiwan Address Separator)**: Google Maps 清單與公開端點獲取之文字，必須以 ADDRESS_POI_PATTERN 邊界正則決定性分離縣市區里路街號與店家名稱，嚴禁將地址前綴混入景點標題。
 
 - **純記憶體存活探針與保活解耦**: /health 端點堅持 0ms 純記憶體計算，不觸發外部 I/O；Supabase 防休眠保活由 Lifespan 獨立背景定時循環守護。
-- **三層健康檢查分流機制**: /health (Liveness, 0ms 純記憶體) vs /health/deep (Readiness, 2.5s 硬熔斷非同步檢查)。
+- **三層健康檢查分流機制**: /health (Liveness, 0ms 純記憶體) vs /health/deep (Readiness, `_DEEP_HEALTH_DB_TIMEOUT_SEC = 3.5`s 硬熔斷非同步檢查)。
 - **後端時間處理時區原子一致性**: 啟動時間與請求計算統一採用 timezone.utc，杜絕 naive/aware 混用 TypeError 崩潰。
 - **AI 座標直出 + 動態 Fallback 雙層保障**: AI 生成行程直出小數點後 4 位經緯度，_safe_geocode 僅對缺失景點補查，省去 80%+ 網路延遲。
 - **母體區域繼承原則**: 行程景點地理編碼以母體目的地中心點為 Proximity Bias，國碼獨立解析注入，避免 country 欄位缺失。
@@ -244,8 +244,6 @@
 - **Supabase select(count=exact) 在測試 Mock 環境回傳物件結構陷阱**: count_res = supabase.table('itineraries').select('id', count='exact').eq('created_by', user_id).execute() 在單元測試 MagicMock 中，count_res.count 回傳 MagicMock 物件而非整數，導致 int >= int 比較拋出 TypeError。修復準則：配額統計取值必須具備防禦性型別防護：raw_count = getattr(count_res, 'count', None); owned_count = raw_count if isinstance(raw_count, int) else len(count_res.data or [])。
 
 - **歷史相容路徑之次級記帳接口未脫敏洩漏陷阱**: 雖然修復了 /api/expenses，但 backend/routers/trips.py 中保留的舊式相容接口 /{trip_id}/expenses 仍直接回傳原始 created_by 與 payer_id。修復準則：敏感憑證脫敏必須對所有路由別名與歷史跨模組端點進行全路徑拓撲掃描，杜絕次級通道洩漏。
-
-- **PostgreSQL RLS 型別比對運算子遺漏陷阱**: 在 Supabase RLS Policy 中撰寫 auth.uid()::text = user_id 時，若 user_id 為 UUID 型別，PostgreSQL 會報 operator does not exist: text = uuid (42883) 阻斷 Migration。修復準則：一律採用 auth.uid()::text = user_id::text 進行雙邊字串歸一化比對。
 
 - **FP-051 (Uvicorn 靜態進程重載陷阱)**: main.py 為了防止 Windows CLOSE_WAIT 關閉了 reload=True。新增 FastAPI 端點後必須手動重啟 Python 進程。
 - **FP-052 (Edge Shield 白名單遺漏)**: 前端直通 D1 的新端點必須同步在 POI_POOL_ENDPOINTS 白名單登記並 wrangler deploy。

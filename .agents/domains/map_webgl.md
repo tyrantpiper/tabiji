@@ -21,27 +21,28 @@
 
 - **In-Card MiniMap Lightweight Tile Rendering**: Chat POI preview cards must use Web Mercator tile URL calculations (https://server.arcgisonline.com/.../15/{y}/{x}) instead of initializing full WebGL MapLibre instances to prevent GPU memory pressure.
 
-- **Explicit maxzoom 12 Bound on Mapterhorn 3D DEM Raster Source**: Mapterhorn GLO-30 DEM elevation slices only exist up to Zoom 12 globally. TileJSON defaults to maxzoom: null which triggers MapLibre's maxzoom 22 default, causing massive 404 tile request storms when camera pitch >= 30 deg. All raster-dem sources using Mapterhorn must explicitly inject maxzoom: 12 to eliminate invalid network fetches and rely on GPU bilinear shader overzooming.
+- **Mapterhorn 3D DEM Maxzoom Coverage Trade-Off (Pending Code Implementation)**: Mapterhorn TileJSON returns `maxzoom: null` (defaulting MapLibre to 22). Live tile probing (`2026-12-14`) confirms Japan now serves z14–z16 (`Tokyo` z12–z16 / `Kyoto` z13–z14 HTTP 200), whereas `Taipei`/`Seoul`/`Bangkok` still return `404` at z13+. Note: `day-map.tsx` & `constants.ts` have NOT yet injected explicit `maxzoom: 12` (open trade-off between silencing TW/KR/TH z13+ 404s vs keeping JP z14–z16 DEM detail; `maplibre-gl@6.22.0` `#9198` prevents trailing 404s from stalling `idle`).
 
 - **Controlled Wave 3 Upgrade for MapLibre GL (^6.22.0) and Standalone Verification Rule**: MapLibre GL has been upgraded from ^6.9.0 to ^6.22.0 (incorporating #9161 empty 3D terrain texture GPU savings, #9207 globe tangent marker fix, and #9223 globe back-face marker occlusion fix). Never blindly bulk-upgrade major map or UI dependencies in Dependabot without standalone sandboxed verification and checking @vis.gl/react-maplibre + style-spec symbol parity.
 
 - **MapLibre 宣告式圖層拓撲優先原則**: JSX 必須依物理由底至頂排列。禁止 beforeId 指向未宣告同級圖層。
-- **CSP Web Worker 同源實體版號檔名管線標準化**: 透過 `frontend/scripts/copy-maplibre-worker.mjs` 讀取 `maplibre-gl/package.json` 版號並輸出實體版號檔名至 `public/maplibre/maplibre-gl-worker-<version>.mjs`（自動清除舊版 worker 並跳過 0-byte `maplibre-gl-shared.mjs`），由共用模組 `frontend/lib/maplibre-worker.ts` 統一呼叫 `setWorkerUrl("/maplibre/maplibre-gl-worker-<version>.mjs")`（嚴禁使用 `?v=` query，避免 Serwist `PrecacheRoute` 離線快取未命中，同時防範 Cloudflare 4h `/sw.js` 快取與 `skipWaiting + clientsClaim` 切換期引發之 `#9268` `_mult` 版本錯配崩潰）。
+- **CSP Web Worker 同源實體版號檔名管線標準化**: 透過 `frontend/scripts/copy-maplibre-worker.mjs` 讀取 `maplibre-gl/package.json` 版號並輸出實體版號檔名至 `public/maplibre/maplibre-gl-worker-<version>.mjs`（自動清除舊版 worker 與 `*.map` 殘留、剝除懸空 `//# sourceMappingURL=...` 防 DevTools 404，並跳過 0-byte `maplibre-gl-shared.mjs`）；版號必於建置期經 `frontend/next.config.mjs` `env.NEXT_PUBLIC_MAPLIBRE_VERSION` 內聯（嚴禁前端直接 `import ... from "maplibre-gl/package.json"` 洩漏整份 6.7KB JSON 至客戶端 chunk），由 `frontend/lib/maplibre-worker.ts` 統一呼叫 `setWorkerUrl("/maplibre/maplibre-gl-worker-<version>.mjs")`（嚴禁使用 `?v=` query，避免 Serwist `PrecacheRoute` 離線快取未命中，同時防範 Cloudflare 4h `/sw.js` 快取與 `skipWaiting + clientsClaim` 切換期引發之 `#9268` `_mult` 版本錯配崩潰）。
 - **WebGL Canvas 與浮動手勢雙向硬體隔離**: 容器使用 transform-gpu will-change-transform，拖曳節點宣告 willChange 動態切換，杜絕主執行緒 Layout Reflow。
 - **景點抽屜容器內錨定原則**: isInternal={true} 模式將抽屜錨定於地圖內部 (absolute bottom-0)，不破壞全域 Header。
 - **大圓航線球面線性插值 (Slerp)**: 跨天長途移動以 geo-multi-day.ts 進行球面插值，色彩池映射天數。
-- **雙套件原子升級鎖**: react-map-gl 與 maplibre-gl 綁定內部 transform 實例，嚴禁獨立升級單一套件。
-- **多日總覽 2D 平面 Mercator 預設守則**: 預設 isGlobe = false，杜絕球面拖曳拉扯。
-- **Globe 投影射線穿透奇異點防禦**: 3D Globe 靠近地平線外圍觸發法向量點積轉負反向滑動，單日地圖同樣 2D 優先。
+- **跨 Major 雙套件相容升級鎖**: 跨主版本（major）升級 `react-map-gl` (`@vis.gl/react-maplibre`) 或 `maplibre-gl` 時必同步驗證相容性；同主版本內 minor/patch 升級（因 `@vis.gl/react-maplibre@8.1.3` 已改用公開 getters 而非已於 MapLibre v6 移除之內部 `map.transform`）可依上條規則於獨立沙盒驗證並核對 `style-spec` 符號後單獨升級（如 `5f442f7` 升級 `maplibre-gl@6.22.0`）。
+- **多日與口袋地圖 2D 平面 Mercator vs 單日／全螢幕 Globe 投影分工守則**: `MultiDayMasterMap`（預設 `isGlobe = false`）與 `PoiPoolMap` 維持 2D Mercator 避免跨城拖曳拉扯；`DayMap` 與 `FullscreenMapModal` 預設 `projection="globe"`，並由 `maplibre-gl@6.22.0`（`#8544`/`#9207`/`#9223`）修復地平線外圍反向拖曳、Globe 過渡懸浮與背面 Marker 穿透問題。
 - **3D 地形拖曳高程凍結與貼地吸附**: DEM 地形啟用時相機暫時凍結，手放開時平滑化消除微幅跳動。
 - **地圖控制膠囊呼吸降敏架構**: 靜止 3 秒進入 25% 晶透幽靈態，觸控或拖曳瞬間喚醒至 100%。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **Turbopack 前端直引 maplibre-gl/package.json 外洩 6.7KB 元資料進瀏覽器 Chunk 陷阱 (FP-169)**: 在前端模組直接 import maplibrePkg from 'maplibre-gl/package.json' 僅取 .version 時，Turbopack 不會 tree-shake JSON 鍵值，會把含 devDependencies 與建置腳本之整份 6.7KB JSON 序列化進瀏覽器 bundle；必於 next.config.mjs 建置期讀出並透過 env.NEXT_PUBLIC_MAPLIBRE_VERSION 內聯純字串。
+
 - **單筆新增景點無條件鎖國自癒覆寫有效跨區座標與短子字串模糊撞名陷阱 (FP-133)**: POST /api/trips/items 未傳 notes/address 且無座標確認旗標，在台北行程加入大阪「北海 -HOKKAI- お初天神店」(34.7024, 135.5002) 時遭 verify_and_heal_itinerary_coords 以 country='TW', strict=True 鎖國重搜，Photon 僅憑「北海」二字模糊撞到台灣新北 (25.0395, 121.4247) 並靜默覆寫原座標。必須同時落實 preserve_coords 保真、外國/跨城文字座標自洽檢核與低相關度短子字串拒寫防線。
 
 - **公用 Photon 漢字 Edit-Distance 跨海誤配、scale 反轉與跨洋 fitBounds 幾內亞灣陷阱 (FP-112)**: 公用 photon.komoot.io 未啟用 zh 語言包，裸查「東京車站」會因 Lucene Fuzziness(AUTO) 改 1 字誤中屏東「東海車站」，裸查「慕尼黑/首爾」遭台灣同名餐廳劫持；location_bias_scale=0.9 實為 90% 全球重要度權重導致台北搜 Starbucks 飛去美日；法國 (350.7°)/美國 (360°)/紐西蘭 (358.4°) 含海外領地之 extent 直接呼叫 MapLibre fitBounds 會使鏡頭退至非洲幾內亞灣 zoom:0，必須經 isUsableMacroExtent (<=45°) 過濾後退回本土質心 flyTo。
 
-- **MapLibre 3D DEM Pitch 404 Cascade from TileJSON Null Maxzoom**: Symptom: Tilting map camera pitch >= 30 deg floods console with GET tiles.mapterhorn.com/{z}/{x}/{y}.webp 404 (Not Found). Cause: TileJSON maxzoom is null, defaulting to 22, while GLO-30 data only exists up to z12. Lesson: Always explicitly specify maxzoom: 12 on raster-dem sources.
+- **MapLibre 3D DEM Pitch 404 Cascade from TileJSON Null Maxzoom**: Symptom: Tilting map camera pitch >= 30 deg in non-high-res regions (e.g. Taipei/Seoul/Bangkok; Japan Tokyo/Kyoto now has z14–z16) floods console with GET tiles.mapterhorn.com/{z}/{x}/{y}.webp 404 (Not Found) because TileJSON `maxzoom` is null (defaulting to 22). Note: `day-map.tsx` still relies on TileJSON (`maplibre-gl@6.22.0` `#9198` prevents trailing 404s from blocking `idle`); set explicit `maxzoom: 12` if silencing regional 404s is prioritized over JP z14–z16 DEM detail.
 
 - **FP-001 (圖形與地圖渲染)**: 雙 WebGL Context (Liquid Glass + MapLibre) 導致 iOS Safari 拋出 WebGL Context Lost 崩潰。改以純 CSS backdrop-blur 交付。
 - **FP-002 (MapLibre 相機排程競爭)**: 連續呼叫 easeTo 與 fitBounds 導致後者掐斷前者。必須在 fitBounds options 顯式注入 bearing: 0, pitch: 0。

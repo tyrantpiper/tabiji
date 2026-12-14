@@ -3,6 +3,10 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **分潤轉址閘道字面量 HTTPS Origin 前綴派發與 params/fragment/Query 反斜線阻斷契約 (AD-294)**: backend/routers/affiliate.py redirect_to_partner 於完成 5 輪固定點 unquote 與 6 主機 ALLOWED_REDIRECT_HOSTS 驗證後，必額外阻斷 parsed_dest.params（;）、parsed_dest.fragment（#）與 query 內反斜線（\），並以各主機硬編碼字面量 HTTPS origin 常數（'https://<host>/' + suffix）重組 302 目標，同時達執行期縱深防禦與 CodeQL py/url-redirection 零污染流結案。
+
+- **分波可控依賴升級、CI Node 24、React Compiler 鎖定與上游 Repo Advisory 巡檢契約 (AD-291/AD-295)**: 大型依賴升級必採分波隔離（Wave 1+2 基礎設施先對齊 CI Node 24 與 Vercel、保留 eslint-plugin-react-hooks@7.0.1 override 護 React Compiler、留守有回歸風險的 tailwind-merge/maplibre-gl 獨立驗證）；傳遞依賴修復禁全域 override minimatch 至 ^11（須保留 eslint@9 CJS minimatch@3.1.5）且禁盲跑 npm audit fix（會降版 tailwindcss@4.3.5）。資安稽核不可僅看 GitHub Global Advisory DB / Dependabot（存在同步滯後），必交叉查核上游 repo-level advisories；任何無修補 CVE 套件（如 orjson==3.13.0）一律徹底拔除並寫 Sentinel 測試永久禁引。
+
 - **Travelpayouts 點號 SubID、驗證後 TRS 與 openExternalLink 嚴格白名單 Referer 契約 (AD-287/AD-288)**: Travelpayouts tp.media/r 連結必以點號格式 marker={MARKER}.{SUB_ID} 傳遞版位歸因（可雙帶 &sub_id=），trs 僅接受經實測 302 驗證之 /^\d{1,12}$/ 數字否則省略；未訂閱方案如 12Go 預設由 NEXT_PUBLIC_TP_12GO_ENABLED 控制關閉。frontend/lib/utils.ts openExternalLink() 必具 typeof window/document SSR 雙守衛、阻擋控制字元、以 /^https?:\/\/[^/\\]/i 與 new URL() 強制使用 parsed.href，且僅對 https: 無 userinfo/port 之精確白名單主機在 allowOriginReferrer=true 時省略 noreferrer（永保 noopener，iOS <a> 顯式設 referrerPolicy='strict-origin-when-cross-origin'）。
 
 - **cover_image 前後端同構 URL 驗證、PDF DOM 轉義與 RFC-8259 安全 422 異常處理契約 (AD-286)**: 寫入 DB 且可能進入 DOM innerHTML 之外部圖片 URL（如 itineraries.cover_image）必採前後端同構守衛（models/base.py validate_cover_image_url + routers/trips.py _resolve_validated_cover_image 前置於地理編碼 I/O + frontend/lib/pdf-generator.ts sanitizePdfImageUrl）：掃描前 O(1) 檢查原始長度 <=2048、僅修剪 ASCII 空白 (0x20)、拒收控制字元/C1/孤立 UTF-16 surrogate/BOM (\ufeff)/Unicode 空白/內部空白/引號角括號反斜線/userinfo @/主機 % 編碼/IDNA2003 隱形字元 (\u00ad,\u200b-\u200d)、僅允 http(s)://、正規埠 1..65535（禁 :0/空埠/前導零）、至多 1 個 ASCII 尾點（禁多重尾點與全形句點）、禁 IPv6 zone ID (%) 與 IP 尾點、禁純數字或十六進位 DNS 尾標籤與混淆 IPv4（整數/十六進位/八進位/簡寫）。pdf-generator.ts 所有 innerHTML 插值必經 escapeHtml()（含 safeCoverImage 與 dayData.day），查表必用 Object.prototype.hasOwnProperty.call。backend/main.py 必註冊自訂 RequestValidationError handler（_sanitize_validation_value 深度上限 32，替換孤立 surrogate 與非 UTF-8 bytes、轉字串 NaN/Infinity），確保一律回傳合法 UTF-8 HTTP 422 且保留 CORS 與安全標頭。
@@ -19,7 +23,7 @@
 
 - **GitHub CLI (gh) 確定性資安閉環與告警分流治理準則 (AD-272)**: 查核 GitHub Actions / CodeQL / Secret Scanning / Dependabot 優先透過本機 gh CLI 直連 API 以消除截圖盲區與 Low/Note 遺漏。所有告警必須採四段閉環：(1) 真實缺陷實修並驗證 CodeQL 自動轉 Fixed；(2) 以 Mantis Block G 雙面單測確保零功能退化；(3) 僅對實證安全或純測試檔項目依精確理由（false positive / won't fix / used in tests）附實證說明關閉；(4) 建置期 Dependabot 須先 npm audit fix --dry-run 審核依賴樹，避免降版相依套件，並同步更新 security-coverage-ledger.json 維持數學守恆。
 
-- **RFC 1035/1123 嚴格主機驗證、OAuth/Discovery 零投毒、SSE 脫敏與 CI 唯讀權限契約 (AD-270)**: mcp.py TRUSTED_REDIRECT_DOMAINS 嚴禁萬用 vercel.app 與 googleusercontent.com，必精確鎖定 travel-pwa-five.vercel.app、專案預覽正則 ^travel-[a-z0-9-]+-tyrantpipers-projects\.vercel\.app$、oauth-redirect.googleusercontent.com、oauth-redirect-sandbox.googleusercontent.com 與既有 AI 平台白名單；所有主機名驗證必符合 RFC 1035/1123 標籤語法（<=253、禁前導點/雙點/首尾連字號/username/password/反斜線/控制字元/前導零埠號/生產 testserver）。get_public_base_url 嚴驗 host 與 forwarded_proto in {'http','https'}（非本機強制 https），未知 Host 回退常數 https://www.tabijiapp.com。url_safety.py 以共用 _validate_and_parse_host() 攔截 Authority 空白與畸形埠號；main.py SSE event: error (L2329/L2364) 與 /api/ai/test-key 一律吐安全常數（保留 401 API_KEY_INVALID 與伺服端 logger.warning）；.github/workflows/ci.yml 頂層必宣告 permissions: contents: read。
+- **RFC 1035/1123 嚴格主機驗證、OAuth/Discovery 零投毒、SSE 脫敏與 CI 唯讀權限契約 (AD-270)**: mcp.py TRUSTED_REDIRECT_DOMAINS 嚴禁萬用 vercel.app 與 googleusercontent.com，必精確鎖定 travel-pwa-five.vercel.app、專案預覽正則 ^travel-[a-z0-9-]+-tyrantpipers-projects\.vercel\.app$、oauth-redirect.googleusercontent.com、oauth-redirect-sandbox.googleusercontent.com 與既有 AI 平台白名單；所有主機名驗證必符合 RFC 1035/1123 標籤語法（<=253、禁前導點/雙點/首尾連字號/username/password/反斜線/控制字元/前導零埠號/生產 testserver）。get_public_base_url 嚴驗 host 與 forwarded_proto in {'http','https'}（非本機強制 https），未知 Host 回退常數 https://www.tabijiapp.com。url_safety.py 以共用 _validate_and_parse_host() 攔截 Authority 空白與畸形埠號；main.py SSE event: error 例外回退路徑與 /api/ai/test-key 一律吐安全常數（保留 401 API_KEY_INVALID 與伺服端 logger.warning）；.github/workflows/ci.yml 頂層必宣告 permissions: contents: read。
 
 - **五雲安全邊界預設拒絕、Vault HMAC 推播閉環與 IP-Only 公開限流契約 (AD-262)**: 全前端 0 處直連 PostgREST 之資料表（如 public.push_subscriptions）一律採 REVOKE ALL FROM PUBLIC, anon, authenticated Default-Deny 並刪除可偽造 x-user-id 標頭之 RLS 與前端死碼；Supabase 推播 Edge Functions（notify-event、notify-countdown）必以獨立 notify_webhook_secret 實作 Vault HMAC-SHA256 + 300s 防重放，拔除 webhook_cleanup_cloudinary() 殘留 ELSE 明文 Bearer 回退並對 ryan_travel/spots 補齊跨列 GIN 引用計數保護。Cloud Run 強制 ENV=production（deps.py 先驗 is_prod 再判 supabase_key，生產關閉 /docs、/redoc、/openapi.json）且禁止任何 detail=str(e) 外洩；高流量公開代理（/api/route、/api/poi/enrich、/api/poi/nearby）必用純 IP get_public_ip_rate_limit_key 杜絕偽造 X-Gemini-API-Key 繞過；search-proxy 採 Fail-Closed 雙標頭 SHA-256 + timingSafeEqual；Vercel next.config.mjs 採靜態 async headers() + CSP-Report-Only（PPR 下嚴禁 Nonce CSP，worker-src 'self' 配合 MapLibre 同源靜態 Worker，/splash-preview 生產回 notFound()）。
 
@@ -35,7 +39,7 @@
 
 - **前端 Worktree 沙盒建置降級與雙層 i18n/Sentinel 契約對齊守則 (AD-237)**: Security Sentinel adversarial_team.py (--mode duel) 僅內建 pytest 而不支援 Vitest；前端變更於隔離 Git Worktree（frontend/node_modules NTFS Junction）須手動執行 Vitest Red->Green PoC + npx next build --webpack（Turbopack 不相容指向根目錄外之 NTFS Junction），套用 Live 後再補跑預設 Turbopack npx next build 與 --start_line/--end_line 切片之 runner.py --mode fast。同時須守衛 remaining.ts 與 legacy translations.ts 雙語對稱，並於 landing_recovery_placeholder 保留 tbj_rec_xxxxxxxx_ 相容現有正則測試。
 
-- **CI 單元測試零即時外網社群依賴與非同步 DOM 查詢不變量 (INV-CI-TEST-DETERMINISM-01)**: 所有單元測試（Vitest 與 Pytest）嚴禁在未經 mock 的狀態下直連外部防爬蟲社群網站（應使用 httpx.Response mock 夾具驗證解析與降級邏輯）；前端 RTL 對非同步請求後的 DOM 更新必須使用 async findBy* / waitFor 查詢。另於整理提交前若因本機 predev 觸發 build-sw.mjs 僅更新 public/sw.js 之 HEAD short SHA，應還原該非程式碼建置雜訊後再送出。
+- **CI 單元測試零即時外網社群依賴與非同步 DOM 查詢不變量 (INV-CI-TEST-DETERMINISM-01)**: 所有單元測試（Vitest 與 Pytest）嚴禁在未經 mock 的狀態下直連外部防爬蟲社群網站（應使用 httpx.Response mock 夾具驗證解析與降級邏輯）；前端 RTL 對非同步請求後的 DOM 更新必須使用 async findBy* / waitFor 查詢。另於整理提交前若因本機 predev 觸發 build-sw.mjs 僅更新 public/sw.js 之 HEAD short SHA，應還原該非程式碼建置雜訊後再送出（但若實際異動 sw.ts / sw-routing.ts 或預快取資產檔名則必同步重建並提交）。
 
 - **安全稽核前必先完成線上五端真實拓撲 Grounding**: 啟動跨模組資安審計與修復前，必須優先以實測驗證 Vercel、Google Cloud Run、Cloudflare Workers/D1、Cloudinary 與 Supabase 線上現況與日誌，嚴禁僅憑離線臆測驅動跨檔案大改；Cloud Run 日誌對無效測試路徑 /api/cloudinary-test 回傳 HTTP 404 屬正常未命中行為。
 
@@ -49,7 +53,7 @@
 
 - **Transport-Level Request Hook Pre-Wire SSRF Guard**: Outbound HTTP clients (httpx.AsyncClient) must enforce SSRF defense at the transport layer using event_hooks={'request': [_enforce_request_ssrf_safety]} rather than response hooks. The request hook inspects the fully resolved canonical URL before socket connection across both initial requests and intermediate 302 redirects, validating all socket.getaddrinfo IP addresses against loopback (127/8), private (10/8, 172.16/12, 192.168/16), cloud metadata (169.254/16), CGNAT (100.64/10), and IPv6 special ranges.
 
-- **Affiliate Gateway Open Redirect Defense & Parameter Preservation**: Redirect gateway endpoints (/go/klook, /go/kkday) must enforce strict whitelist regex on destination domain (tp.media) and sanitize against leading double-slash (//) or backslash (\) bypasses while cleanly forwarding affiliate campaign and deep link tracking query parameters.
+- **Affiliate Gateway Open Redirect Defense & Literal HTTPS Origin Dispatch (`AD-288`, `d86e4ce`, `2d4ce6c`)**: `/go/{partner}` 轉址閘道必須在 `ALLOWED_REDIRECT_HOSTS` 6 主機白名單與 5 輪收斂 `unquote` 之外，額外封鎖 `params`（`;`）、`fragment`（`#`）、query 反斜線（`\`）、解碼後 `@` 與 `..`，並以字面量常數 HTTPS origin 前綴派發（`"https://<host>/" + suffix`）徹底消除 CodeQL `py/url-redirection` 污染流。
 
 - **Reverse Proxy Fetch Redirect Manual Invariant**: Cloudflare Workers acting as reverse proxies MUST set redirect: 'manual' when fetching upstream origins. Allowing the proxy to follow redirects server-side intercepts OAuth authorization code 302 responses, forfeits user browser cookies, and induces Google anti-bot redirect loops.
 
@@ -99,35 +103,34 @@
 
 - **CI 工作目錄隔離與測試跨根路徑解析法則 (CI CWD Isolation & Cross-Root Import Invariance)**: 當測試檔案（如 `backend/tests/`）需要引用專案根目錄的腳本（如 `scripts/`）時，嚴禁假定執行環境當前工作目錄為專案根目錄（因為 CI 通常會執行 `cd backend && pytest`）。測試檔頭必須顯式注入動態路徑 `REPO_ROOT = Path(__file__).resolve().parent.parent.parent; sys.path.insert(0, str(REPO_ROOT))`，且 `backend/pytest.ini` 必須設定 `pythonpath = . ..`，徹底杜絕 CI 中的 `ModuleNotFoundError`。
 
-- **1Password 式私鑰存儲與動態傳輸身分解耦法則 (Storage Identity vs Transmission Identity Invariance)**: 在關聯式資料庫中，使用者 UUID 作為跨表外鍵（Foreign Key）具有物理不可變性，嚴禁為了「時效性」在資料庫層級輪換 Primary Key（會引發災難級資料庫改寫）；正確典範是將資料庫 UUID 定義為 1Password 私密引繼碼（永久存於客戶端 LocalStorage），傳輸層疊加 30 天密碼學 JWT，協同端點伺服端單向脫敏為 `mem_sha256(uid + trip_id)[:10]`，徹底達成「存儲層永固、傳輸層時效、公開層脫敏」。
+- **存儲身分永固、可輪換引繼碼與動態傳輸身分解耦法則 (Storage Identity vs Transmission Identity Invariance)**: 在關聯式資料庫中，使用者 UUID 作為跨表外鍵（Foreign Key）具有物理不可變性，嚴禁為了「時效性」在資料庫層級輪換 Primary Key（會引發災難級資料庫改寫）；現代雙軌典範為「資料庫 UUID 僅作內部永固主鍵、高熵可輪換 `tbj_rec_*` 作存取引繼碼（見上條 Dual-Track Credential）、傳輸層疊加 30 天密碼學 JWT、協同端點伺服端單向脫敏為 `mem_sha256(uid + trip_id)[:10]`」，達成存儲、憑證、傳輸與公開四層分離。
 
 - **奧坎剃刀與資料庫歷史測試垃圾物理清理法則 (Occam's Razor vs Premature Abstraction Invariance)**: 當資料庫發現大量重複範例資料時，應先進行法醫學溯源。若為歷史一次性爬蟲/測試累積，且範本資料已硬編碼於記憶體中，嚴禁過早抽象引入複雜的「單一範本 + Fork on Edit + 唯讀狀態機」等分散式複雜度。直接執行安全備份與分批清理，維持無狀態的記憶體生成器，達到「零代碼修改、零架構回歸」的最高工程境界。
 
 - **Strict CHUNK_SIZE=50 for PostgREST Dynamic IN Queries**: All batch queries and deletions taking dynamic lists of UUIDs must partition requests using CHUNK_SIZE <= 50 to prevent HTTP 414 URI Too Long errors in Supabase PostgREST.
 
-- **痛點根治的四層防禦縱深法則 (AD-151)**: 面對工程中反覆發生的環境與中繼檔案痛點（如暫存檔洩漏、未列管檔案殘留），禁止單純手動刪除；必須同時建立「規格庫正規歸檔、.gitignore 永久忽略、push.md Root Hygiene Gate 硬阻斷、test_*_sentinel.py 單元測試固化」四道縱深防線，達成物理級杜絕。
+- **痛點根治的四層防禦縱深法則 (INV-DEVOPS-018 / Defense in Depth; 歷史曾用 AD-151)**: 面對工程中反覆發生的環境與中繼檔案痛點（如暫存檔洩漏、未列管檔案殘留），禁止單純手動刪除；必須同時建立「規格庫正規歸檔、.gitignore 永久忽略、push.md Root Hygiene Gate 硬阻斷、test_*_sentinel.py 單元測試固化」四道縱深防線，達成物理級杜絕。
 
-- **痛點根治的四層防禦縱深法則 (INV-DEVOPS-018 / Defense in Depth)**: 面對工程中反覆發生的環境與中繼檔案痛點（如暫存檔洩漏、未列管檔案殘留），禁止單純手動刪除；必須同時建立「規格庫正規歸檔、.gitignore 永久忽略、push.md Root Hygiene Gate 硬阻斷、test_*_sentinel.py 單元測試固化」四道縱深防線，達成物理級杜絕。
-
-- **Windows Subprocess 命令列衛生與長度防呆法則 (Windows Subprocess Hygiene Invariance)**: 在 Windows 平台調度外部 CLI 程序 (如 agy.exe) 時，傳入命令列長度受 32,767 字元系統硬限制。Harness 傳參時必須在代碼提取端實施 [:6000] 長度防衛或強制指定 start_line 與 end_line 切片，防止 WinError 206 (檔名或副檔名太長) 崩潰。
+- **Windows Subprocess 命令列衛生與長度防呆法則 (Windows Subprocess Hygiene Invariance)**: 在 Windows 平台調度外部 CLI 程序 (如 agy.exe) 時，傳入命令列長度受 32,767 字元系統硬限制。Harness 與候選清單傳參時必須在代碼提取端實施 [:6000] 長度防衛並強制指定 start_line 與 end_line 切片，嚴禁嵌入未切片大型原始檔，防止 WinError 206 (檔名或副檔名太長) 崩潰。
 
 - **靜態 AST/正則哨兵多行與修飾詞容錯法則 (Sentinel Multiline & Regex Tolerance Invariance)**: CI/CD 靜態安全分析器比對 SQL DDL 時，嚴禁使用單行 .* 與硬編碼角色鄰接。必須統一採用 [\s\S]*? 穿透多行排版，以 [^;]* 容納逗號分隔的角色任意排列，並對 ALTER TABLE 注入 (?:IF\s+EXISTS\s+)?(?:ONLY\s+)? 修飾詞容錯，杜絕 CI 假陽性 (False Positive) 阻斷正常交付管線。
 
-- **Windows CLI 命令列長度防禦法則 (Windows CLI Character Limit Defense)**: 所有調度外部子行程 CLI（如 agy.exe）的維護腳本與 candidates 清單，必須嚴格宣告 start_line/end_line 進行片段切片，嚴禁將未經切片的大型原始檔直接嵌入 -p 參數，防止 Windows WinError 206 溢位崩潰。
+- **記憶 3-Tier 微核心與領域按需載入原則 (3-Tier Sharded Memory Routing)**: memory.md 必須保持精簡微核心憲法（嚴格 <80 行預算，對齊 `scripts/auto_dream.py`），包含領域路由表與全域詞彙；具體決策按業務維度下放至 .agents/domains/*.md，透過 AGENTS.md 路由指引按需延遲載入，嚴禁重構為單體大檔案。
 
-- **記憶 3-Tier 微核心與領域按需載入原則 (3-Tier Sharded Memory Routing)**: memory.md 必須保持 <50 行微核心憲法，包含領域路由表與全域詞彙；具體決策按業務維度下放至 .agents/domains/*.md，透過 AGENTS.md 路由指引按需延遲載入，嚴禁重構為單體大檔案。
-
-- **Cloudflare 式台帳數學守恆與非多態硬驗證守則 (Deterministic Security Ledger Invariance)**: 資安覆蓋帳本必須受 validate_security_ledger.py 靜態守護：所有 targets 必須唯一使用 id 鍵，嚴禁 target_id 多態殘留；統計總數必須嚴格滿足 total_targets == audited_targets == (verified + remediated + dismissed) 數學守恆。
+- **Cloudflare 式台帳數學守恆與非多態硬驗證守則 (Deterministic Security Ledger Invariance)**: 資安覆蓋帳本必須受 validate_security_ledger.py 靜態守護：所有 targets 必須唯一使用 id 鍵，嚴禁 target_id 多態殘留，並強制 ID 唯一性、狀態白名單與統計總數 `total_targets == audited_targets == (verified + remediated + dismissed)` 數學守恆。
 
 - **PowerShell 確定性熔斷守門架構**: 嚴禁依賴非熔斷的 ; 或無效的 &&。所有守門腳本必須明確宣告 if ($LASTEXITCODE -ne 0) { exit 1 }。
 - **雙模 AST/正則防禦架構**: JSX 樹狀結構複雜樣式反模式採 AST 節點鎖定搭配正則約束，兼顧精確度與零偽陽性。
 - **三重活體驗收防線**: 編譯鏈更新時串聯 npm audit, vitest 與 next build 進行真實驗收。
 - **overrides 原地安全合併原則**: package.json 依賴覆蓋採增量原地合併，保留既有修復。
 - **Security Sentinel 物理沙盒證偽驗收**: 透過 runner.py 調度獨立 agy.exe -p --sandbox 進行無提示詞污染的對抗審查；推行 In-Memory PoC 標準。
-- **Cloudflare 確定性台帳硬核驗證**: validate_security_ledger.py 靜態硬驗證 ID 唯一性、無 target_id 多態殘留、狀態白名單與數學守恆。
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **CodeQL py/url-redirection 驗證後原 URL 污點殘留與 tailwind-merge@3.7.1 #761 破壞性回歸陷阱 (FP-171)**: 即使驗證 urlparse().hostname 屬白名單，回傳原字串仍會觸發 CodeQL py/url-redirection（#181），須改以字面量常數 HTTPS origin 前綴派發重組目標；另 tailwind-merge@3.7.1（PR #761）曾停止字級覆寫 leading-* 破壞 88 處 leading-none（直至 3.7.2 PR #769 回滾），套件升級必查上游 PR 與類別回歸。
+
+- **GitHub Global Advisory DB 滯後盲區：未同步 4 項 orjson CVE 與 11 項前端漏洞陷阱 (FP-167)**: Dependabot 顯示 0 open 不代表零已知漏洞：上游 repo-level advisory 與未審查揭露（如 orjson==3.13.0 4 項 Trail of Bits CVE 與 11 項前端傳遞套件漏洞）存在同步延遲，深度升級與資安盤點必主動核查上游 advisory 與 lockfile。
+
 - **Travelpayouts 未訂閱方案 HTTP 400、獨立 sub_id 遭吞、禁用碼 602410 與無寬限期輪換陷阱 (FP-163)**: 帳號 724189 未訂閱 c44/1764 (12Go)、c121/3778 (Trip.com)、c84/3650 (Booking)、c104/2854 (Agoda)、p=4552 (EKTA)，直連皆回 HTTP 400；tp.media/r 僅傳 &sub_id= 會在轉址後遺失，必用點號 marker.sub_id；無效 trs 引發全站 400；602410 遭 403 Banned 且藏於 4 處出站預設（須保留 agents.py 防洩漏黑名單）；Travelpayouts Master Key 輪換無寬限期，必先備妥純 UTF-8 無 CRLF 指令再按 Update token，且銷毀公開倉儲曾外洩之 v1。
 
 - **台帳誤標 SECURE 掩蓋 Stored DOM XSS 與 WHATWG new URL() vs Python urlparse 規格分裂陷阱 (FP-161)**: 複核 Dependabot dompurify 不可達告警時順查 pdf-generator.ts:163，揭露 TripList.tsx:pdf_and_batch_selection 與 base.py:cover_contracts 雖於台帳標記 SECURE，實際 cover_image 全鏈路 0 驗證直拼 innerHTML 構成 Stored DOM XSS（可竊取 localStorage 永久引繼碼）。同時 WHATWG new URL() 與 Python urlparse/ipaddress/idna 存在 IPv6 zone ID、貪婪尾點剝除、:0/前導零埠、混淆 IPv4、主機 %2e 解碼、IDNA2003 吞 \u200d 與 .trim() 剝 Unicode 空白/BOM 等分裂，跨棧 URL 守衛必做雙端差異化 fuzzing。
@@ -194,7 +197,7 @@
 
 - **Windows Python newline='\r\n' Double Carriage Return (\r\r\n) Binary Classification Trap (FP-36)**: Passing newline='\r\n' to open() while writing '\r\n' translates '\n' into '\r\n', producing '\r\r\n' (lone CR). Git classifies files containing lone CR as w/-text (binary), disabling core.autocrlf and causing git diff to flag the entire file as deleted. Always normalize CRLF via raw bytes: raw.replace(b'\r\r\n', b'\r\n').replace(b'\r\n', b'\n').replace(b'\n', b'\r\n').
 
-- **Windows PowerShell Subprocess CLI Character Overflow Trap**: Passing entire multi-line source files into agy.exe CLI arguments exceeds Windows command buffer limits; candidates must be sliced with line numbers.
+- **Windows PowerShell Subprocess / CreateProcess CLI Character Overflow Trap (WinError 206)**: 在 Windows 平台使用 `asyncio.create_subprocess_exec` 傳遞未切片大型原始檔（60,000+ 字元）至 `agy.exe` `-p={prompt}` 參數會超出 32,767 字元系統命令列緩衝上限，觸發 `[WinError 206]` 造成子代理人崩潰；候選目標必帶 `start_line`/`end_line` 精確切片或 `<= 6000` 字元截斷。
 
 - **Blind 400 Rejection Inducing Authentication Deadlock Trap**: Strictly rejecting legacy identifiers after account upgrade prevents legitimate legacy devices from receiving sessions or accessing the vault.
 
@@ -206,15 +209,11 @@
 
 - **Landing Page Form Regex Desynchronization Trap**: Updating backend credential formats without updating frontend landing page form validation regex blocks users at the submission gate. Always synchronize credential formats across the entire chain.
 
-- **CI Test Dependency Omission Trap**: Assuming dependencies are available in CI because they exist in local dev causes CI collection aborts. Always declare test dependencies in requirements-test.txt and guard optional imports.
+- **CI Test Dependency Omission Trap**: Assuming dependencies are available in CI because they exist in local dev causes CI collection aborts. Always declare test dependencies in `backend/requirements.txt` and guard optional imports.
 
 - **Stale Test Database Flag Masking Temporal Guard Regressions**: Historical test records with pre-set boolean flags bypass temporal guard verification in production previews. Always verify and reset state before E2E telemetry.
 
 - **Windows Console CP950 Output Encoding Trap**: Python CLI scripts on Windows PowerShell fail with UnicodeEncodeError when emitting UTF-8 emojis. Always reconfigure sys.stdout and sys.stderr with encoding='utf-8'.
-
-- **Windows CreateProcess 命令列長度溢位陷阱 - WinError 206**: 在 Windows 平台使用 asyncio.create_subprocess_exec 傳遞包含未切片代碼字串（60,000+ 字元）之 -p={prompt} 參數給 agy.exe 時，系統拋出 [WinError 206] 檔名或副檔名太長，造成子代理人崩潰。修復準則：外部 Subprocess 調度必須對傳入的代碼片段實施精確行範圍切片或預設上限截斷（如 <= 6000 字元），防止 OS 層級命令列長度溢位。
-
-- **CI 靜態正則缺 re.DOTALL 與角色排列硬編碼誤報陷阱**: CI 靜態掃描測試使用 .* 且寫死 TO (authenticated|service_role)，導致合法的多行 SQL 與 TO anon, authenticated; 被判為未授權，CI 假陽性阻斷。修復準則：靜態代碼分析器正則必須使用 [\s\S]*? 穿透跨行換行符，並以 [^;]* 支援逗號分隔的任意角色排列順序。
 
 - **FP-062 (CI 靜態正則缺 re.DOTALL 與角色排列硬編碼誤報陷阱)**: CI 靜態掃描測試使用 .* 且寫死 TO (authenticated|service_role)，導致合法的多行 SQL 與 TO anon, authenticated; 被判為未授權，CI 假陽性阻斷。修復準則：靜態代碼分析器正則必須使用 [\s\S]*? 穿透跨行換行符，並以 [^;]* 支援逗號分隔的任意角色排列順序。
 
