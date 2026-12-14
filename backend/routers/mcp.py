@@ -14,6 +14,7 @@ Provides:
 
 import os
 import re
+import json
 import uuid
 import logging
 import urllib.parse
@@ -307,51 +308,7 @@ def extract_valid_user_id(raw_client_id: str) -> Optional[str]:
             pass
     return None
 
-def calculate_trip_days(trip: Dict[str, Any]) -> int:
-    """計算行程總天數 (綜合比較日期跨度、daily_locations 筆數與 total_days)"""
-    date_span = 0
-    start = trip.get("start_date")
-    end = trip.get("end_date")
-    if start and end:
-        try:
-            from datetime import date
-            d1 = date.fromisoformat(str(start).split("T")[0])
-            d2 = date.fromisoformat(str(end).split("T")[0])
-            delta = (d2 - d1).days + 1
-            if delta > 0:
-                date_span = delta
-        except Exception:
-            pass
-
-    daily_locations_count = 0
-    content = trip.get("content")
-    if isinstance(content, str):
-        try:
-            import json
-            content = json.loads(content)
-        except Exception:
-            content = {}
-    if isinstance(content, dict):
-        daily_locs = content.get("daily_locations")
-        if isinstance(daily_locs, dict):
-            daily_locations_count = len(daily_locs)
-            try:
-                max_key = max([int(k) for k in daily_locs.keys() if str(k).isdigit()] or [0])
-                daily_locations_count = max(daily_locations_count, max_key)
-            except Exception:
-                pass
-        elif isinstance(daily_locs, list):
-            daily_locations_count = len(daily_locs)
-
-    total_days = 0
-    try:
-        raw_td = trip.get("total_days")
-        if raw_td is not None:
-            total_days = int(raw_td)
-    except (ValueError, TypeError):
-        pass
-
-    return max(date_span, daily_locations_count, total_days, 1)
+from utils.helpers import calculate_trip_days, MAX_TRIP_DAYS, parse_trip_date_span  # noqa: E402 (preserved export for MCP & tests)
 
 def sanitize_coordinates(lat: Any, lng: Any) -> tuple[Optional[float], Optional[float]]:
     """驗證並過濾經緯度座標，防範 AI 幻覺、超出物理邊界與 Null Island (0, 0)"""
@@ -1039,10 +996,16 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
                 "result": format_mcp_tool_result("無效的景點識別碼 (item_id 必須為合法的 UUID 格式)", is_error=True)
             }
 
-        day_idx = args.get("day_index", 1)
+        raw_day_idx = args.get("day_index", 1)
+        if isinstance(raw_day_idx, bool):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": format_mcp_tool_result("天數錯誤：天數必須為正整數", is_error=True)
+            }
         try:
-            day_idx = int(day_idx)
-        except (ValueError, TypeError):
+            day_idx = int(raw_day_idx)
+        except (ValueError, TypeError, OverflowError):
             day_idx = 1
 
         raw_action = str(args.get("action") or "add").lower().strip()
@@ -1105,7 +1068,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
                     "result": format_mcp_tool_result("權限不足：您無權修改他人行程", is_error=True)
                 }
 
-        # 天數邊界守衛 (若有明確日期或景點資料，防範超出上限之孤兒節點)
+        # 天數邊界守衛 (若有明確日期或景點資料，防範超出上限之孤兒節點；草稿行程亦硬鎖 MAX_TRIP_DAYS)
         if day_idx < 1:
             return {
                 "jsonrpc": "2.0",
@@ -1114,16 +1077,51 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
             }
 
         t_days = calculate_trip_days(trip)
+        raw_content = trip.get("content")
+        parsed_content = raw_content
+        if isinstance(raw_content, str):
+            try:
+                parsed_content = json.loads(raw_content)
+            except Exception:
+                parsed_content = {}
+        daily_locs = None
+        if isinstance(parsed_content, dict) and parsed_content.get("daily_locations") is not None:
+            daily_locs = parsed_content.get("daily_locations")
+        elif trip.get("daily_locations") is not None:
+            daily_locs = trip.get("daily_locations")
+        has_daily_locations = (
+            (
+                isinstance(daily_locs, dict)
+                and any(
+                    str(k).strip().isascii() and str(k).strip().isdigit() and int(str(k).strip()) >= 1
+                    for k in daily_locs.keys()
+                )
+            )
+            or (isinstance(daily_locs, list) and len(daily_locs) > 0)
+        )
+        raw_total_days = trip.get("total_days")
+        has_explicit_total_days = False
+        if raw_total_days is not None and not isinstance(raw_total_days, bool):
+            try:
+                has_explicit_total_days = int(raw_total_days) >= 1
+            except (ValueError, TypeError):
+                has_explicit_total_days = False
         has_explicit_days = (
-            bool(trip.get("start_date") and trip.get("end_date")) or 
-            bool(isinstance(trip.get("content"), dict) and trip["content"].get("daily_locations")) or
-            (trip.get("total_days") is not None)
+            (parse_trip_date_span(trip) > 0) or
+            has_daily_locations or
+            has_explicit_total_days
         )
         if has_explicit_days and t_days > 0 and day_idx > t_days:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": format_mcp_tool_result(f"天數錯誤：該行程共 {t_days} 天，無法操作第 {day_idx} 天", is_error=True)
+            }
+        if day_idx > MAX_TRIP_DAYS:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": format_mcp_tool_result(f"天數錯誤：天數不得超過 {MAX_TRIP_DAYS} 天，無法操作第 {day_idx} 天", is_error=True)
             }
 
         # 雙模入參解析 (支援 places 陣列與單筆 place_name)

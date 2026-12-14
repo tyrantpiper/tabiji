@@ -13,6 +13,7 @@ import { useLanguage } from "@/lib/LanguageContext"
 import { getSecureApiKey } from "@/lib/security"
 import { useSWRConfig } from "swr"
 import { SingleDateCalendarPopover, ClockTimePickerPopover } from "./DateTimePickers"
+import { MAX_TRIP_DAYS, clampTripDay, resolveTripTotalDays } from "@/lib/trip-days"
 import {
     getReferenceLinkLabel,
     isMapNavigationUrl,
@@ -55,6 +56,8 @@ export interface POIData {
 
 export interface POIPreviewCardProps {
     poiData: POIData
+    totalDays?: number
+    tripStartDate?: string | null
     onAdded?: () => void
     onDismiss?: () => void
 }
@@ -67,6 +70,8 @@ export interface POIPreviewCardProps {
  */
 export default function POIPreviewCard({
     poiData,
+    totalDays,
+    tripStartDate,
     onAdded,
     onDismiss
 }: POIPreviewCardProps) {
@@ -79,9 +84,16 @@ export default function POIPreviewCard({
     const [enriched, setEnriched] = useState<EnrichedPOI | null>(null)
     const [isLoadingEnrich, setIsLoadingEnrich] = useState(false)
 
-    // 互動式天數與時間狀態 (預設為 AI 給定的值)
+    // 互動式天數與時間狀態 (不於 useState 初始化夾止，於渲染與送出動態依行程總天數推導)
     const [selectedDay, setSelectedDay] = useState(poiData.day_number || 1)
     const [selectedTime, setSelectedTime] = useState(poiData.time_slot || "12:00")
+
+    const effectiveTotalDays =
+        typeof totalDays === "number" && Number.isFinite(totalDays) && totalDays >= 1
+            ? Math.min(MAX_TRIP_DAYS, Math.floor(totalDays))
+            : resolveTripTotalDays(activeTrip)
+    const effectiveStartDate = tripStartDate !== undefined ? tripStartDate : activeTrip?.start_date
+    const clampedSelectedDay = clampTripDay(selectedDay, effectiveTotalDays)
 
     // 🛡️ 防空虛島：檢查是否具有非 (0,0) 的有效經緯度坐標
     const hasValidCoords = Boolean(
@@ -185,7 +197,7 @@ export default function POIPreviewCard({
             // 🛡️ v5: Standardized Item Creation with Auth
             await itemsApi.create({
                 trip_id: activeTripId,
-                day: selectedDay,
+                day: clampTripDay(selectedDay, effectiveTotalDays),
                 time: selectedTime,
                 place: poiData.place_name,
                 category: poiData.category || "sightseeing",
@@ -440,9 +452,9 @@ export default function POIPreviewCard({
             {/* Meta & 互動式日曆與時鐘選擇器 */}
             <div className="px-3 pb-2 flex flex-wrap items-center gap-1.5">
                 <SingleDateCalendarPopover
-                    dayNumber={selectedDay}
-                    totalDays={activeTrip?.total_days || 7}
-                    tripStartDate={activeTrip?.start_date}
+                    dayNumber={clampedSelectedDay}
+                    totalDays={effectiveTotalDays}
+                    tripStartDate={effectiveStartDate}
                     onChangeDay={(newDay) => setSelectedDay(newDay)}
                 />
                 <ClockTimePickerPopover

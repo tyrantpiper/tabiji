@@ -4,9 +4,89 @@ Shared Helper Functions
 Centralized utility functions for use across all routers.
 """
 
+import json
 import random
 import string
 import re
+from datetime import date
+from typing import Any, Dict, Optional
+
+MAX_TRIP_DAYS = 365
+
+
+def parse_trip_date_span(trip: Optional[Dict[str, Any]]) -> int:
+    """解析行程起迄日期跨度（同時相容 'T' 與空白分隔之 ISO 時間戳；起迄皆合法但倒置時保底 1 天；缺任一日期回傳 0）"""
+    if not isinstance(trip, dict):
+        return 0
+    start = trip.get("start_date")
+    end = trip.get("end_date")
+    if not start or not end:
+        return 0
+    try:
+        start_ymd = str(start).strip().split("T")[0].split(" ")[0]
+        end_ymd = str(end).strip().split("T")[0].split(" ")[0]
+        d1 = date.fromisoformat(start_ymd)
+        d2 = date.fromisoformat(end_ymd)
+        return max(1, (d2 - d1).days + 1)
+    except Exception:
+        return 0
+
+
+def calculate_trip_days(trip: Optional[Dict[str, Any]], max_item_day: int = 0) -> int:
+    """計算行程總天數（有明確起迄日時排除陳舊 daily_locations；保底 1、上限 365，維持 test_def02 契約）"""
+    safe_item_day = 0
+    try:
+        if max_item_day and not isinstance(max_item_day, bool):
+            safe_item_day = int(max_item_day)
+    except (ValueError, TypeError):
+        safe_item_day = 0
+
+    if not isinstance(trip, dict):
+        return min(MAX_TRIP_DAYS, max(1, safe_item_day))
+
+    date_span = parse_trip_date_span(trip)
+
+    daily_locations_max = 0
+    if date_span == 0:
+        content = trip.get("content")
+        if isinstance(content, str):
+            try:
+                content = json.loads(content)
+            except Exception:
+                content = {}
+
+        daily_locs = None
+        if isinstance(content, dict) and content.get("daily_locations") is not None:
+            daily_locs = content.get("daily_locations")
+        elif trip.get("daily_locations") is not None:
+            daily_locs = trip.get("daily_locations")
+
+        if isinstance(daily_locs, dict):
+            pos_keys = []
+            for k in daily_locs.keys():
+                k_str = str(k).strip()
+                # Strictly ASCII digits to avoid ValueError on Unicode superscripts like '²'
+                if k_str.isascii() and k_str.isdigit():
+                    k_int = int(k_str)
+                    if k_int >= 1:
+                        pos_keys.append(k_int)
+            if pos_keys:
+                daily_locations_max = max(pos_keys)
+        elif isinstance(daily_locs, list):
+            daily_locations_max = len(daily_locs)
+
+    explicit_total_days = 0
+    try:
+        raw_td = trip.get("total_days")
+        if raw_td is not None and not isinstance(raw_td, bool):
+            explicit_total_days = int(raw_td)
+    except (ValueError, TypeError):
+        pass
+
+    return min(
+        MAX_TRIP_DAYS,
+        max(date_span, daily_locations_max, explicit_total_days, safe_item_day, 1),
+    )
 
 
 def generate_room_code() -> str:

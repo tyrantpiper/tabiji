@@ -14,6 +14,7 @@ import { useHaptic } from "@/lib/hooks"
 import { SingleDateCalendarPopover, ClockTimePickerPopover } from "./DateTimePickers"
 import { POIData } from "./POIPreviewCard"
 import { splitNavigationAndMemoLinks } from "@/lib/location-utils"
+import { MAX_TRIP_DAYS, clampTripDay, resolveTripTotalDays } from "@/lib/trip-days"
 
 function hasValidPoiCoords(lat?: number, lng?: number): boolean {
     return (
@@ -29,11 +30,15 @@ function hasValidPoiCoords(lat?: number, lng?: number): boolean {
 
 interface BatchPOIPreviewCardProps {
     items: POIData[]
+    totalDays?: number
+    tripStartDate?: string | null
     onAllAdded?: () => void
 }
 
 export default function BatchPOIPreviewCard({
     items: initialItems,
+    totalDays,
+    tripStartDate,
     onAllAdded,
 }: BatchPOIPreviewCardProps) {
     const { activeTripId, activeTrip, mutate, userId } = useTripContext()
@@ -41,6 +46,12 @@ export default function BatchPOIPreviewCard({
     const { lang } = useLanguage()
     const zh = lang === "zh"
     const haptic = useHaptic()
+
+    const effectiveTotalDays =
+        typeof totalDays === "number" && Number.isFinite(totalDays) && totalDays >= 1
+            ? Math.min(MAX_TRIP_DAYS, Math.floor(totalDays))
+            : resolveTripTotalDays(activeTrip)
+    const effectiveStartDate = tripStartDate !== undefined ? tripStartDate : activeTrip?.start_date
 
     // 每個項目的微調狀態 (天數、時間)
     const [itemsState, setItemsState] = useState(() =>
@@ -88,7 +99,7 @@ export default function BatchPOIPreviewCard({
             )
             await itemsApi.create({
                 trip_id: activeTripId,
-                day: target.day_number,
+                day: clampTripDay(target.day_number, effectiveTotalDays),
                 time: target.time_slot,
                 place: target.place_name,
                 category: target.category || "sightseeing",
@@ -143,7 +154,7 @@ export default function BatchPOIPreviewCard({
                 )
                 await itemsApi.create({
                     trip_id: activeTripId,
-                    day: item.day_number,
+                    day: clampTripDay(item.day_number, effectiveTotalDays),
                     time: item.time_slot,
                     place: item.place_name,
                     category: item.category || "sightseeing",
@@ -250,9 +261,9 @@ export default function BatchPOIPreviewCard({
                         {/* 天數與時間微調膠囊 */}
                         <div className="flex items-center gap-1.5 pt-0.5">
                             <SingleDateCalendarPopover
-                                dayNumber={item.day_number}
-                                totalDays={activeTrip?.total_days || 7}
-                                tripStartDate={activeTrip?.start_date}
+                                dayNumber={clampTripDay(item.day_number, effectiveTotalDays)}
+                                totalDays={effectiveTotalDays}
+                                tripStartDate={effectiveStartDate}
                                 onChangeDay={(newDay) => handleUpdateItemDay(idx, newDay)}
                             />
                             <ClockTimePickerPopover

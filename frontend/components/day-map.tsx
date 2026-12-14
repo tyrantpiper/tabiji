@@ -8,7 +8,7 @@
 
 import { useEffect, useState, useRef, useCallback, useMemo } from "react"
 import Map, { Marker, Popup, Source, Layer, AttributionControl } from "react-map-gl/maplibre"
-import type { MapRef, LngLatBoundsLike, MapLayerMouseEvent, MapLayerTouchEvent } from "react-map-gl/maplibre"
+import type { MapRef, LngLatBoundsLike, MapLayerMouseEvent, MapLayerTouchEvent, MapEvent, MapStyleDataEvent } from "react-map-gl/maplibre"
 import "maplibre-gl/dist/maplibre-gl.css"
 import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 
@@ -16,7 +16,15 @@ configureMapLibreWorker()
 import { Bus, Car, Footprints, Satellite, Map as MapIcon, Search, X, Loader2, MapPin, Clock, Trash, Plane, Eye, Bookmark } from "lucide-react"
 import { usePoiPool } from "@/lib/hooks/usePoiPool"
 import { POIItem } from "@/lib/poi-types"
-import { MAP_STYLES, MAP_LOCALIZATION, MAPILLARY } from "@/lib/constants"
+import { MAP_STYLES, MAPILLARY } from "@/lib/constants"
+import {
+    localizeOpenFreeMapStyle,
+    syncMapLanguage,
+    useMapLanguageSync,
+    isLocalizableNameLayer,
+    extractLocalizedFeatureName,
+    formatLocalizedRouteMetric,
+} from "@/lib/map-localization"
 import MapillaryViewer from "@/components/MapillaryViewer"
 import { isMapillaryAvailable } from "@/lib/mapillary"
 import { useFlyoverController } from "@/hooks/useFlyoverController"
@@ -102,6 +110,8 @@ function useSearchHistory() {
 // 路線規劃模組級記憶體快取 (拒存 straight-line，避免切頁重掛載重複打 /api/route)
 const DAY_ROUTE_MEMORY_CACHE = new globalThis.Map<string, { route: GeoJSON.Feature; routeInfo: { distance: string; duration: string; source?: string } }>()
 const DAY_ROUTE_CACHE_MAX = 64
+const CURSOR_BOUND_MAPS = new WeakSet<object>()
+const STYLE_MISSING_BOUND_MAPS = new WeakSet<object>()
 
 export function __resetDayRouteCacheForTesting() {
     DAY_ROUTE_MEMORY_CACHE.clear()
@@ -109,7 +119,6 @@ export function __resetDayRouteCacheForTesting() {
 
 // 路線規劃 Hook (使用後端 /api/route 代理，內建 AbortController 與記憶體快取)
 function useRoute(markersKey: string, markers: MarkerData[], mode: string, optimize: boolean = false) {
-    const { t } = useLanguage()
     const [route, setRoute] = useState<GeoJSON.Feature | null>(null)
     const [routeInfo, setRouteInfo] = useState<{ distance: string; duration: string; source?: string } | null>(null)
     const [loading, setLoading] = useState(false)
@@ -153,9 +162,9 @@ function useRoute(markersKey: string, markers: MarkerData[], mode: string, optim
             }
             setRoute(straightLineRoute)
             setRouteInfo({
-                distance: t('map_cross_region'),
-                duration: t('map_includes_flight'),
-                source: "straight-line"
+                distance: "",
+                duration: "",
+                source: "cross-region"
             })
             setLoading(false)
             return
@@ -248,9 +257,16 @@ interface DayMapProps {
 export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: DayMapProps) {
     const { t, lang } = useLanguage()
     const mapRef = useRef<MapRef>(null)
+    const langRef = useRef(lang)
+    useEffect(() => {
+        langRef.current = lang
+    }, [lang])
     const [mode, setMode] = useState<'walk' | 'drive' | 'transit'>('walk')
     const [popupInfo, setPopupInfo] = useState<MarkerData | null>(null)
     const [mapLoaded, setMapLoaded] = useState(false)
+    const initialGlobalState = useMemo(() => ({ lang }), [lang])
+
+    const bindMapRef = useMapLanguageSync(mapRef, lang, mapLoaded)
 
     // 🆕 Terra-Cognita: 底圖模式 (標準/衛星)
     const [mapMode, setMapMode] = useState<'standard' | 'satellite'>('standard')
@@ -517,7 +533,7 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             abortControllerRef.current?.abort()
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [query, selectedQuery, isSearchOpen, tripTitle, localDataLoaded, localSearch])
+    }, [query, selectedQuery, isSearchOpen, tripTitle, localDataLoaded, localSearch, lang])
 
     // 自動 focus
     useEffect(() => {
@@ -635,6 +651,8 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
 
     const markersKey = markers.map(m => `${m.lat},${m.lng}`).join('|')
     const { route, routeInfo, loading } = useRoute(markersKey, markers, mode)
+    const normalizedRouteSource = String(routeInfo?.source || '').toLowerCase()
+    const isStraightLine = normalizedRouteSource === 'straight-line' || normalizedRouteSource === 'cross-region'
 
     // 🧭 監聽外部時間軸卡片點擊聚焦廣播 (Click-to-Focus)
     useEffect(() => {
@@ -773,21 +791,26 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
         }
     }, [isTouring, isFlying, cancelFlight, markers])
 
-    // 🆕 地圖載入後添加衛星圖層
-    const handleMapLoad = useCallback(() => {
+    // 🆕 地圖載入後添加衛星圖層（優先取 e?.target 以防 reuseMaps={true} 同步 ref === null）
+    const handleMapLoad = useCallback((e?: MapEvent) => {
         setMapLoaded(true)
 
-        const map = mapRef.current?.getMap()
+        const map = e?.target ?? mapRef.current?.getMap()
         if (!map) return
 
-        // 🆕 處理缺失的圖標（靜默替換為空圖片，避免 console 錯誤）
-        map.on('styleimagemissing', (e) => {
-            const id = e.id
-            // 建立 1x1 透明圖片作為 fallback
-            if (!map.hasImage(id)) {
-                map.addImage(id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) })
-            }
-        })
+        syncMapLanguage(map, langRef.current)
+
+        // 🆕 處理缺失的圖標（靜默替換為空圖片，避免 console 錯誤；WeakSet 防 reuseMaps 重複註冊）
+        if (!STYLE_MISSING_BOUND_MAPS.has(map)) {
+            STYLE_MISSING_BOUND_MAPS.add(map)
+            map.on('styleimagemissing', (ev) => {
+                const id = ev.id
+                // 建立 1x1 透明圖片作為 fallback
+                if (!map.hasImage(id)) {
+                    map.addImage(id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) })
+                }
+            })
+        }
 
         // 🏔️ Mapterhorn 3D DEM Terrain Elevation
         // ⚠️ 關鍵防禦：Mapterhorn 使用 Terrarium 編碼，必須明確宣告 encoding: 'terrarium'，否則 MapLibre 預設 mapbox 解碼會導致 Mt. Fuji 高程暴衝破 90 萬米！
@@ -911,37 +934,31 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             }, labelLayerId)
         }
 
-        // 🌍 全球中文化：所有標籤優先顯示繁體中文
-        const allLayers = map.getStyle()?.layers || []
-        let chineseLayerCount = 0
-        allLayers.forEach(layer => {
-            if (layer.type === 'symbol' && 'layout' in layer && layer.layout?.['text-field']) {
-                try {
-                    map.setLayoutProperty(layer.id, 'text-field', MAP_LOCALIZATION.CHINESE_LABEL_EXPRESSION)
-                    chineseLayerCount++
-                } catch { /* 部分圖層可能不支援 */ }
-            }
-        })
-        debugLog(`🌍 已將 ${chineseLayerCount} 個標籤圖層中文化`)
-
-        // 🆕 POI Hover 游標優化 (移至 onLoad)
-        const updateCursor = () => {
-            const currentMap = mapRef.current?.getMap()
-            if (!currentMap) return
-            const poiLayers = currentMap.getStyle()?.layers
+        // 🆕 POI Hover 游標優化 (移至 onLoad，直接接 map 並以 WeakSet 防止 reuseMaps 重複綁定)
+        const updateCursor = (targetMap: typeof map) => {
+            if (CURSOR_BOUND_MAPS.has(targetMap)) return
+            CURSOR_BOUND_MAPS.add(targetMap)
+            const poiLayers = targetMap.getStyle()?.layers
                 ?.filter(l => l.id.includes('poi') || l.id.includes('label'))
                 .map(l => l.id) || []
 
             poiLayers.forEach(layerId => {
-                currentMap.on('mouseenter', layerId, () => {
-                    currentMap.getCanvas().style.cursor = 'pointer'
+                targetMap.on('mouseenter', layerId, () => {
+                    targetMap.getCanvas().style.cursor = 'pointer'
                 })
-                currentMap.on('mouseleave', layerId, () => {
-                    currentMap.getCanvas().style.cursor = ''
+                targetMap.on('mouseleave', layerId, () => {
+                    targetMap.getCanvas().style.cursor = ''
                 })
             })
         }
-        updateCursor()
+        updateCursor(map)
+    }, [])
+
+    const handleStyleData = useCallback((e?: MapStyleDataEvent) => {
+        const map = e?.target ?? mapRef.current?.getMap()
+        if (map) {
+            syncMapLanguage(map, langRef.current)
+        }
     }, [])
 
     // 🏔️ 動態 3D 地形傾斜聯動 (當相機傾斜 pitch > 30° 時自動啟用 1.2 倍真實地貌，恢復小於 15° 時卸載歸零以維持 60 FPS)
@@ -990,36 +1007,29 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             }
         }
 
-        // ② 原有 POI symbol 查詢
+        // ② 原有 POI symbol 查詢（採單一真相過濾名稱層，自動排除公路編號盾牌）
         const features = map.queryRenderedFeatures(bbox, {
             layers: map.getStyle()?.layers
-                ?.filter(l => l.type === 'symbol' && l.layout?.['text-field'])
+                ?.filter(isLocalizableNameLayer)
                 .map(l => l.id) || []
         })
 
         if (features && features.length > 0) {
             const feature = features[0]
-            const props = feature.properties || {}
+            const props = (feature.properties || {}) as Record<string, unknown>
             const coords = feature.geometry.type === 'Point'
                 ? (feature.geometry as GeoJSON.Point).coordinates
                 : [e.lngLat.lng, e.lngLat.lat]
 
-            const getName = () => {
-                for (const key of MAP_LOCALIZATION.CHINESE_NAME_KEYS) {
-                    if (props[key]) return props[key]
-                }
-                return props.name || t('map_location_point')
-            }
-
             const poiData: POIBasicData = {
-                name: getName(),
-                type: props.class || props.subclass || props.type || 'place',
+                name: extractLocalizedFeatureName(props, lang, t('map_location_point')),
+                type: String(props.class || props.subclass || props.type || 'place'),
                 lat: coords[1],
                 lng: coords[0],
-                address: props.address || props.addr_street || props['addr:full'],
-                phone: props.phone || props['contact:phone'],
-                website: props.website || props['contact:website'],
-                opening_hours: props.opening_hours
+                address: (props.address || props.addr_street || props['addr:full']) as string | undefined,
+                phone: (props.phone || props['contact:phone']) as string | undefined,
+                website: (props.website || props['contact:website']) as string | undefined,
+                opening_hours: props.opening_hours as string | undefined
             }
 
             // 🆕 設置標記點（紅色大頭針）- 達成點選即出現大頭針需求
@@ -1028,7 +1038,7 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             setSelectedPOI(poiData)
             setPoiDrawerOpen(true)
         }
-    }, [t, showMapillaryCoverage])
+    }, [t, lang, showMapillaryCoverage])
 
     // 🆕 2026 Logic: 處理地圖長按 (任意取點)
     const handleMapLongPress = useCallback((e: MapLayerMouseEvent) => {
@@ -1191,8 +1201,16 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                 <div className="flex items-center gap-1.5">
                     {routeInfo && (
                         <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-100/80 dark:border-indigo-900/50 text-xs font-bold shadow-xs">
-                            <span>📏 {routeInfo.distance}</span>
-                            <span>⏱️ {routeInfo.duration}</span>
+                            <span>
+                                📏 {routeInfo.source === "cross-region"
+                                    ? t('map_cross_region')
+                                    : formatLocalizedRouteMetric(routeInfo.distance, lang)}
+                            </span>
+                            <span>
+                                ⏱️ {routeInfo.source === "cross-region"
+                                    ? t('map_includes_flight')
+                                    : formatLocalizedRouteMetric(routeInfo.duration, lang)}
+                            </span>
                             {loading && <span className="text-amber-500 animate-pulse">{t('map_loading')}</span>}
                         </div>
                     )}
@@ -1519,7 +1537,7 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                     )}
                 </AnimatePresence>
                 <Map
-                    ref={mapRef}
+                    ref={bindMapRef}
                     reuseMaps={true}
                     initialViewState={{
                         longitude: center.longitude,
@@ -1528,7 +1546,10 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                     }}
                     style={{ width: "100%", height: "100%" }}
                     mapStyle={MAP_STYLES.VECTOR}
+                    transformStyle={localizeOpenFreeMapStyle}
+                    globalState={initialGlobalState}
                     onLoad={handleMapLoad}
+                    onStyleData={handleStyleData}
                     onMoveStart={handleMapMoveStart}
                     onMoveEnd={() => {
                         setIsMapMoving(false)
@@ -1586,10 +1607,10 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                                 id="route-line"
                                 type="line"
                                 paint={{
-                                    "line-color": routeInfo?.source === 'straight-line' ? '#94a3b8' : routeColors[mode],
-                                    "line-width": routeInfo?.source === 'straight-line' ? 3 : 5,
-                                    "line-opacity": routeInfo?.source === 'straight-line' ? 0.6 : 0.8,
-                                    "line-dasharray": routeInfo?.source === 'straight-line' || mode === 'transit' ? [2, 2] : [1, 0]
+                                    "line-color": isStraightLine ? '#94a3b8' : routeColors[mode],
+                                    "line-width": isStraightLine ? 3 : 5,
+                                    "line-opacity": isStraightLine ? 0.6 : 0.8,
+                                    "line-dasharray": isStraightLine || mode === 'transit' ? [2, 2] : [1, 0]
                                 }}
                             />
                         </Source>
@@ -1870,7 +1891,7 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                     onAddToItinerary={(poi, time, aiSummary) => {
                         if (onAddPOI) {
                             const notes = aiSummary
-                                ? `${aiSummary.summary}\n必點: ${aiSummary.must_try?.join(', ') || ''}`
+                                ? `${aiSummary.summary}\n${t('map_must_try')}${aiSummary.must_try?.join(', ') || ''}`
                                 : undefined
                             onAddPOI(poi, time, notes)
                         }

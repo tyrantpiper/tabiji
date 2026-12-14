@@ -6,6 +6,14 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils"
 import { useHaptic } from "@/lib/hooks"
 import { useLanguage } from "@/lib/LanguageContext"
+import {
+    MAX_TRIP_DAYS,
+    addDaysLocal,
+    clampTripDay,
+    diffDaysLocal,
+    formatLocalYmd,
+    parseLocalYmd,
+} from "@/lib/trip-days"
 
 interface SingleDateCalendarPopoverProps {
     dayNumber: number
@@ -17,7 +25,7 @@ interface SingleDateCalendarPopoverProps {
 
 export function SingleDateCalendarPopover({
     dayNumber,
-    totalDays = 7,
+    totalDays = 1,
     tripStartDate,
     onChangeDay,
     triggerClassName,
@@ -27,28 +35,39 @@ export function SingleDateCalendarPopover({
     const zh = lang === "zh"
     const haptic = useHaptic()
 
-    // 依據 tripStartDate 與 dayNumber 計算目前對應的日期
+    const safeTotalDays = Math.min(
+        MAX_TRIP_DAYS,
+        Math.max(1, Number.isFinite(totalDays) ? Math.floor(totalDays) : 1)
+    )
+    const safeDayNumber = clampTripDay(dayNumber, safeTotalDays)
+    const parsedStartDate = useMemo(() => parseLocalYmd(tripStartDate), [tripStartDate])
+
+    // 依據 tripStartDate 與夾止後的 safeDayNumber 計算目前對應的日期
     const computedDateStr = useMemo(() => {
-        if (!tripStartDate) return null
-        try {
-            const parts = tripStartDate.split("T")[0].split("-").map(Number)
-            const d = new Date(parts[0], parts[1] - 1, parts[2] + (dayNumber - 1))
-            const mm = String(d.getMonth() + 1).padStart(2, "0")
-            const dd = String(d.getDate()).padStart(2, "0")
-            return `${mm}/${dd}`
-        } catch {
-            return null
-        }
-    }, [tripStartDate, dayNumber])
+        if (!parsedStartDate) return null
+        const d = addDaysLocal(parsedStartDate, safeDayNumber - 1)
+        const mm = String(d.getMonth() + 1).padStart(2, "0")
+        const dd = String(d.getDate()).padStart(2, "0")
+        return `${mm}/${dd}`
+    }, [parsedStartDate, safeDayNumber])
 
     // 當前日曆瀏覽月份
     const [viewDate, setViewDate] = useState(() => {
-        if (tripStartDate) {
-            const parts = tripStartDate.split("T")[0].split("-").map(Number)
-            return new Date(parts[0], parts[1] - 1, 1)
+        const base = parseLocalYmd(tripStartDate)
+        if (base) {
+            const selected = addDaysLocal(base, safeDayNumber - 1)
+            return new Date(selected.getFullYear(), selected.getMonth(), 1)
         }
         return new Date()
     })
+
+    const handleOpenChange = (nextOpen: boolean) => {
+        if (nextOpen && parsedStartDate) {
+            const selected = addDaysLocal(parsedStartDate, safeDayNumber - 1)
+            setViewDate(new Date(selected.getFullYear(), selected.getMonth(), 1))
+        }
+        setOpen(nextOpen)
+    }
 
     const year = viewDate.getFullYear()
     const month = viewDate.getMonth() // 0-indexed
@@ -56,35 +75,48 @@ export function SingleDateCalendarPopover({
     const daysInMonth = new Date(year, month + 1, 0).getDate()
     const firstDayOfWeek = new Date(year, month, 1).getDay() // 0 = Sun
 
+    // 鎖定月曆切月範圍於原行程起迄月份，防止使用者切入全禁用的無關年份/月份
+    const tripEndDate = useMemo(
+        () => (parsedStartDate ? addDaysLocal(parsedStartDate, safeTotalDays - 1) : null),
+        [parsedStartDate, safeTotalDays]
+    )
+    const currentMonthKey = year * 12 + month
+    const minMonthKey = parsedStartDate
+        ? parsedStartDate.getFullYear() * 12 + parsedStartDate.getMonth()
+        : currentMonthKey
+    const maxMonthKey = tripEndDate
+        ? tripEndDate.getFullYear() * 12 + tripEndDate.getMonth()
+        : currentMonthKey
+    const canGoPrevMonth = currentMonthKey > minMonthKey
+    const canGoNextMonth = currentMonthKey < maxMonthKey
+
     const weekLabels = zh ? ["日", "一", "二", "三", "四", "五", "六"] : ["S", "M", "T", "W", "T", "F", "S"]
+    const monthTitle = zh
+        ? `${year}年 ${month + 1}月`
+        : new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" }).format(new Date(year, month, 1))
 
     const handleSelectDayPill = (dNum: number) => {
         haptic.tap()
-        onChangeDay(dNum)
+        const clamped = clampTripDay(dNum, safeTotalDays)
+        const ymd = parsedStartDate ? formatLocalYmd(addDaysLocal(parsedStartDate, clamped - 1)) : undefined
+        onChangeDay(clamped, ymd)
         setOpen(false)
     }
 
     const handleSelectCalendarDay = (dayOfMonth: number) => {
-        haptic.tap()
-        if (tripStartDate) {
-            const startParts = tripStartDate.split("T")[0].split("-").map(Number)
-            const startDate = new Date(startParts[0], startParts[1] - 1, startParts[2])
-            const selectedDate = new Date(year, month, dayOfMonth)
-            const diffTime = selectedDate.getTime() - startDate.getTime()
-            const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24))
-            const targetDayNum = Math.max(1, diffDays + 1)
-            const ymd = `${year}-${String(month + 1).padStart(2, "0")}-${String(dayOfMonth).padStart(2, "0")}`
-            onChangeDay(targetDayNum, ymd)
-        } else {
-            onChangeDay(dayOfMonth)
+        if (!parsedStartDate) return
+        const selectedDate = new Date(year, month, dayOfMonth)
+        const targetDayNum = diffDaysLocal(parsedStartDate, selectedDate) + 1
+        if (targetDayNum < 1 || targetDayNum > safeTotalDays) {
+            return
         }
+        haptic.tap()
+        onChangeDay(targetDayNum, formatLocalYmd(selectedDate))
         setOpen(false)
     }
 
-    const maxDays = Math.max(totalDays, dayNumber, 5)
-
     return (
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={handleOpenChange}>
             <PopoverTrigger asChild>
                 <button
                     type="button"
@@ -96,7 +128,7 @@ export function SingleDateCalendarPopover({
                     )}
                 >
                     <CalendarIcon className="w-3 h-3 text-emerald-500" />
-                    <span>Day {dayNumber}</span>
+                    <span>Day {safeDayNumber}</span>
                     {computedDateStr && <span className="opacity-70 text-[10px]">({computedDateStr})</span>}
                 </button>
             </PopoverTrigger>
@@ -111,23 +143,23 @@ export function SingleDateCalendarPopover({
                         <CalendarIcon className="w-3.5 h-3.5 text-emerald-500" />
                         {zh ? "選擇行程天數 / 日期" : "Select Day / Date"}
                     </span>
-                    <span className="text-[10px] text-slate-400">Day {dayNumber}</span>
+                    <span className="text-[10px] text-slate-400">Day {safeDayNumber}</span>
                 </div>
 
                 {/* 快捷天數膠囊列 */}
-                <div className="mb-3">
+                <div className={parsedStartDate ? "mb-3" : ""}>
                     <span className="text-[10px] font-semibold text-slate-400 block mb-1.5">
                         {zh ? "天數快捷切換" : "Quick Day Switch"}
                     </span>
                     <div className="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar">
-                        {Array.from({ length: maxDays }, (_, i) => i + 1).map((d) => (
+                        {Array.from({ length: safeTotalDays }, (_, i) => i + 1).map((d) => (
                             <button
                                 key={d}
                                 type="button"
                                 onClick={() => handleSelectDayPill(d)}
                                 className={cn(
                                     "shrink-0 px-2.5 py-1 text-xs rounded-lg font-medium transition-all",
-                                    d === dayNumber
+                                    d === safeDayNumber
                                         ? "bg-emerald-500 text-white shadow-xs font-bold"
                                         : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                                 )}
@@ -138,52 +170,91 @@ export function SingleDateCalendarPopover({
                     </div>
                 </div>
 
-                {/* 微型日曆切換標頭 */}
-                <div className="flex items-center justify-between mb-1.5 px-1">
-                    <button
-                        type="button"
-                        onClick={() => setViewDate(new Date(year, month - 1, 1))}
-                        className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-slate-500"
-                    >
-                        <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                        {year}年 {month + 1}月
-                    </span>
-                    <button
-                        type="button"
-                        onClick={() => setViewDate(new Date(year, month + 1, 1))}
-                        className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-slate-500"
-                    >
-                        <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                </div>
-
-                {/* 星期標頭 */}
-                <div className="grid grid-cols-7 text-center text-[10px] font-bold text-slate-400 mb-1">
-                    {weekLabels.map((w, idx) => (
-                        <div key={idx} className={idx === 0 || idx === 6 ? "text-rose-400" : ""}>
-                            {w}
+                {/* 僅在具合法行程起始日時渲染微型日曆，且嚴格鎖定於原行程區間 */}
+                {parsedStartDate && (
+                    <>
+                        {/* 微型日曆切換標頭 */}
+                        <div className="flex items-center justify-between mb-1.5 px-1">
+                            <button
+                                type="button"
+                                aria-label={zh ? "上個月" : "Previous month"}
+                                disabled={!canGoPrevMonth}
+                                onClick={() => {
+                                    if (canGoPrevMonth) setViewDate(new Date(year, month - 1, 1))
+                                }}
+                                className={cn(
+                                    "p-1 rounded-full transition-colors",
+                                    canGoPrevMonth
+                                        ? "hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+                                        : "text-slate-300 dark:text-slate-700 opacity-40 cursor-not-allowed"
+                                )}
+                            >
+                                <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                                {monthTitle}
+                            </span>
+                            <button
+                                type="button"
+                                aria-label={zh ? "下個月" : "Next month"}
+                                disabled={!canGoNextMonth}
+                                onClick={() => {
+                                    if (canGoNextMonth) setViewDate(new Date(year, month + 1, 1))
+                                }}
+                                className={cn(
+                                    "p-1 rounded-full transition-colors",
+                                    canGoNextMonth
+                                        ? "hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+                                        : "text-slate-300 dark:text-slate-700 opacity-40 cursor-not-allowed"
+                                )}
+                            >
+                                <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
                         </div>
-                    ))}
-                </div>
 
-                {/* 月曆格子 */}
-                <div className="grid grid-cols-7 gap-1 text-center">
-                    {Array.from({ length: firstDayOfWeek }).map((_, idx) => (
-                        <div key={`pad-${idx}`} className="h-6" />
-                    ))}
-                    {Array.from({ length: daysInMonth }, (_, idx) => idx + 1).map((d) => (
-                        <button
-                            key={d}
-                            type="button"
-                            onClick={() => handleSelectCalendarDay(d)}
-                            className="h-6 w-full text-xs rounded-md flex items-center justify-center font-medium transition-colors hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                        >
-                            {d}
-                        </button>
-                    ))}
-                </div>
+                        {/* 星期標頭 */}
+                        <div className="grid grid-cols-7 text-center text-[10px] font-bold text-slate-400 mb-1">
+                            {weekLabels.map((w, idx) => (
+                                <div key={idx} className={idx === 0 || idx === 6 ? "text-rose-400" : ""}>
+                                    {w}
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* 月曆格子 */}
+                        <div className="grid grid-cols-7 gap-1 text-center">
+                            {Array.from({ length: firstDayOfWeek }).map((_, idx) => (
+                                <div key={`pad-${idx}`} className="h-6" />
+                            ))}
+                            {Array.from({ length: daysInMonth }, (_, idx) => idx + 1).map((d) => {
+                                const cellDate = new Date(year, month, d)
+                                const cellDayNum = diffDaysLocal(parsedStartDate, cellDate) + 1
+                                const isInRange = cellDayNum >= 1 && cellDayNum <= safeTotalDays
+                                const isSelected = isInRange && cellDayNum === safeDayNumber
+
+                                return (
+                                    <button
+                                        key={d}
+                                        type="button"
+                                        disabled={!isInRange}
+                                        aria-disabled={!isInRange}
+                                        onClick={() => handleSelectCalendarDay(d)}
+                                        className={cn(
+                                            "h-6 w-full text-xs rounded-md flex items-center justify-center font-medium transition-colors",
+                                            isSelected
+                                                ? "bg-emerald-500 text-white font-bold shadow-xs"
+                                                : isInRange
+                                                    ? "bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 font-semibold"
+                                                    : "text-slate-300 dark:text-slate-600 opacity-45 cursor-not-allowed"
+                                        )}
+                                    >
+                                        {d}
+                                    </button>
+                                )
+                            })}
+                        </div>
+                    </>
+                )}
             </PopoverContent>
         </Popover>
     )

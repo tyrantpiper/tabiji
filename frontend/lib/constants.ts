@@ -78,21 +78,38 @@ export const MAP_STYLES = {
 }
 
 /**
- * 地圖中文化配置
- * 將所有標籤優先顯示繁體中文，並提供回退機制
+ * 地圖雙語在地化配置
+ * 支援繁體中文與英文動態切換，並保留舊版鍵名向後相容
  */
-export const MAP_LOCALIZATION = {
-    // 中文標籤優先級表達式 (用於 MapLibre setLayoutProperty)
-    CHINESE_LABEL_EXPRESSION: [
-        'coalesce',
-        ['get', 'name:zh-Hant'],  // 1. 繁體中文
-        ['get', 'name:zh'],        // 2. 簡體中文
-        ['get', 'name:latin'],     // 3. 拉丁字母
-        ['get', 'name']            // 4. 當地語系 (最終回退)
-    ] as DataDrivenPropertyValueSpecification<string>,
+const ZH_LABEL_EXPRESSION = [
+    'coalesce',
+    ['get', 'name:zh-Hant'],  // 1. 繁體中文
+    ['get', 'name:zh'],        // 2. 簡體中文
+    ['get', 'name'],           // 3. 當地原名（修正京都／大阪／東京被 name:latin 劫持）
+    ['get', 'name:en'],        // 4. 英文兜底（救回無 name 僅有英文標籤的 POI）
+    ['get', 'name:latin'],     // 5. 拉丁字母兜底
+] as DataDrivenPropertyValueSpecification<string>
 
-    // POI 名稱優先級順序
-    CHINESE_NAME_KEYS: ['name:zh-Hant', 'name:zh', 'name', 'name_en'] as const,
+const EN_LABEL_EXPRESSION = [
+    'coalesce',
+    ['get', 'name:en'],        // 1. 英文
+    ['get', 'name:ja-Latn'],   // 2. 日文羅馬拼音
+    ['get', 'name:ko-Latn'],   // 3. 韓文羅馬拼音
+    ['get', 'name:latin'],     // 4. 拉丁字母
+    ['get', 'name'],           // 5. 當地原名（最終回退）
+] as DataDrivenPropertyValueSpecification<string>
+
+const ZH_NAME_KEYS = ['name:zh-Hant', 'name:zh', 'name', 'name:en', 'name:latin'] as const
+const EN_NAME_KEYS = ['name:en', 'name:ja-Latn', 'name:ko-Latn', 'name:latin', 'name'] as const
+
+export const MAP_LOCALIZATION = {
+    ZH_LABEL_EXPRESSION,
+    EN_LABEL_EXPRESSION,
+    ZH_NAME_KEYS,
+    EN_NAME_KEYS,
+    // 向後相容別名
+    CHINESE_LABEL_EXPRESSION: ZH_LABEL_EXPRESSION,
+    CHINESE_NAME_KEYS: ZH_NAME_KEYS,
 }
 
 /**

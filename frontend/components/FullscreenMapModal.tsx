@@ -1,7 +1,7 @@
 "use client"
 
-import { useState, useRef, useCallback, useEffect } from "react"
-import Map, { MapRef, Marker, Source, Layer, NavigationControl, AttributionControl, MapLayerMouseEvent, MapLayerTouchEvent, GlobeControl } from "react-map-gl/maplibre"
+import { useState, useRef, useCallback, useEffect, useMemo } from "react"
+import Map, { MapRef, Marker, Source, Layer, NavigationControl, AttributionControl, MapLayerMouseEvent, MapLayerTouchEvent, MapEvent, MapStyleDataEvent, GlobeControl } from "react-map-gl/maplibre"
 import { motion, AnimatePresence } from "framer-motion"
 import { ArrowLeft, Satellite, Map as MapIcon, Search, X, Loader2, MapPin, Clock, Crosshair } from "lucide-react"
 import { toast } from "sonner"
@@ -10,7 +10,14 @@ import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 
 configureMapLibreWorker()
 import { Input } from "@/components/ui/input"
-import { MAP_STYLES, MAP_LOCALIZATION } from "@/lib/constants"
+import { MAP_STYLES } from "@/lib/constants"
+import {
+    localizeOpenFreeMapStyle,
+    syncMapLanguage,
+    useMapLanguageSync,
+    isLocalizableNameLayer,
+    extractLocalizedFeatureName,
+} from "@/lib/map-localization"
 import { geocodeApi } from "@/lib/api"
 import POIDetailDrawer, { POIBasicData } from "@/components/POIDetailDrawer"
 import { useLocalGeocode } from "@/hooks/useLocalGeocode"
@@ -79,6 +86,10 @@ export default function FullscreenMapModal({
 }: FullscreenMapModalProps) {
     const { t, lang } = useLanguage()
     const mapRef = useRef<MapRef>(null)
+    const langRef = useRef(lang)
+    useEffect(() => {
+        langRef.current = lang
+    }, [lang])
     const inputRef = useRef<HTMLInputElement>(null)
     const abortControllerRef = useRef<AbortController | null>(null)  // 🆕 P5: 取消前一個請求
     const requestSeqRef = useRef(0)
@@ -88,6 +99,21 @@ export default function FullscreenMapModal({
     const isMoveDetectedRef = useRef(false)
     const [mapMode, setMapMode] = useState<'standard' | 'satellite'>('standard')
     const [mapLoaded, setMapLoaded] = useState(false)
+    const [prevIsOpen, setPrevIsOpen] = useState(isOpen)
+    if (prevIsOpen !== isOpen) {
+        setPrevIsOpen(isOpen)
+        if (!isOpen) {
+            setMapLoaded(false)
+            setMapMode('standard')
+        }
+    }
+    const mapModeRef = useRef(mapMode)
+    useEffect(() => {
+        mapModeRef.current = mapMode
+    }, [mapMode])
+    const initialGlobalState = useMemo(() => ({ lang }), [lang])
+
+    const bindMapRef = useMapLanguageSync(mapRef, lang, mapLoaded)
 
     // 搜尋狀態
     const [query, setQuery] = useState("")
@@ -253,7 +279,7 @@ export default function FullscreenMapModal({
             abortControllerRef.current?.abort()  // 🆕 cleanup 時也取消
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [query, selectedQuery, showSearch, tripTitle, initialViewState.latitude, initialViewState.longitude, localDataLoaded, localSearch])
+    }, [query, selectedQuery, showSearch, tripTitle, initialViewState.latitude, initialViewState.longitude, localDataLoaded, localSearch, lang])
 
     // Esc 鍵退出（若上層圖片 Lightbox 開啟或事件已被攔截，優先讓 Lightbox 關閉）
     useEffect(() => {
@@ -369,10 +395,12 @@ export default function FullscreenMapModal({
     }, [t])
 
     // 地圖載入
-    const handleMapLoad = useCallback(() => {
+    const handleMapLoad = useCallback((e?: MapEvent) => {
         setMapLoaded(true)
-        const map = mapRef.current?.getMap()
+        const map = e?.target ?? mapRef.current?.getMap()
         if (!map) return
+
+        syncMapLanguage(map, langRef.current)
 
         if (!map.getSource('satellite')) {
             map.addSource('satellite', {
@@ -381,27 +409,29 @@ export default function FullscreenMapModal({
                 tileSize: 256
             })
         }
+        const satelliteVisibility = mapModeRef.current === 'satellite' ? 'visible' : 'none'
         if (!map.getLayer('satellite-layer')) {
+            // 插於首個具 text-field 的 symbol 層之前（例如 waterway_line_label，嚴禁插於 road_one_way_arrow 之前）
+            const layers = map.getStyle()?.layers || []
+            const firstLabelLayerId = layers.find(
+                (layer) => layer.type === 'symbol' && 'layout' in layer && Boolean(layer.layout?.['text-field'])
+            )?.id
             map.addLayer({
                 id: 'satellite-layer',
                 type: 'raster',
                 source: 'satellite',
-                layout: { visibility: 'none' }
-            }, map.getStyle()?.layers?.[0]?.id)
+                layout: { visibility: satelliteVisibility }
+            }, firstLabelLayerId)
+        } else {
+            map.setLayoutProperty('satellite-layer', 'visibility', satelliteVisibility)
         }
+    }, [])
 
-        // 🌍 全球中文化：所有標籤優先顯示繁體中文
-        const allLayers = map.getStyle()?.layers || []
-        let chineseLayerCount = 0
-        allLayers.forEach(layer => {
-            if (layer.type === 'symbol' && 'layout' in layer && layer.layout?.['text-field']) {
-                try {
-                    map.setLayoutProperty(layer.id, 'text-field', MAP_LOCALIZATION.CHINESE_LABEL_EXPRESSION)
-                    chineseLayerCount++
-                } catch { /* 部分圖層可能不支援 */ }
-            }
-        })
-        debugLog(`🌍 全螢幕地圖: 已將 ${chineseLayerCount} 個標籤圖層中文化`)
+    const handleStyleData = useCallback((e?: MapStyleDataEvent) => {
+        const map = e?.target ?? mapRef.current?.getMap()
+        if (map) {
+            syncMapLanguage(map, langRef.current)
+        }
     }, [])
 
     // 切換衛星模式
@@ -409,41 +439,36 @@ export default function FullscreenMapModal({
         const map = mapRef.current?.getMap()
         if (!map || !mapLoaded) return
 
-        const newMode = mapMode === 'standard' ? 'satellite' : 'standard'
+        const newMode = mapModeRef.current === 'standard' ? 'satellite' : 'standard'
+        mapModeRef.current = newMode
         setMapMode(newMode)
-        map.setLayoutProperty('satellite-layer', 'visibility', newMode === 'satellite' ? 'visible' : 'none')
-    }, [mapMode, mapLoaded])
+        if (map.getLayer('satellite-layer')) {
+            map.setLayoutProperty('satellite-layer', 'visibility', newMode === 'satellite' ? 'visible' : 'none')
+        }
+    }, [mapLoaded])
 
-    // POI 點擊
+    // POI 點擊（採單一真相過濾名稱層並依當前語系提取名稱）
     const handleMapClick = useCallback((e: MapLayerMouseEvent) => {
         const map = mapRef.current?.getMap()
         if (!map) return
 
         const features = map.queryRenderedFeatures(e.point, {
-            layers: map.getStyle()?.layers?.filter(l => l.id.includes('poi') || l.id.includes('label')).map(l => l.id) || []
+            layers: map.getStyle()?.layers?.filter(isLocalizableNameLayer).map(l => l.id) || []
         })
 
         if (features.length > 0) {
             const feature = features[0]
-            const props = feature.properties || {}
+            const props = (feature.properties || {}) as Record<string, unknown>
             const coords = feature.geometry.type === 'Point'
                 ? (feature.geometry as GeoJSON.Point).coordinates
                 : [e.lngLat.lng, e.lngLat.lat]
 
-            // 🌍 中文名稱優先級
-            const getName = () => {
-                for (const key of MAP_LOCALIZATION.CHINESE_NAME_KEYS) {
-                    if (props[key]) return props[key]
-                }
-                return t('map_location_point')
-            }
-
             const poiData: POIBasicData = {
-                name: getName(),
-                type: props.class || props.subclass || 'place',
+                name: extractLocalizedFeatureName(props, lang, t('map_location_point')),
+                type: String(props.class || props.subclass || 'place'),
                 lat: coords[1] as number,
                 lng: coords[0] as number,
-                address: props.address
+                address: props.address as string | undefined
             }
 
             // 🆕 設置標記點（紅色大頭針）
@@ -452,7 +477,7 @@ export default function FullscreenMapModal({
             setSelectedPOI(poiData)
             setPoiDrawerOpen(true)
         }
-    }, [t])
+    }, [t, lang])
 
     // 🆕 2026 Logic: 處理地圖長按 (任意取點)
     const handleMapLongPress = useCallback((e: MapLayerMouseEvent) => {
@@ -572,11 +597,14 @@ export default function FullscreenMapModal({
             >
                 {/* 🗺️ 全螢幕地圖 */}
                 <Map
-                    ref={mapRef}
+                    ref={bindMapRef}
                     initialViewState={initialViewState}
                     style={{ width: "100%", height: "100%" }}
-                    mapStyle={mapMode === 'satellite' ? MAP_STYLES.SATELLITE : MAP_STYLES.VECTOR}
+                    mapStyle={MAP_STYLES.VECTOR}
+                    transformStyle={localizeOpenFreeMapStyle}
+                    globalState={initialGlobalState}
                     onLoad={handleMapLoad}
+                    onStyleData={handleStyleData}
                     onMoveStart={handleMapMoveStart}
                     onMouseDown={handlePointerStart}
                     onMouseMove={handlePointerMove}
@@ -913,7 +941,7 @@ export default function FullscreenMapModal({
                     onAddToItinerary={(poi, time, aiSummary) => {
                         if (onAddPOI) {
                             const notes = aiSummary
-                                ? `${aiSummary.summary}\n必點: ${aiSummary.must_try?.join(', ') || ''}`
+                                ? `${aiSummary.summary}\n${t('map_must_try')}${aiSummary.must_try?.join(', ') || ''}`
                                 : undefined
                             onAddPOI(poi, time, notes)
                         }

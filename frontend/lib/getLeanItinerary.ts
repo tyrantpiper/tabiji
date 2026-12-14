@@ -1,5 +1,13 @@
 "use client"
 
+import {
+    TripDaysSource,
+    addDaysLocal,
+    formatLocalYmd,
+    parseLocalYmd,
+    resolveTripTotalDays,
+} from "@/lib/trip-days"
+
 /**
  * getLeanItinerary - 資料瘦身函數
  * 
@@ -62,12 +70,12 @@ export interface LeanItinerary {
  * @returns 精簡版行程或 null
  */
 export function getLeanItinerary(
-    fullTrip: {
+    fullTrip: ({
         title?: string
         start_date?: string | null
         end_date?: string | null
         flight_info?: LeanFlightInfo | null
-    } | null,
+    } & TripDaysSource) | null,
     items: Array<{
         day_number?: number
         time_slot?: string
@@ -132,15 +140,13 @@ export function getLeanItinerary(
 
     // 轉換為 days 陣列
     const days: LeanDay[] = []
-    const startDate = fullTrip.start_date ? new Date(fullTrip.start_date) : null
+    const startDate = parseLocalYmd(fullTrip.start_date)
 
     const sortedDays = Array.from(dayMap.keys()).sort((a, b) => a - b)
     for (const dayNum of sortedDays) {
         let dateStr = ""
         if (startDate) {
-            const dayDate = new Date(startDate)
-            dayDate.setDate(dayDate.getDate() + dayNum - 1)
-            dateStr = dayDate.toISOString().split("T")[0]
+            dateStr = formatLocalYmd(addDaysLocal(startDate, dayNum - 1))
         }
 
         // 按時間排序
@@ -154,11 +160,13 @@ export function getLeanItinerary(
         })
     }
 
+    const totalDays = resolveTripTotalDays({ ...fullTrip, items })
+
     return {
         title: fullTrip.title || "My Trip",
         start_date: fullTrip.start_date || null,
         end_date: fullTrip.end_date || null,
-        total_days: days.length,
+        total_days: totalDays,
         days,
         ...(leanFlightInfo ? { flight_info: leanFlightInfo } : {}),
         day_notes: dayNotes,

@@ -12,6 +12,7 @@ import { useTripDetail } from "@/lib/hooks"
 import { useDynamicPolling } from "@/lib/polling-manager"
 import { getSecureApiKey } from "@/lib/security"
 import { getLeanItinerary, LeanItinerary } from "@/lib/getLeanItinerary"
+import { resolveTripTotalDays } from "@/lib/trip-days"
 import SourceCitation from "@/components/chat/SourceCitation"
 import ThinkingIndicator from "@/components/chat/ThinkingIndicator"
 import POIPreviewCard, { extractItineraryFunctionCalls } from "@/components/chat/POIPreviewCard"
@@ -147,6 +148,15 @@ export default function ChatWidget() {
     // 🔧 FIX 2: 加入 useDynamicPolling 的 refreshInterval，對齊 ItineraryView 的 SWR Key 實現快取共用
     const refreshInterval = useDynamicPolling()
     const { trip: tripDetail } = useTripDetail(activeTripId, contextUserId, refreshInterval)
+    const matchedTripDetail = useMemo(
+        () => (tripDetail?.id === activeTripId ? tripDetail : null),
+        [tripDetail, activeTripId]
+    )
+    const resolvedTripTotalDays = useMemo(
+        () => resolveTripTotalDays(matchedTripDetail, activeTrip),
+        [matchedTripDetail, activeTrip]
+    )
+    const resolvedTripStartDate = matchedTripDetail?.start_date ?? activeTrip?.start_date ?? null
     const weatherStore = useWeatherStore()
 
     // 從行程標題解析位置（即時更新）
@@ -164,12 +174,12 @@ export default function ChatWidget() {
     const focusedDay = useFocusedDay()
     // 🆕 產生精簡版行程供 AI 使用 (含 day_notes/costs/checklists/tickets)
     const leanItinerary: LeanItinerary | null = useMemo(() => {
-        if (!activeTrip || !tripDetail) return null // 🔧 FIX: Don't check for .items yet
+        if (!activeTrip || !matchedTripDetail) return null // 🔧 FIX: Don't check for .items yet
 
         // 🔧 2026 FIX: Flatten API 'days' structure to 'items' & map keys
-        let items = tripDetail.items
-        if (!items && tripDetail.days && Array.isArray(tripDetail.days)) {
-            items = (tripDetail.days as Array<{ day: number; activities: Array<Record<string, unknown> & { time: string; place: string }> }>).flatMap((d) =>
+        let items = matchedTripDetail.items
+        if (!items && matchedTripDetail.days && Array.isArray(matchedTripDetail.days)) {
+            items = (matchedTripDetail.days as Array<{ day: number; activities: Array<Record<string, unknown> & { time: string; place: string }> }>).flatMap((d) =>
                 d.activities.map((act) => ({
                     ...act,
                     day_number: d.day,
@@ -181,19 +191,20 @@ export default function ChatWidget() {
 
         // 即使為 0 景點新行程，只要有 title 或 flight_info 亦回傳骨架供即時票價上下文使用
         const safeItems = Array.isArray(items) ? items : []
-        const tripFlightInfo = tripDetail.flight_info || (activeTrip as { flight_info?: LeanItinerary["flight_info"] }).flight_info
+        const tripFlightInfo = matchedTripDetail.flight_info || (activeTrip as { flight_info?: LeanItinerary["flight_info"] }).flight_info
         if (safeItems.length === 0 && !activeTrip.title?.trim() && !tripFlightInfo) return null
 
         const lean = getLeanItinerary(
             {
                 ...activeTrip,
+                ...matchedTripDetail,
                 flight_info: tripFlightInfo,
             },
             safeItems,
-            tripDetail.day_notes,   // 🆕 每日注意事項
-            tripDetail.day_costs,   // 🆕 每日預估花費
-            tripDetail.day_checklists, // 🆕 2026 Checklist
-            tripDetail.day_tickets,    // 🆕 2026 Tickets
+            matchedTripDetail.day_notes,   // 🆕 每日注意事項
+            matchedTripDetail.day_costs,   // 🆕 每日預估花費
+            matchedTripDetail.day_checklists, // 🆕 2026 Checklist
+            matchedTripDetail.day_tickets,    // 🆕 2026 Tickets
             focusedDay               // 🆕 2026 Adaptive Focus
         )
 
@@ -233,7 +244,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         }
 
         return lean
-    }, [activeTrip, tripDetail, tripLocation, weatherStore, focusedDay, zh])
+    }, [activeTrip, matchedTripDetail, tripLocation, weatherStore, focusedDay, zh])
 
     const [isOpen, setIsOpen] = useState(false)
     // 🆕 向後相容：將舊格式訊息遷移到新格式
@@ -1630,7 +1641,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                 {(() => {
                                                     const removeData = extractRemoveFunctionCall(msg.rawParts)
                                                     if (removeData) {
-                                                        return <RemoveItemPreviewCard removeData={removeData} currentTrip={tripDetail} />
+                                                        return <RemoveItemPreviewCard removeData={removeData} currentTrip={matchedTripDetail} />
                                                     }
                                                     return null
                                                 })()}
@@ -1638,9 +1649,21 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                 {(() => {
                                                     const poiItems = extractItineraryFunctionCalls(msg.rawParts)
                                                     if (poiItems.length === 1) {
-                                                        return <POIPreviewCard poiData={poiItems[0]} />
+                                                        return (
+                                                            <POIPreviewCard
+                                                                poiData={poiItems[0]}
+                                                                totalDays={resolvedTripTotalDays}
+                                                                tripStartDate={resolvedTripStartDate}
+                                                            />
+                                                        )
                                                     } else if (poiItems.length > 1) {
-                                                        return <BatchPOIPreviewCard items={poiItems} />
+                                                        return (
+                                                            <BatchPOIPreviewCard
+                                                                items={poiItems}
+                                                                totalDays={resolvedTripTotalDays}
+                                                                tripStartDate={resolvedTripStartDate}
+                                                            />
+                                                        )
                                                     }
                                                     return null
                                                 })()}

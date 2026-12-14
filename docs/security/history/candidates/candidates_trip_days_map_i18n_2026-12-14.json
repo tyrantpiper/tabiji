@@ -1,0 +1,42 @@
+[
+  {
+    "id": "backend/routers/trips.py:create_item_day_bounds_and_private_oracle",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 2637,
+    "end_line": 2718,
+    "attack_vector": "idor_private_oracle_and_day_bounds",
+    "hypothesis": "POST /api/trips/items could allow a non-owner collaborator to probe private owner items via day upper bound errors (Private Item Oracle), trigger Postgres 42703 by selecting nonexistent columns, or bypass upper-bound day validation on dated trips."
+  },
+  {
+    "id": "backend/utils/helpers.py:calculate_trip_days_dos_and_unicode",
+    "file_path": "backend/utils/helpers.py",
+    "start_line": 14,
+    "end_line": 90,
+    "attack_vector": "input_sanitization_and_dos",
+    "hypothesis": "calculate_trip_days or parse_trip_date_span could crash with ValueError on Unicode superscript digits in daily_locations keys, bypass bounds on whitespace ISO timestamps or inverted dates, or allow unbounded >365 day DoS."
+  },
+  {
+    "id": "backend/routers/geocode.py:locale_sanitization_and_log_injection",
+    "file_path": "backend/routers/geocode.py",
+    "start_line": 55,
+    "end_line": 125,
+    "attack_vector": "crlf_log_injection_and_parameter_tampering",
+    "hypothesis": "Unsanitized locale strings in POST /api/geocode/search could inject CRLF characters into server logs or pass arbitrary upstream query parameters to Photon/Nominatim."
+  },
+  {
+    "id": "cloudflare/edge-shield/worker.js:geocode_cache_v2_3_locale_isolation",
+    "file_path": "cloudflare/edge-shield/worker.js",
+    "start_line": 155,
+    "end_line": 220,
+    "attack_vector": "edge_cache_poisoning_and_cross_locale_leak",
+    "hypothesis": "Cloudflare Edge Shield /api/geocode/search caching could leak cached zh responses to en callers, collide with stale v=2.2 keys, or allow unauthenticated cross-user cache poisoning when Gemini API keys are present."
+  },
+  {
+    "id": "frontend/lib/map-localization.ts:style_transform_and_global_state_safety",
+    "file_path": "frontend/lib/map-localization.ts",
+    "start_line": 24,
+    "end_line": 255,
+    "attack_vector": "maplibre_expression_safety_and_error_boundary",
+    "hypothesis": "localizeOpenFreeMapStyle or syncMapLanguage could overwrite highway ref shield layers, allow empty-string OSM tags to blank labels, or throw uncaught 'Style is not done loading.' exceptions during async hydration or map teardown."
+  }
+]

@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react"
 import Map, { MapRef, Marker, Source, Layer, NavigationControl, AttributionControl } from "react-map-gl/maplibre"
-import type { MapLayerMouseEvent, MapLayerTouchEvent } from "react-map-gl/maplibre"
+import type { MapLayerMouseEvent, MapLayerTouchEvent, MapEvent, MapStyleDataEvent } from "react-map-gl/maplibre"
 import { Satellite, Map as MapIcon, Route, ArrowRight, Plane, Footprints, Car, Bus, Eye, Calendar, Bookmark } from "lucide-react"
 import "maplibre-gl/dist/maplibre-gl.css"
 import { configureMapLibreWorker } from "@/lib/maplibre-worker"
@@ -10,7 +10,15 @@ import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 configureMapLibreWorker()
 
 import { Trip, Activity } from "@/lib/itinerary-types"
-import { MAP_STYLES, MAP_LOCALIZATION, MAPILLARY } from "@/lib/constants"
+import { MAP_STYLES, MAPILLARY } from "@/lib/constants"
+import {
+    localizeOpenFreeMapStyle,
+    syncMapLanguage,
+    useMapLanguageSync,
+    isLocalizableNameLayer,
+    extractLocalizedFeatureName,
+} from "@/lib/map-localization"
+import { resolveTripTotalDays } from "@/lib/trip-days"
 import { useLanguage } from "@/lib/LanguageContext"
 import POIDetailDrawer, { POIBasicData } from "@/components/POIDetailDrawer"
 import {
@@ -75,6 +83,12 @@ export function prioritizeDayRouteSpecs<T extends { dayNum: number }>(
 function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollToDay, onAddPOI, pinnedPois }: MultiDayMasterMapProps) {
     const { lang } = useLanguage()
     const zh = lang === 'zh'
+    const langRef = useRef(lang)
+    useEffect(() => {
+        langRef.current = lang
+    }, [lang])
+    const [mapLoaded, setMapLoaded] = useState(false)
+    const initialGlobalState = useMemo(() => ({ lang }), [lang])
 
     const [localUserId, setLocalUserId] = useState<string | null>(null)
     useEffect(() => {
@@ -147,6 +161,7 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
     const [showMapillaryCoverage, setShowMapillaryCoverage] = useState<boolean>(false)
 
     const mapRef = useRef<MapRef>(null)
+    const bindMapRef = useMapLanguageSync(mapRef, lang, mapLoaded)
 
     // 🌐 2026 神經地圖雙向聯動監聽器 (接收 ChatWidget / POIPreviewCard 運鏡信號)
     useEffect(() => {
@@ -169,7 +184,11 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
             }
 
             // 更新跳動大頭針標記
-            setSearchResultMarker({ lat, lng, name: place_name || "選定地點" })
+            setSearchResultMarker({
+                lat,
+                lng,
+                name: place_name || (langRef.current === 'zh' ? "選定地點" : "Selected Location")
+            })
 
             const map = mapRef.current?.getMap()
             if (map) {
@@ -216,43 +235,36 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
             }
         }
 
-        // ② 原有 POI symbol 查詢
+        // ② 原有 POI symbol 查詢（採單一真相過濾名稱層，自動排除公路編號盾牌）
         const features = map.queryRenderedFeatures(bbox, {
             layers: map.getStyle()?.layers
-                ?.filter(l => l.type === 'symbol' && l.layout?.['text-field'])
+                ?.filter(isLocalizableNameLayer)
                 .map(l => l.id) || []
         })
 
         if (features && features.length > 0) {
             const feature = features[0]
-            const props = feature.properties || {}
+            const props = (feature.properties || {}) as Record<string, unknown>
             const coords = feature.geometry.type === 'Point'
                 ? (feature.geometry as GeoJSON.Point).coordinates
                 : [e.lngLat.lng, e.lngLat.lat]
 
-            const getName = () => {
-                for (const key of MAP_LOCALIZATION.CHINESE_NAME_KEYS) {
-                    if (props[key]) return props[key]
-                }
-                return props.name || (zh ? "地圖上的點" : "Map Point")
-            }
-
             const poiData: POIBasicData = {
-                name: getName(),
-                type: props.class || props.subclass || props.type || 'place',
+                name: extractLocalizedFeatureName(props, lang, zh ? "地圖上的點" : "Map Point"),
+                type: String(props.class || props.subclass || props.type || 'place'),
                 lat: coords[1],
                 lng: coords[0],
-                address: props.address || props.addr_street || props['addr:full'],
-                phone: props.phone || props['contact:phone'],
-                website: props.website || props['contact:website'],
-                opening_hours: props.opening_hours
+                address: (props.address || props.addr_street || props['addr:full']) as string | undefined,
+                phone: (props.phone || props['contact:phone']) as string | undefined,
+                website: (props.website || props['contact:website']) as string | undefined,
+                opening_hours: props.opening_hours as string | undefined
             }
 
             setSearchResultMarker({ lat: poiData.lat, lng: poiData.lng, name: poiData.name })
             setSelectedPOI(poiData)
             setPoiDrawerOpen(true)
         }
-    }, [showMapillaryCoverage, zh])
+    }, [showMapillaryCoverage, lang, zh])
 
     // 🆕 處理地圖長按 (任意取點)
     const handleMapLongPress = useCallback((e: MapLayerMouseEvent) => {
@@ -454,11 +466,11 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
         return { longitude: 121.5654, latitude: 25.0339, zoom: 11 }
     }, [validPoints])
 
-    // 4. 天數標籤清單
+    // 4. 天數標籤清單 (依單一真相總天數生成，確保空天亦可選取)
     const dayTabs = useMemo(() => {
-        if (!trip || !trip.days) return [0]
-        const availableDays = trip.days.map(d => d.day).sort((a, b) => a - b)
-        return [0, ...availableDays]
+        if (!trip) return [0]
+        const total = resolveTripTotalDays(trip)
+        return [0, ...Array.from({ length: total }, (_, i) => i + 1)]
     }, [trip])
 
     // 可選的天數清單 (排除 0 全體，保底至少 Day 1)
@@ -949,11 +961,24 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                     />
 
                     <Map
-                        ref={mapRef}
+                        ref={bindMapRef}
                         initialViewState={initialCenter}
                         mapStyle={MAP_STYLES.VECTOR}
-                        onLoad={() => {
+                        transformStyle={localizeOpenFreeMapStyle}
+                        globalState={initialGlobalState}
+                        onLoad={(e: MapEvent) => {
+                            setMapLoaded(true)
+                            const map = e?.target ?? mapRef.current?.getMap()
+                            if (map) {
+                                syncMapLanguage(map, langRef.current)
+                            }
                             fitMapToBounds(mapRef.current)
+                        }}
+                        onStyleData={(e: MapStyleDataEvent) => {
+                            const map = e?.target ?? mapRef.current?.getMap()
+                            if (map) {
+                                syncMapLanguage(map, langRef.current)
+                            }
                         }}
                         onMoveStart={() => {
                             handleMapMoveStart()

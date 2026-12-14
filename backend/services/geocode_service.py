@@ -869,7 +869,8 @@ async def geocode_with_photon(
     location_bias_scale: float = None, 
     osm_tag: str = None, 
     country_code: str = None,
-    bbox: str = None
+    bbox: str = None,
+    lang: Optional[str] = None,
 ):
     """Photon 地理編碼 (基於 OpenStreetMap + Elasticsearch，模糊搜尋強)
     
@@ -898,6 +899,8 @@ async def geocode_with_photon(
                 "q": query_text,
                 "limit": safe_limit,
             }
+            if lang and str(lang).strip().lower() == "en":
+                params["lang"] = "en"
             
             # 🆕 Country Bias（OSM/Photon 對 HK/MO 特別行政區不支援 countrycode=hk/mo，改以區域 bbox 約束防零結果黑洞）
             if country_code:
@@ -5051,10 +5054,14 @@ async def smart_geocode_logic(
     bbox: Optional[str] = None,       # 🆕 P2: 地圖視窗邊界 (minLon,minLat,maxLon,maxLat)
     allow_overpass: bool = True,      # 🆕 批次行程自癒時關閉全國 Overpass 掃描
     _allow_paren_fallback: bool = True,  # 🛡️ 括號/前綴長標題單次降級守衛（保護舊版 SW 用戶且防無窮遞迴）
+    locale: str = "zh",               # 🆕 前端介面語系 ('zh' | 'en')
 ) -> dict:
     clean_query = (query or "").strip()[:500]
     if not clean_query:
         return {"results": [], "source": "none"}
+
+    is_en = str(locale or "zh").strip().lower().startswith("en")
+    photon_lang_kwargs: Dict[str, Any] = {"lang": "en"} if is_en else {}
 
     # limit=None 或 <=0：上游單次安全抓取上限 25，去重與智慧排序後「有多少筆顯示多少筆」；
     # limit=1 等小量查詢至少抓 15 筆候選池供 rerank_top_k 擇優，再依 return_limit 切片遵守向下相容契約。
@@ -5265,18 +5272,23 @@ async def smart_geocode_logic(
             search_terms = [clean_query]
 
     if can_instant_return and landmark_data:
-        lm_addr = f"{landmark_data.get('display', display_name)}, {landmark_data.get('country', '')}"
+        lm_name = (
+            (landmark_data.get("search") or landmark_data.get("display", display_name))
+            if is_en
+            else landmark_data.get("display", display_name)
+        )
+        lm_addr = f"{lm_name}, {landmark_data.get('country', '')}"
         instant_result = {
             "lat": landmark_data["lat"],
             "lng": landmark_data["lng"],
-            "name": landmark_data.get("display", display_name),
+            "name": lm_name,
             "display_name": lm_addr,
             "address": lm_addr,
             "type": "landmark",
             "source": "landmarks_db",
             "original_name": clean_query
         }
-        log_debug(f"   ⚡ INSTANT RETURN: {display_name} ({landmark_data['lat']}, {landmark_data['lng']})")
+        log_debug(f"   ⚡ INSTANT RETURN: {lm_name} ({landmark_data['lat']}, {landmark_data['lng']})")
         return {"results": [instant_result], "source": "landmarks_db"}
 
     # ⚡ 括號備註／時間前綴精確地標直達（如『淺草寺 (雷門拍照)』『晴空塔（夜景拍照）』『10:00 築地市場（海鮮早餐）』）：
@@ -5297,18 +5309,23 @@ async def smart_geocode_logic(
                 and _is_exact_landmark_match(cleaned_paren_query, p_lm, p_disp)
                 and not _is_chain_brand_entry(cleaned_paren_query, p_lm, p_disp)
             ):
-                lm_addr = f"{p_lm.get('display', p_disp)}, {p_lm.get('country', '')}"
+                p_name = (
+                    (p_lm.get("search") or p_lm.get("display", p_disp))
+                    if is_en
+                    else p_lm.get("display", p_disp)
+                )
+                lm_addr = f"{p_name}, {p_lm.get('country', '')}"
                 instant_result = {
                     "lat": p_lm["lat"],
                     "lng": p_lm["lng"],
-                    "name": p_lm.get("display", p_disp),
+                    "name": p_name,
                     "display_name": lm_addr,
                     "address": lm_addr,
                     "type": "landmark",
                     "source": "landmarks_db",
                     "original_name": clean_query,
                 }
-                log_debug(f"   ⚡ PAREN-CLEAN INSTANT RETURN: '{clean_query}' -> {p_disp} ({p_lm['lat']}, {p_lm['lng']})")
+                log_debug(f"   ⚡ PAREN-CLEAN INSTANT RETURN: '{clean_query}' -> {p_name} ({p_lm['lat']}, {p_lm['lng']})")
                 return {"results": [instant_result], "source": "landmarks_db"}
     
     # 🆕 Step 2: 投機性並行搜尋 (Speculative Parallelism)
@@ -5395,6 +5412,7 @@ async def smart_geocode_logic(
             speculative_zoom,
             country_code=api_country_lock,
             bbox=effective_bbox,
+            **photon_lang_kwargs,
         )
     )
     tasks.append(speculative_task)
@@ -5418,6 +5436,7 @@ async def smart_geocode_logic(
                     osm_tag=global_osm_tag,
                     country_code=api_country_lock,
                     bbox=None,
+                    **photon_lang_kwargs,
                 )
             )
             tasks.append(global_task)
@@ -5445,6 +5464,7 @@ async def smart_geocode_logic(
                     location_bias_scale=None,
                     country_code=api_country_lock,
                     bbox=None,
+                    **photon_lang_kwargs,
                 )
             )
             tasks.append(global_task)
@@ -5543,6 +5563,7 @@ async def smart_geocode_logic(
             bbox=bbox,
             allow_overpass=allow_overpass,
             _allow_paren_fallback=False,
+            locale=locale,
         )
 
     # 空間感知 Nominatim 短路評估：
@@ -5667,6 +5688,7 @@ async def smart_geocode_logic(
                     use_variant_zoom,
                     country_code=api_country_lock,
                     bbox=effective_bbox,
+                    **photon_lang_kwargs,
                 )
                 for q in pending_photon_queries
             ],
@@ -5723,7 +5745,7 @@ async def smart_geocode_logic(
                             params=params,
                             headers={
                                 "User-Agent": os.getenv("APP_USER_AGENT", "TabijiTravelPWA/1.0 (https://www.tabijiapp.com; contact@tabijiapp.com)"),
-                                "Accept-Language": "zh-TW,zh,en",
+                                "Accept-Language": "en,zh-TW;q=0.5" if is_en else "zh-TW,zh,en",
                             },
                         )
                         nom_status = getattr(res, "status_code", 200)
@@ -5826,9 +5848,10 @@ async def smart_geocode_logic(
         prefix_label=city_prefix_key,
     )
 
-    # 🆕 注入中文顯示名稱（僅限單一權威地標之全詞精確匹配且非連鎖品牌，絕不覆寫分店名！）
+    # 🆕 注入中文顯示名稱（僅限非英文模式、單一權威地標之全詞精確匹配且非連鎖品牌，絕不覆寫分店名！）
     if (
-        chinese_display
+        not is_en
+        and chinese_display
         and ranked
         and landmark_data is not None
         and _is_exact_landmark_match(clean_query, landmark_data, chinese_display)
@@ -5867,6 +5890,7 @@ async def smart_geocode_logic(
             bbox=bbox,
             allow_overpass=allow_overpass,
             _allow_paren_fallback=False,
+            locale=locale,
         )
 
     return {"results": ranked, "source": found_source}

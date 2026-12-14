@@ -2,6 +2,34 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import MiniSearch from 'minisearch'
+import { useLanguage, type Language } from '@/lib/LanguageContext'
+
+const REGION_CITY_EN_MAP: Record<string, string> = {
+    "東京都": "Tokyo",
+    "大阪市": "Osaka",
+    "京都市": "Kyoto",
+    "首爾": "Seoul",
+    "釜山": "Busan",
+    "濟州": "Jeju",
+    "metro": "Metro",
+}
+
+const PURE_ASCII_RE = /^[\x20-\x7E]+$/
+
+function titleCaseAscii(text: string): string {
+    return text.replace(/(^|\s)([a-z])/g, (_, sep: string, ch: string) => sep + ch.toUpperCase())
+}
+
+function resolveBrandEnglishDisplay(brandName: string, searchTerm: string, aliases?: string[]): string {
+    if (PURE_ASCII_RE.test(brandName)) {
+        return brandName
+    }
+    const asciiAlias = aliases?.find((a) => typeof a === 'string' && a.trim().length > 0 && PURE_ASCII_RE.test(a.trim()))
+    if (asciiAlias) {
+        return titleCaseAscii(asciiAlias.trim())
+    }
+    return searchTerm
+}
 
 /**
  * 🆕 Bigram 分詞器 (對中日韓與混排文字有效)
@@ -146,7 +174,9 @@ function fuzzyScore(query: string, target: string): number {
  * const { search, isLoaded, isLoading } = useLocalGeocode()
  * const results = search("淺草寺", 5)
  */
-export function useLocalGeocode() {
+export function useLocalGeocode(langOverride?: Language) {
+    const { lang: contextLang } = useLanguage()
+    const effectiveLang = langOverride ?? contextLang
     const [landmarks, setLandmarks] = useState<Record<string, LandmarkEntry>>({})
     const [brands, setBrands] = useState<Record<string, Record<string, BrandEntry>>>({})
     // 🆕 行政區資料: { JP: { 東京都: [[...], [...]] }, KR: { 首爾: [...] } }
@@ -245,20 +275,24 @@ export function useLocalGeocode() {
         loadData()
     }, [])
 
-    // 🆕 MiniSearch 引擎 (替代舊的 array-based 索引)
+    // 🆕 MiniSearch 引擎 (替代舊的 array-based 索引；並存 displayZh/displayEn 與 parentZh/parentEn，切語系 O(1) 不重建索引)
     const miniSearchEngine = useMemo(() => {
         const engine = new MiniSearch<{
             id: string
             display: string
+            displayZh: string
+            displayEn: string
             searchText: string
             lat?: number
             lng?: number
             country?: string
             parent?: string  // 🆕 行政區父層級
+            parentZh?: string
+            parentEn?: string
             type: 'landmark' | 'brand' | 'region'  // 🆕 新增 region
         }>({
             fields: ['display', 'searchText'],
-            storeFields: ['display', 'searchText', 'lat', 'lng', 'country', 'parent', 'type'],
+            storeFields: ['display', 'displayZh', 'displayEn', 'searchText', 'lat', 'lng', 'country', 'parent', 'parentZh', 'parentEn', 'type'],
             tokenize: (text) => bigramTokenize(normalizeForFuzzy(text)),
             searchOptions: {
                 prefix: true,
@@ -271,20 +305,28 @@ export function useLocalGeocode() {
         const documents: Array<{
             id: string
             display: string
+            displayZh: string
+            displayEn: string
             searchText: string
             lat?: number
             lng?: number
             country?: string
             parent?: string
+            parentZh?: string
+            parentEn?: string
             type: 'landmark' | 'brand' | 'region'
         }> = []
 
         // 索引景點
         for (const [key, entry] of Object.entries(landmarks)) {
             const allText = [key, entry.display, entry.search, ...entry.aliases].join(' ')
+            const displayZh = entry.display
+            const displayEn = entry.search?.trim() ? entry.search.trim() : entry.display
             documents.push({
                 id: `landmark:${key}`,
-                display: entry.display,
+                display: displayZh,
+                displayZh,
+                displayEn,
                 searchText: allText,
                 lat: entry.lat,
                 lng: entry.lng,
@@ -299,9 +341,13 @@ export function useLocalGeocode() {
             for (const [brandName, brand] of Object.entries(categoryBrands)) {
                 if (typeof brand !== 'object' || !brand.search_term) continue
                 const allText = [brandName, brand.search_term, ...(brand.aliases || [])].join(' ')
+                const displayZh = brand.search_term
+                const displayEn = resolveBrandEnglishDisplay(brandName, brand.search_term, brand.aliases)
                 documents.push({
                     id: `brand:${brandName}`,
-                    display: brand.search_term,
+                    display: displayZh,
+                    displayZh,
+                    displayEn,
                     searchText: allText,
                     type: 'brand'
                 })
@@ -314,18 +360,24 @@ export function useLocalGeocode() {
             if (!cities || typeof cities !== 'object') continue
             for (const [cityName, wards] of Object.entries(cities)) {
                 if (!Array.isArray(wards)) continue
+                const parentEn = REGION_CITY_EN_MAP[cityName] || cityName
                 for (const ward of wards) {
                     if (!Array.isArray(ward) || ward.length < 5) continue
                     const [name_zh, name_local, name_en, lat, lng, aliases = []] = ward as [string, string, string, number, number, string[]]
                     const allText = [name_zh, name_local, name_en, ...(aliases || [])].join(' ')
+                    const displayEn = name_en?.trim() ? name_en.trim() : name_zh
                     documents.push({
                         id: `region:${country}:${cityName}:${name_zh}`,  // 🆕 加入 cityName 避免重複
                         display: name_zh,
+                        displayZh: name_zh,
+                        displayEn,
                         searchText: allText,
                         lat,
                         lng,
                         country,
                         parent: cityName,  // 🆕 父層級用於 breadcrumb
+                        parentZh: cityName,
+                        parentEn,
                         type: 'region'
                     })
                     regionCount++
@@ -369,22 +421,23 @@ export function useLocalGeocode() {
             return false
         })
 
-        // 🆕 Region boost: 行政區優先顯示
+        // 🆕 Region boost: 行政區優先顯示（依 effectiveLang O(1) 切換 display/parent，不重建索引）
+        const isEn = effectiveLang === 'en'
         const sorted = filtered
             .map(result => ({
                 name: result.id.split(':').slice(1).join(':'),  // 處理 region:JP:新宿區 格式
-                display: result.display,
+                display: isEn ? (result.displayEn || result.display) : (result.displayZh || result.display),
                 lat: result.lat,
                 lng: result.lng,
                 country: result.country,
-                parent: result.parent,  // 🆕 父層級 for breadcrumb
+                parent: isEn ? (result.parentEn ?? result.parent) : (result.parentZh ?? result.parent),  // 🆕 父層級 for breadcrumb
                 type: result.type,
                 score: result.score * (result.type === 'region' ? 1.5 : 1)  // 🆕 Region boost
             }))
             .sort((a, b) => b.score - a.score)
 
         return limit && limit > 0 ? sorted.slice(0, limit) : sorted
-    }, [miniSearchEngine, isLoaded])
+    }, [miniSearchEngine, isLoaded, effectiveLang])
 
     return {
         search,

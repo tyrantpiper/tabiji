@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-08T06:00:00Z",
+  "last_audit_date": "2026-12-14T08:35:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 524,
-    "audited_targets": 524,
+    "total_targets": 529,
+    "audited_targets": 529,
     "verified_vulnerabilities": 53,
     "remediated_vulnerabilities": 278,
-    "dismissed_hypotheses": 193
+    "dismissed_hypotheses": 198
   },
   "targets": [
     {
@@ -6900,6 +6900,73 @@
       "validator_details": "Removed hardcoded 602410 fallback and static Aviasales homepage anchor; replaced with ContextualAffiliatePillRow (placement=research_cta) using extractKnownDestination + useTripContextSafe().",
       "remediated_at": "2026-12-08T06:00:00Z",
       "resolution": "Implemented in frontend/components/chat/DeepResearchCard.tsx; verified in affiliate-safety-net-sentinel.test.ts & affiliate-contextual-placements.test.tsx"
+    },
+    {
+      "id": "backend/routers/trips.py:create_item_day_bounds_and_private_oracle",
+      "target_type": "backend_trips_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "idor_private_oracle_and_day_bounds",
+        "postgres_42703_schema_safety"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-14_trip_days_map_i18n.md",
+      "validator_details": "Explicit column projections omit nonexistent columns (preventing 42703); _is_day_item_visible_to_user filters max_visible_item_day (blocking Private Item Oracle); parse_trip_date_span + CreateItemRequest day_number(ge=1, le=365) enforces dated upper bounds.",
+      "audited_at": "2026-12-14T08:35:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py (DISMISSED) and backend/tests/test_trip_days_and_geocode_locale.py"
+    },
+    {
+      "id": "backend/utils/helpers.py:calculate_trip_days_dos_and_unicode",
+      "target_type": "backend_shared_helper",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "input_sanitization_and_dos",
+        "unicode_superscript_valueerror"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-14_trip_days_map_i18n.md",
+      "validator_details": "isascii() and isdigit() rejects Unicode superscript digits; parse_trip_date_span normalizes T/space timestamps and clamps inverted dates to 1; MAX_TRIP_DAYS=365 bounds all return paths.",
+      "audited_at": "2026-12-14T08:35:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py (DISMISSED) and backend/tests/test_trip_days_and_geocode_locale.py"
+    },
+    {
+      "id": "backend/routers/geocode.py:locale_sanitization_and_log_injection",
+      "target_type": "backend_geocode_router",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "crlf_log_injection_and_parameter_tampering"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-14_trip_days_map_i18n.md",
+      "validator_details": "body.locale (max_length=32) canonicalized to binary allowlist {en, zh} prior to log_debug and downstream smart_geocode_logic / _timed_smart_search.",
+      "audited_at": "2026-12-14T08:35:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py (DISMISSED) and backend/tests/test_trip_days_and_geocode_locale.py"
+    },
+    {
+      "id": "cloudflare/edge-shield/worker.js:geocode_cache_v2_3_locale_isolation",
+      "target_type": "cloudflare_edge_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "edge_cache_poisoning_and_cross_locale_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-14_trip_days_map_i18n.md",
+      "validator_details": "Cache key bumped to v=2.3 with normalized searchParams locale isolation, zb=macro bucketing, and !hasGeminiKey bypass.",
+      "audited_at": "2026-12-14T08:35:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py (DISMISSED) and frontend/__tests__/remediation-t1-to-t9.test.tsx"
+    },
+    {
+      "id": "frontend/lib/map-localization.ts:style_transform_and_global_state_safety",
+      "target_type": "frontend_map_localization",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "maplibre_expression_safety_and_error_boundary"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-14_trip_days_map_i18n.md",
+      "validator_details": "isLocalizableNameLayer protects highway ref shields; buildNonEmptyTagChain prevents empty-string OSM tag blanking; syncMapLanguage wraps MapLibre API calls in try/catch with O(1) global-state short-circuit.",
+      "audited_at": "2026-12-14T08:35:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py (DISMISSED) and frontend/__tests__/map-localization.test.ts"
     }
   ],
   "known_design_intents": {

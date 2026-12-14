@@ -37,6 +37,7 @@ import { expensesApi, tripsApi } from "@/lib/api"
 import { ActuaryDialogCard } from "@/components/ActuaryDialogCard"
 import { SyncStatusBadge } from "@/components/ui/SyncStatusBadge"
 import { useSyncStatusStore } from "@/lib/stores/syncStatusStore"
+import { addDaysLocal, parseLocalYmd, resolveTripTotalDays } from "@/lib/trip-days"
 
 interface TripMember {
     user_id: string;
@@ -413,20 +414,11 @@ export function ToolsView({ isActive = true }: { isActive?: boolean } = {}) {
 
         // 1. Add Trip Dates (if active)
         try {
-            if (activeTrip?.start_date) {
-                // Use T00:00:00 to force local timezone interpretation
-                // 🛡️ 正規化：防止 ISO 時間戳拼接雙 T
-                const startStr = (activeTrip.start_date || '').split('T')[0]
-                const endStr = (activeTrip.end_date || '').split('T')[0]
-                const start = new Date(startStr + 'T00:00:00')
-                const end = endStr
-                    ? new Date(endStr + 'T00:00:00')
-                    : new Date(start.getTime() + ((activeTrip.days?.length || 7) - 1) * 24 * 60 * 60 * 1000)
-
-                if (!isNaN(start.getTime())) {
-                    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-                        dateSet.add(formatLocalDate(d))
-                    }
+            const start = parseLocalYmd(activeTrip?.start_date)
+            if (start) {
+                const totalDays = resolveTripTotalDays(activeTrip)
+                for (let i = 0; i < totalDays; i++) {
+                    dateSet.add(formatLocalDate(addDaysLocal(start, i)))
                 }
             }
         } catch (e) { console.error("Error calculating trip dates:", e) }

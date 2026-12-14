@@ -27,6 +27,14 @@ import { expensesApi, aiApi } from "@/lib/api"
 import { broadcastTripEvent } from "@/lib/hooks/useTripRealtime"
 import { debugLog } from "@/lib/debug"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { addDaysLocal, formatLocalYmd, parseLocalYmd, resolveTripTotalDays } from "@/lib/trip-days"
+
+function normalizeDateYmd(raw?: string | null): string {
+    if (!raw) return ""
+    const parsed = parseLocalYmd(raw)
+    if (parsed) return formatLocalYmd(parsed)
+    return String(raw).trim().split("T")[0].split(" ")[0]
+}
 
 // Shared Constants
 const PAYMENT_METHODS = [
@@ -252,7 +260,7 @@ export function ExpenseDialog({
                 setPayerId(editItem.payer_id || editItem.payer_name || "")
                 
                 const rawDate = editItem.expense_date || editItem.created_at || ''
-                const dbDate = rawDate.split('T')[0]
+                const dbDate = normalizeDateYmd(rawDate)
                 setExpenseDate(dbDate || formatLocalDate(new Date()))
                 setInputCurrency(editItem.currency || "JPY")
                 
@@ -279,9 +287,13 @@ export function ExpenseDialog({
                 setPayerId("")
 
                 const todayStr = formatLocalDate(new Date())
-                if (activeTrip?.start_date) {
-                    const start = (activeTrip.start_date || '').split('T')[0]
-                    const end = (activeTrip.end_date || activeTrip.start_date || '').split('T')[0]
+                const parsedTripStart = parseLocalYmd(activeTrip?.start_date)
+                if (parsedTripStart) {
+                    const start = formatLocalDate(parsedTripStart)
+                    const parsedTripEnd = parseLocalYmd(activeTrip?.end_date)
+                    const end = parsedTripEnd
+                        ? formatLocalDate(parsedTripEnd)
+                        : formatLocalDate(addDaysLocal(parsedTripStart, Math.max(0, resolveTripTotalDays(activeTrip) - 1)))
                     if (todayStr < start || todayStr > end) {
                         setExpenseDate(start)
                     } else {
@@ -393,10 +405,12 @@ export function ExpenseDialog({
         if (parseResult.notes) setNotes(parseResult.notes)
 
         if (parseResult.expense_date) {
-            const parsedDate = parseResult.expense_date.split('T')[0]
-            if (activeTrip?.start_date && activeTrip?.end_date) {
-                const tripStart = (activeTrip.start_date || '').split('T')[0]
-                const tripEnd = (activeTrip.end_date || '').split('T')[0]
+            const parsedDate = normalizeDateYmd(parseResult.expense_date)
+            const parsedTripStart = parseLocalYmd(activeTrip?.start_date)
+            const parsedTripEnd = parseLocalYmd(activeTrip?.end_date)
+            if (parsedTripStart && parsedTripEnd) {
+                const tripStart = formatLocalDate(parsedTripStart)
+                const tripEnd = formatLocalDate(parsedTripEnd)
                 if (parsedDate >= tripStart && parsedDate <= tripEnd) {
                     setExpenseDate(parsedDate)
                 } else {
@@ -785,36 +799,47 @@ export function ExpenseDialog({
                                 <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
                                     <Calendar className="w-3 h-3" /> Day
                                 </Label>
-                                {activeTrip?.start_date ? (
-                                     <select
-                                        value={expenseDate}
-                                        onChange={e => setExpenseDate(e.target.value)}
-                                        disabled={isSavingExpense}
-                                        className="w-full h-10 px-3 text-sm rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 font-medium appearance-none shadow-sm disabled:opacity-50"
-                                    >
-                                        {(() => {
-                                            const startClean = (String(activeTrip.start_date!) || '').split('T')[0]
-                                            const endClean = activeTrip.end_date ? (String(activeTrip.end_date) || '').split('T')[0] : null
-                                            const startDate = new Date(startClean.replace(/-/g, '/'))
-                                            const endDate = endClean ? new Date(endClean.replace(/-/g, '/')) : null
-                                            const totalDays = activeTrip.days?.length || 
-                                                (endDate ? Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1 : 7)
-
-                                            return Array.from({ length: totalDays }, (_, i) => {
-                                                const date = new Date(startDate)
-                                                date.setDate(date.getDate() + i)
-                                                const dateStr = formatLocalDate(date)
-                                                return (
-                                                    <option key={i} value={dateStr}>
-                                                        Day {i + 1} ({date.getMonth()+1}/{date.getDate()})
-                                                    </option>
-                                                )
-                                            })
-                                        })()}
-                                    </select>
-                                ) : (
-                                    <div className="h-10 flex items-center justify-center text-[10px] text-slate-400 bg-slate-50 rounded-xl border border-dashed">{t('exp_select_trip_first')}</div>
-                                )}
+                                {(() => {
+                                    const startDate = parseLocalYmd(activeTrip?.start_date)
+                                    if (!startDate) {
+                                        return (
+                                            <div className="h-10 flex items-center justify-center text-[10px] text-slate-400 bg-slate-50 rounded-xl border border-dashed">
+                                                {t('exp_select_trip_first')}
+                                            </div>
+                                        )
+                                    }
+                                    const totalDays = resolveTripTotalDays(activeTrip)
+                                    const dayOptions = Array.from({ length: totalDays }, (_, i) => {
+                                        const date = addDaysLocal(startDate, i)
+                                        return {
+                                            key: i,
+                                            value: formatLocalDate(date),
+                                            label: `Day ${i + 1} (${date.getMonth() + 1}/${date.getDate()})`,
+                                        }
+                                    })
+                                    const hasOutOfRangeDate = Boolean(
+                                        expenseDate && !dayOptions.some(opt => opt.value === expenseDate)
+                                    )
+                                    return (
+                                        <select
+                                            value={expenseDate}
+                                            onChange={e => setExpenseDate(e.target.value)}
+                                            disabled={isSavingExpense}
+                                            className="w-full h-10 px-3 text-sm rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 font-medium appearance-none shadow-sm disabled:opacity-50"
+                                        >
+                                            {hasOutOfRangeDate && (
+                                                <option key="existing-out-of-range" value={expenseDate}>
+                                                    {expenseDate}
+                                                </option>
+                                            )}
+                                            {dayOptions.map(opt => (
+                                                <option key={opt.key} value={opt.value}>
+                                                    {opt.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )
+                                })()}
                             </div>
 
                             <div className="flex-1 space-y-2 min-w-0">

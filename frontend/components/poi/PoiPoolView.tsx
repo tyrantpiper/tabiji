@@ -20,6 +20,7 @@ import {
 } from "@/lib/poi-category-protocol"
 import { CustomCategoryModal } from "./CustomCategoryModal"
 import { Trip } from "@/lib/itinerary-types"
+import { MAX_TRIP_DAYS, addDaysLocal, clampTripDay, parseLocalYmd, resolveTripTotalDays } from "@/lib/trip-days"
 import { cn, openExternalLink } from "@/lib/utils"
 import { toast } from "sonner"
 import {
@@ -64,7 +65,8 @@ export function PoiPoolView({
     onBack,
     onAddPoiToTrip,
 }: PoiPoolViewProps) {
-    const { t } = useLanguage()
+    const { t, lang } = useLanguage()
+    const zh = lang === "zh"
     const haptic = useHaptic()
 
     const {
@@ -140,13 +142,12 @@ export function PoiPoolView({
         return { total, pinned }
     }, [poiList])
 
-    // 當前有效天數清單 (行程內模式)
+    // 當前有效天數清單 (行程內模式：具 currentTrip 時以單一真相為準，不受過期 totalDays prop 撐大)
     const calculatedDays = useMemo(() => {
-        if (!currentTrip) return Array.from({ length: totalDays || 1 }, (_, i) => i + 1)
-        if (Array.isArray(currentTrip.days) && currentTrip.days.length > 0) {
-            return currentTrip.days.map((d) => d.day)
-        }
-        return Array.from({ length: totalDays || 1 }, (_, i) => i + 1)
+        const count = currentTrip
+            ? resolveTripTotalDays(currentTrip)
+            : Math.min(MAX_TRIP_DAYS, Math.max(1, Number.isFinite(totalDays) ? Math.floor(totalDays) : 1))
+        return Array.from({ length: count }, (_, i) => i + 1)
     }, [currentTrip, totalDays])
 
     // 篩選後清單
@@ -237,8 +238,10 @@ export function PoiPoolView({
 
         toast.success(
             finalTime && finalTime !== "未定"
-                ? `已加入第 ${dayNum} 天 (${finalTime}) 行程！`
-                : t('poi_added_to_trip', { day: dayNum }) || `已加入第 ${dayNum} 天行程！`
+                ? (zh
+                    ? `已加入第 ${dayNum} 天 (${finalTime}) 行程！`
+                    : `Added to Day ${dayNum} (${finalTime})!`)
+                : t('poi_added_to_trip', { day: dayNum }) || (zh ? `已加入第 ${dayNum} 天行程！` : `Added to Day ${dayNum}!`)
         )
     }
 
@@ -852,9 +855,13 @@ export function PoiPoolView({
                                 </DialogTitle>
                                 <DialogDescription className="text-xs text-[#5C6B68] dark:text-[#A2B1AE]">
                                     {schedulingPoi ? (
-                                        <span>將 <strong className="text-[#1E2927] dark:text-[#E5EBEA] font-bold">「{schedulingPoi.title}」</strong> 加入以下哪趟旅程？</span>
+                                        zh ? (
+                                            <span>將 <strong className="text-[#1E2927] dark:text-[#E5EBEA] font-bold">「{schedulingPoi.title}」</strong> 加入以下哪趟旅程？</span>
+                                        ) : (
+                                            <span>Add <strong className="text-[#1E2927] dark:text-[#E5EBEA] font-bold">&ldquo;{schedulingPoi.title}&rdquo;</strong> to which trip?</span>
+                                        )
                                     ) : (
-                                        t('poi_select_trip_desc') || "選擇要加入的地點與行程"
+                                        t('poi_select_trip_desc') || (zh ? "選擇要加入的地點與行程" : "Select a trip to schedule")
                                     )}
                                 </DialogDescription>
                             </DialogHeader>
@@ -866,7 +873,7 @@ export function PoiPoolView({
                                     </div>
                                 ) : (
                                     allTrips.map((tr) => {
-                                        const daysCount = Array.isArray(tr.days) && tr.days.length > 0 ? tr.days.length : 1
+                                        const daysCount = resolveTripTotalDays(tr)
                                         const dateStr = tr.start_date
                                             ? `${tr.start_date.split('T')[0].replace(/-/g, '/')} ~ ${(tr.end_date || tr.start_date).split('T')[0].replace(/-/g, '/')}`
                                             : null
@@ -878,6 +885,7 @@ export function PoiPoolView({
                                                 onClick={() => {
                                                     haptic.selection()
                                                     setSelectedTripForScheduling(tr)
+                                                    setSelectedDayForScheduling(1)
                                                 }}
                                                 className="w-full text-left p-3.5 rounded-2xl bg-black/3 dark:bg-white/4 hover:bg-emerald-500/10 hover:border-emerald-500/30 border border-transparent transition-all flex items-center justify-between group active:scale-[0.98] cursor-pointer"
                                             >
@@ -891,7 +899,7 @@ export function PoiPoolView({
                                                     <div className="flex items-center gap-2 mt-1 text-[11px] text-[#5C6B68] dark:text-[#A2B1AE]">
                                                         {dateStr && <span>{dateStr}</span>}
                                                         <span className="px-1.5 py-0.2 rounded bg-black/5 dark:bg-white/5 font-mono">
-                                                            {daysCount} 天
+                                                            {zh ? `${daysCount} 天` : `${daysCount} ${daysCount === 1 ? "day" : "days"}`}
                                                         </span>
                                                     </div>
                                                 </div>
@@ -937,44 +945,49 @@ export function PoiPoolView({
                                     <span className="text-emerald-600 dark:text-emerald-400">*</span>
                                 </label>
                                 <div className="grid grid-cols-3 gap-2 max-h-36 overflow-y-auto pr-1">
-                                    {(Array.isArray(selectedTripForScheduling.days) && selectedTripForScheduling.days.length > 0
-                                        ? selectedTripForScheduling.days.map((d) => d.day)
-                                        : [1, 2, 3]
-                                    ).map((d) => {
-                                        let dateLabel = ""
-                                        if (selectedTripForScheduling.start_date) {
-                                            const [sy, sm, sd] = selectedTripForScheduling.start_date.split('T')[0].split('-').map(Number)
-                                            const dt = new Date(sy, sm - 1, sd + (d - 1))
-                                            dateLabel = `${dt.getMonth() + 1}/${dt.getDate()} (${["日", "一", "二", "三", "四", "五", "六"][dt.getDay()]})`
-                                        }
-                                        const isSelected = selectedDayForScheduling === d
+                                    {(() => {
+                                        const targetTripTotalDays = resolveTripTotalDays(selectedTripForScheduling)
+                                        const startBase = parseLocalYmd(selectedTripForScheduling.start_date)
+                                        const weekNames = zh
+                                            ? ["日", "一", "二", "三", "四", "五", "六"]
+                                            : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+                                        const safeSelectedDay = clampTripDay(selectedDayForScheduling, targetTripTotalDays)
 
-                                        return (
-                                            <button
-                                                key={d}
-                                                type="button"
-                                                onClick={() => {
-                                                    haptic.selection()
-                                                    setSelectedDayForScheduling(d)
-                                                }}
-                                                className={cn(
-                                                    "p-2 rounded-2xl border transition-all text-center flex flex-col items-center justify-center gap-0.5 active:scale-95 cursor-pointer",
-                                                    isSelected
-                                                        ? "bg-emerald-600 text-white border-emerald-600 shadow-md font-bold"
-                                                        : "bg-black/3 dark:bg-white/4 hover:bg-black/5 dark:hover:bg-white/10 text-[#1E2927] dark:text-[#E5EBEA] border-black/5 dark:border-white/5"
-                                                )}
-                                            >
-                                                <span className="text-xs font-bold">
-                                                    {t('poi_day_n', { day: d }) || `第 ${d} 天`}
-                                                </span>
-                                                {dateLabel && (
-                                                    <span className={cn("text-[9px]", isSelected ? "text-white/80" : "text-[#5C6B68] dark:text-[#A2B1AE]")}>
-                                                        {dateLabel}
+                                        return Array.from({ length: targetTripTotalDays }, (_, i) => i + 1).map((d) => {
+                                            let dateLabel = ""
+                                            if (startBase) {
+                                                const dt = addDaysLocal(startBase, d - 1)
+                                                dateLabel = `${dt.getMonth() + 1}/${dt.getDate()} (${weekNames[dt.getDay()]})`
+                                            }
+                                            const isSelected = safeSelectedDay === d
+
+                                            return (
+                                                <button
+                                                    key={d}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        haptic.selection()
+                                                        setSelectedDayForScheduling(d)
+                                                    }}
+                                                    className={cn(
+                                                        "p-2 rounded-2xl border transition-all text-center flex flex-col items-center justify-center gap-0.5 active:scale-95 cursor-pointer",
+                                                        isSelected
+                                                            ? "bg-emerald-600 text-white border-emerald-600 shadow-md font-bold"
+                                                            : "bg-black/3 dark:bg-white/4 hover:bg-black/5 dark:hover:bg-white/10 text-[#1E2927] dark:text-[#E5EBEA] border-black/5 dark:border-white/5"
+                                                    )}
+                                                >
+                                                    <span className="text-xs font-bold">
+                                                        {t('poi_day_n', { day: d }) || `第 ${d} 天`}
                                                     </span>
-                                                )}
-                                            </button>
-                                        )
-                                    })}
+                                                    {dateLabel && (
+                                                        <span className={cn("text-[9px]", isSelected ? "text-white/80" : "text-[#5C6B68] dark:text-[#A2B1AE]")}>
+                                                            {dateLabel}
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            )
+                                        })
+                                    })()}
                                 </div>
                             </div>
 
@@ -986,19 +999,21 @@ export function PoiPoolView({
                                         <span>{t('poi_time_optional') || "預計時間 (選填)"}</span>
                                     </label>
                                     <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                                        {selectedTimeForScheduling}
+                                        {selectedTimeForScheduling === "未定"
+                                            ? (t('poi_time_unset') || (zh ? "未定" : "Unscheduled"))
+                                            : selectedTimeForScheduling}
                                     </span>
                                 </div>
 
                                 {/* 快捷時段膠囊 */}
                                 <div className="flex flex-wrap gap-1.5">
                                     {[
-                                        { label: t('poi_time_unset') || "未定", value: "未定" },
-                                        { label: "09:00 上午", value: "09:00" },
-                                        { label: "12:00 午餐", value: "12:00" },
-                                        { label: "14:30 下午", value: "14:30" },
-                                        { label: "18:30 晚餐", value: "18:30" },
-                                        { label: "20:30 宵夜", value: "20:30" },
+                                        { label: t('poi_time_unset') || (zh ? "未定" : "Unscheduled"), value: "未定" },
+                                        { label: zh ? "09:00 上午" : "09:00 Morning", value: "09:00" },
+                                        { label: zh ? "12:00 午餐" : "12:00 Lunch", value: "12:00" },
+                                        { label: zh ? "14:30 下午" : "14:30 Afternoon", value: "14:30" },
+                                        { label: zh ? "18:30 晚餐" : "18:30 Dinner", value: "18:30" },
+                                        { label: zh ? "20:30 宵夜" : "20:30 Night", value: "20:30" },
                                     ].map((tp) => (
                                         <button
                                             key={tp.label}
@@ -1045,29 +1060,40 @@ export function PoiPoolView({
                             </div>
 
                             {/* 確認排入按鈕 */}
-                            <button
-                                type="button"
-                                onClick={async () => {
-                                    if (schedulingPoi && selectedTripForScheduling && selectedDayForScheduling) {
-                                        await handleSchedulePoi(
-                                            selectedTripForScheduling,
-                                            selectedDayForScheduling,
-                                            schedulingPoi,
-                                            selectedTimeForScheduling
-                                        )
-                                        setSchedulingPoi(null)
-                                        setSelectedTripForScheduling(null)
-                                        setSelectedTimeForScheduling("未定")
-                                    }
-                                }}
-                                className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
-                            >
-                                <Plus className="w-4 h-4" />
-                                <span>
-                                    排入第 {selectedDayForScheduling} 天行程
-                                    {selectedTimeForScheduling !== "未定" ? ` (${selectedTimeForScheduling})` : ""}
-                                </span>
-                            </button>
+                            {(() => {
+                                const clampedScheduleDay = clampTripDay(
+                                    selectedDayForScheduling,
+                                    resolveTripTotalDays(selectedTripForScheduling)
+                                )
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={async () => {
+                                            if (schedulingPoi && selectedTripForScheduling) {
+                                                await handleSchedulePoi(
+                                                    selectedTripForScheduling,
+                                                    clampedScheduleDay,
+                                                    schedulingPoi,
+                                                    selectedTimeForScheduling
+                                                )
+                                                setSchedulingPoi(null)
+                                                setSelectedTripForScheduling(null)
+                                                setSelectedDayForScheduling(1)
+                                                setSelectedTimeForScheduling("未定")
+                                            }
+                                        }}
+                                        className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
+                                    >
+                                        <Plus className="w-4 h-4" />
+                                        <span>
+                                            {zh
+                                                ? `排入第 ${clampedScheduleDay} 天行程`
+                                                : `Add to Day ${clampedScheduleDay}`}
+                                            {selectedTimeForScheduling !== "未定" ? ` (${selectedTimeForScheduling})` : ""}
+                                        </span>
+                                    </button>
+                                )
+                            })()}
                         </div>
                     )}
                 </DialogContent>

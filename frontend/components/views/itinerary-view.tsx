@@ -11,6 +11,7 @@ import { broadcastTripEvent, stripPrivateForBroadcast } from "@/lib/hooks/useTri
 import { useLanguage } from "@/lib/LanguageContext"
 import { ItineraryItemState, Trip, Activity, DailyLocation, DayWeather, ChecklistItem, NoteItem, CostItem, TicketItem } from "@/lib/itinerary-types"
 import { calculateChecklistProgress } from "@/lib/itinerary-metrics"
+import { resolveTripTotalDays } from "@/lib/trip-days"
 import { ActivityEditModal } from "@/components/itinerary/ActivityEditModal"
 import { CreateTripModal, JoinTripDialog } from "@/components/itinerary/TripDialogs"
 import EditableDailyTips from "@/components/itinerary/EditableDailyTips"
@@ -1685,26 +1686,8 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
         await executeDateRangeUpdate(newStartDate, newEndDate, "merge")
     }
 
-    // Calculate total days from start_date and end_date, with fallback
-    const totalDays = (() => {
-        if (!currentTrip) return 7
-        let daysFromDates = 1
-        // First try to calculate from dates
-        if (currentTrip.start_date && currentTrip.end_date) {
-            const [sy, sm, sd] = currentTrip.start_date.split('T')[0].split('-').map(Number)
-            const [ey, em, ed] = currentTrip.end_date.split('T')[0].split('-').map(Number)
-            const start = new Date(sy, sm - 1, sd)
-            const end = new Date(ey, em - 1, ed)
-            if (!isNaN(start.getTime()) && !isNaN(end.getTime())) {
-                daysFromDates = Math.max(1, Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1)
-            }
-        }
-        // 🛡️ 雙重防禦守衛：以「日期計算天數」與「景點實際最大天數」取最大值，絕不隱藏任何一天！
-        const maxDayFromItems = (Array.isArray(currentTrip.days) && currentTrip.days.length > 0)
-            ? Math.max(...currentTrip.days.map((d) => d.day || 1))
-            : (typeof (currentTrip as unknown as { days?: unknown })?.days === "number" ? (currentTrip as unknown as { days: number }).days : 1)
-        return Math.max(daysFromDates, maxDayFromItems)
-    })()
+    // Calculate total days via Single Source of Truth (guards 0ms optimistic shorten + preserves existing items)
+    const totalDays = resolveTripTotalDays(currentTrip)
     const dayNumbers = Array.from({ length: totalDays }, (_, i) => i + 1)
 
     // 🔧 FIX: Prevent stale date display when switching trips OR on initial load

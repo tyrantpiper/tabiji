@@ -68,8 +68,9 @@ async def geocode_search(
     🆕 支援結構化過濾參數 (country/region)
     """
     resolved_gemini_key = x_gemini_key or x_gemini_api_key
-    locale = body.locale or "zh"
-    is_en = str(locale).strip().lower().startswith("en")
+    raw_locale = str(body.locale or "zh").strip().lower()
+    is_en = raw_locale.startswith("en")
+    locale = "en" if is_en else "zh"
     log_debug(f"REQ: q='{body.query}', trip='{body.tripTitle}', country={body.country}, region={body.region}, zoom={body.zoom}, bias={body.lat},{body.lng}, locale={locale}")
     
     # 💡 搜尋融合 (Search Fusion) Phase 1: 意圖雙向觸發
@@ -87,7 +88,8 @@ async def geocode_search(
         body.country,
         body.region,
         body.zoom,
-        body.bbox
+        body.bbox,
+        locale=locale,
     ))
     
     # Task B: 智慧意圖挖掘（僅在偵測到意圖、有 API Key 且具備真實/城市/國別錨點時啟動，嚴禁無座標盲灌東京）

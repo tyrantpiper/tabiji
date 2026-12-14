@@ -2,12 +2,13 @@
 
 import React, { useRef, useEffect, useState, useMemo, useCallback } from "react"
 import Map, { Marker, Popup, NavigationControl, AttributionControl } from "react-map-gl/maplibre"
-import type { MapRef } from "react-map-gl/maplibre"
+import type { MapRef, MapEvent, MapStyleDataEvent } from "react-map-gl/maplibre"
 import "maplibre-gl/dist/maplibre-gl.css"
 import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 import { POIItem } from "@/lib/poi-types"
 import { parseCategory } from "@/lib/poi-category-protocol"
 import { MAP_STYLES } from "@/lib/constants"
+import { localizeOpenFreeMapStyle, syncMapLanguage, useMapLanguageSync } from "@/lib/map-localization"
 import { MapPin, Plus, ExternalLink, Compass } from "lucide-react"
 import { cn, openExternalLink } from "@/lib/utils"
 import { useLanguage } from "@/lib/LanguageContext"
@@ -29,9 +30,17 @@ export default function PoiPoolMap({
     onSchedulePoi,
     className
 }: PoiPoolMapProps) {
-    const { t } = useLanguage()
+    const { t, lang } = useLanguage()
     const mapRef = useRef<MapRef | null>(null)
+    const langRef = useRef(lang)
+    useEffect(() => {
+        langRef.current = lang
+    }, [lang])
+    const [mapLoaded, setMapLoaded] = useState(false)
     const [popupPoi, setPopupPoi] = useState<POIItem | null>(null)
+    const initialGlobalState = useMemo(() => ({ lang }), [lang])
+
+    const bindMapRef = useMapLanguageSync(mapRef, lang, mapLoaded)
 
     // 有效座標的 POI 清單
     const validPois = useMemo(() => {
@@ -113,9 +122,24 @@ export default function PoiPoolMap({
     return (
         <div className={cn("relative w-full h-full overflow-hidden rounded-2xl border border-black/10 dark:border-white/10 shadow-inner bg-slate-100 dark:bg-slate-900", className)}>
             <Map
-                ref={mapRef}
+                ref={bindMapRef}
                 initialViewState={initialViewState}
                 mapStyle={MAP_STYLES.VECTOR}
+                transformStyle={localizeOpenFreeMapStyle}
+                globalState={initialGlobalState}
+                onLoad={(e: MapEvent) => {
+                    setMapLoaded(true)
+                    const map = e?.target ?? mapRef.current?.getMap()
+                    if (map) {
+                        syncMapLanguage(map, langRef.current)
+                    }
+                }}
+                onStyleData={(e: MapStyleDataEvent) => {
+                    const map = e?.target ?? mapRef.current?.getMap()
+                    if (map) {
+                        syncMapLanguage(map, langRef.current)
+                    }
+                }}
                 attributionControl={false}
                 style={{ width: "100%", height: "100%" }}
             >
@@ -196,7 +220,7 @@ export default function PoiPoolMap({
                                             style={{ backgroundColor: `${popupCat.color}20`, color: popupCat.color }}
                                         >
                                             <span>{popupCat.emoji || "📍"}</span>
-                                            <span>{popupCat.label}</span>
+                                            <span>{popupCat.labelKey ? t(popupCat.labelKey) : popupCat.label}</span>
                                         </span>
                                     </div>
                                 )

@@ -305,7 +305,7 @@ class GeocodeSearchRequest(BaseModel):
     region: Optional[str] = None
     zoom: Optional[float] = None
     bbox: Optional[str] = None
-    locale: Optional[str] = "zh"
+    locale: Optional[str] = Field(default="zh", max_length=32)
 
 
 class GeocodeReverseRequest(BaseModel):
@@ -417,7 +417,7 @@ class UpdateItemRequest(BaseModel):
 class CreateItemRequest(BaseModel):
     """新增行程項目請求"""
     itinerary_id: str
-    day_number: int
+    day_number: int = Field(..., ge=1, le=365)
     time_slot: str
     place_name: str
     category: str

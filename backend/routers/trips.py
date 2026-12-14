@@ -53,7 +53,14 @@ from services.link_resolver import resolve_google_maps_link
 from services.cover_service import resolve_destination_cover_url
 from utils.concurrency import trip_lock
 from utils.deps import get_supabase, get_verified_user, UUID_V4_REGEX
-from utils.helpers import generate_room_code, generate_public_id, ensure_user_exists
+from utils.helpers import (
+    calculate_trip_days,
+    ensure_user_exists,
+    generate_public_id,
+    generate_room_code,
+    MAX_TRIP_DAYS,
+    parse_trip_date_span,
+)
 from utils.idempotency import get_idempotent_response, store_idempotent_response
 from utils.constants import DAY_MAP_FIELDS, CLONEABLE_FIELDS
 
@@ -919,6 +926,7 @@ async def get_trips(
                 content['credit_cards'] = filtered_cards
                 trip['content'] = content
             trip['currency'] = resolve_trip_currency(trip, content)
+            trip['total_days'] = calculate_trip_days(trip)
             trip['is_sample'] = content.get('is_sample', False)  # 🎓 Sample trip flag
             # 🛡️ 列表出口脫敏：非建立者本人不暴露原生 created_by / legacy user_id UUID，消除 ATO 外洩路徑
             if not is_owner:
@@ -1058,12 +1066,14 @@ async def get_trip_by_id(
         day_tickets = _filter_private_day_items(raw_day_tickets, user_id, is_owner)
         day_checklists = _filter_private_day_items(raw_day_checklists, user_id, is_owner)
         
+        max_item_day = max(days_map.keys()) if days_map else 0
         return {
             "id": trip["id"],
             "title": trip["title"],
             "creator": trip.get("creator_name", "Guest"),
             "start_date": trip["start_date"],
             "end_date": trip.get("end_date"),
+            "total_days": calculate_trip_days(trip, max_item_day=max_item_day),
             "share_code": trip.get("share_code", ""),
             "public_id": trip.get("public_id", ""),
             "cover_image": trip.get("cover_image"),
@@ -1505,12 +1515,14 @@ def get_latest_itinerary(
         filtered_day_tickets = _filter_private_day_items(content.get("day_tickets", {}), user_id, is_owner)
         filtered_day_checklists = _filter_private_day_items(content.get("day_checklists", {}), user_id, is_owner)
             
+        max_item_day = max(days_map.keys()) if days_map else 0
         return {
             "id": trip["id"],
             "title": trip["title"],
             "creator": trip.get("creator_name", "Guest"),
             "start_date": trip["start_date"],  # 👈 關鍵！補上這行
             "end_date": trip.get("end_date"),  # 🐛 FIX: 補上缺失的 end_date
+            "total_days": calculate_trip_days(trip, max_item_day=max_item_day),
             "share_code": trip.get("share_code", ""),  # 順便補上分享碼
             "currency": resolve_trip_currency(trip, content),
             # 👇 讀取並回傳
@@ -2645,6 +2657,54 @@ async def create_item(
 
         await run_in_threadpool(_check_create_auth)
 
+        # 🛡️ 一次性載入行程與既有景點上下文：同時服務天數上界守衛（杜絕幽靈加天與 Private Item Oracle）與自動地理編碼
+        def _fetch_trip_and_items_ctx():
+            meta = None
+            existing = []
+            try:
+                t_res = supabase.table("itineraries").select("id, title, start_date, end_date, content, created_by").eq("id", request.itinerary_id).execute()
+                if t_res and t_res.data:
+                    meta = t_res.data[0]
+                it_res = supabase.table("itinerary_items").select("day_number, place_name, location_lat, location_lng, is_private").eq("itinerary_id", request.itinerary_id).execute()
+                if it_res and isinstance(it_res.data, list):
+                    existing = it_res.data
+            except Exception:
+                pass
+            return meta, existing
+
+        trip_meta, existing_items_data = await run_in_threadpool(_fetch_trip_and_items_ctx)
+
+        if isinstance(trip_meta, dict):
+            date_span = parse_trip_date_span(trip_meta)
+
+            explicit_total = 0
+            try:
+                raw_td = trip_meta.get("total_days")
+                if raw_td is not None and not isinstance(raw_td, bool):
+                    explicit_total = int(raw_td)
+            except (ValueError, TypeError):
+                pass
+
+            date_span_or_total = date_span if date_span > 0 else explicit_total
+            if date_span_or_total > 0:
+                is_owner_ctx = _is_trip_creator(trip_meta, user_id, allow_legacy_user_id=True)
+                max_visible_item_day = 0
+                for it in existing_items_data:
+                    if not _is_day_item_visible_to_user(it, user_id, is_owner_ctx):
+                        continue
+                    try:
+                        d_val = int(it.get("day_number") or 0)
+                        if d_val > max_visible_item_day:
+                            max_visible_item_day = d_val
+                    except (ValueError, TypeError):
+                        pass
+                allowed_max = min(MAX_TRIP_DAYS, max(date_span_or_total, max_visible_item_day))
+                if request.day_number > allowed_max:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"天數超出行程上限（此行程共 {allowed_max} 天，無法加入第 {request.day_number} 天）",
+                    )
+
         lat_val = request.lat if (
             request.lat is not None
             and request.lng is not None
@@ -2676,21 +2736,6 @@ async def create_item(
         if not should_preserve_coords:
             try:
                 from services.geocode_service import verify_and_heal_itinerary_coords
-                def _fetch_geo_ctx():
-                    meta = None
-                    existing = []
-                    try:
-                        t_res = supabase.table("itineraries").select("id, title, content").eq("id", request.itinerary_id).execute()
-                        if t_res and t_res.data:
-                            meta = t_res.data[0]
-                        it_res = supabase.table("itinerary_items").select("day_number, place_name, location_lat, location_lng").eq("itinerary_id", request.itinerary_id).execute()
-                        if it_res and isinstance(it_res.data, list):
-                            existing = it_res.data
-                    except Exception:
-                        pass
-                    return meta, existing
-
-                trip_meta, existing_items_data = await run_in_threadpool(_fetch_geo_ctx)
                 healed_single, _ = await verify_and_heal_itinerary_coords(
                     [
                         {
