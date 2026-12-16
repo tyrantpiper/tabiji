@@ -3,6 +3,10 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **Vercel ignoreCommand 零無效建置、語意版本下界哨兵與 MCP 零阻塞脫敏契約 (AD-305)**: frontend/vercel.json 必宣告 ignoreCommand 僅於 frontend/ 有異動時建置（將純後端/文件 commit 之 Vercel 建置浪費由 60% 歸零）。backend/tests/test_orjson_removal_sentinel.py 必採 _assert_min_package_version()（相容 PEP 508 extras）檢核最低安全版本下界，嚴禁精確字串鎖版阻斷 Dependabot 升級。backend/routers/mcp.py 必記錄結構化 method（經 CRLF 淨化與 user_id 遮罩），PAT 查庫 get_user_record_by_key_id() 必包入 run_in_threadpool 避免阻塞主事件迴圈，並依切斯特頓圍欄維持既有 OAuth JWT 無狀態驗簽避免踢斷已授權 Google Gemini 連接器。
+
+- **/api/users/{id}/profile 嚴格本人限定、SHA-256 脫敏雙層限流與全回應 no-store/Retry-After 契約 (AD-300)**: GET /api/users/{user_id}/profile 必先經前置 OrderedDict(4096) 1s 節流掃描 O(1) 攤銷右端 XFF IP 限流 (240/min) -> Depends(get_verified_user) -> @limiter.shared_limit('60/minute', scope='users_get_profile')；SlowAPI 鍵值必採 uid:{sha256(uid.lower())[:24]}（禁明文 36 碼 UUID 寫入 SlowAPI 429 WARNING，守 AD-144）。授權鎖定嚴格 Self-Only（非本人 0 查庫 403、畸形 UUID 嚴驗 re.ASCII 8-4-4-4-12 400、僅選 id, name, avatar_url 移除 email、補非 dict 列降級守衛與脫敏 logger.warning）；deps.py 全 401 與 main.py _hardened_rate_limit_exceeded_handler 全 429 統一注入 Cache-Control: no-store 與 RFC 9110 Retry-After。
+
 - **Edge Shield Geocode v=2.3 語系快取升版與 Windows PowerShell gcloud 逗號參數單引號防拆解契約 (AD-299)**: cloudflare/edge-shield/worker.js /api/geocode/search 快取鍵升版為 v=2.3 並以 locale 隔離，凡變更 Geocode 語系契約必嚴守 Cloud Run 直打驗收（避開舊 v=2.2 7 天快取）-> 手動 wrangler deploy -> Git Push Vercel。在 Windows PowerShell 5.1 執行 gcloud run deploy 時，凡含逗號參數（如 --startup-probe=httpGet.path=/health,httpGet.port=8080,...）必以單引號完整包覆，防止 PowerShell 將逗號拆為陣列空格致探針請求錯誤路徑 404。
 
 - **分潤轉址閘道字面量 HTTPS Origin 前綴派發與 params/fragment/Query 反斜線阻斷契約 (AD-294)**: backend/routers/affiliate.py redirect_to_partner 於完成 5 輪固定點 unquote 與 6 主機 ALLOWED_REDIRECT_HOSTS 驗證後，必額外阻斷 parsed_dest.params（;）、parsed_dest.fragment（#）與 query 內反斜線（\），並以各主機硬編碼字面量 HTTPS origin 常數（'https://<host>/' + suffix）重組 302 目標，同時達執行期縱深防禦與 CodeQL py/url-redirection 零污染流結案。
@@ -129,6 +133,12 @@
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **SlowAPI 明文 uid 鍵外洩 36 碼原始 UUID、滿載 IP 限流 O(N) 放大 92 倍與公開測試誤嵌主帳號 UUID 陷阱 (FP-180)**: SlowAPI 429 WARNING 原樣印出 key_func 回傳值，未做 SHA-256 雜湊會將未升級 Legacy 帳號原始 UUID 外洩進 Cloud Logging；滿載 4,096 IP 每次無條件全掃描使單核事件迴圈變慢 92 倍（684.9ms -> 節流 1s 掃描降至 8.3ms）；新建公開測試誤貼站主實 UUID 因 test_test_user_pool_sentinel.py 漏納 MAIN_USER_SHA256 而靜默放行，提交前必跑機密與實 UUID 掃描。
+
+- **cloudinary-proxy 誤用 HEAD 探測誤判快取 BYPASS 與 Cloud Run remoteIp 誤將 Vercel 邊緣中轉當終端 IP 陷阱 (FP-179)**: cloudinary-proxy 僅對 GET 讀寫 caches.default（刻意跳過 HEAD），用 HEAD 探測必不命中而誤判為 P1 快取失效（真實 GET 實測 4/4 HIT 零回源）；非 /api* 路徑（如 /.well-known/*）經 Client -> CF -> Vercel lhr1 -> Cloud Run，Cloud Run remoteIp 呈現的是 Vercel 出站 AWS IP，追查真實終端來源必交叉查 Cloudflare Zone GraphQL/Observability。
+
+- **Cloudflare Workers compat_date < 2026-11-17 靜默忽略 request.signal 與開 flag 後 5 處 catch/Body 讀取吐假 503/200 陷阱 (FP-178)**: 未於 wrangler.jsonc 宣告 compatibility_flags: ['enable_request_signal'] 時傳入 signal: request.signal 永遠不觸發中止；開啟後若未於 POI_SERVICE、geocode/route/media-proxy 全部 catch 及 cloneResp.json() 後攔截 AbortError，會將客戶端正常取消誤變為假 503、殘缺 200 或穿透二次打後端。
+
 - **Windows PowerShell 5.1 未引號逗號拆解 gcloud --startup-probe 與 v=2.2 快取掩蓋線上驗收陷阱 (FP-176)**: PowerShell 5.1 將未加單引號之 --startup-probe=httpGet.path=/health,httpGet.port=8080,... 逗號轉為陣列空格致探針打錯路徑 404 部署失敗；五雲發布 Step 1 若誤打 www.tabijiapp.com 會命中舊 v=2.2 7 天中文快取，必直打 Cloud Run 驗收後再手動 wrangler deploy (v=2.3)。
 
 - **CodeQL py/url-redirection 驗證後原 URL 污點殘留與 tailwind-merge@3.7.1 #761 破壞性回歸陷阱 (FP-171)**: 即使驗證 urlparse().hostname 屬白名單，回傳原字串仍會觸發 CodeQL py/url-redirection（#181），須改以字面量常數 HTTPS origin 前綴派發重組目標；另 tailwind-merge@3.7.1（PR #761）曾停止字級覆寫 leading-* 破壞 88 處 leading-none（直至 3.7.2 PR #769 回滾），套件升級必查上游 PR 與類別回歸。
