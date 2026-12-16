@@ -12,7 +12,52 @@ const MAX_QUERY_ANALYZE_LEN = 500;
 const RSS_SUPPLEMENT_MAX = 2;
 const RSS_GRACE_AFTER_DDG_MS = 600;
 const RSS_TOTAL_BUDGET_WHEN_DDG_OK_MS = 1800;
+const TOTAL_SEARCH_BUDGET_MS = 3800;
+const MIN_STEP_BUDGET_MS = 250;
+const COOLDOWN_429_MS = 60_000;
+const COOLDOWN_QUOTA_AUTH_MS = 3_600_000;
 const GRACE_TIMEOUT = Symbol("grace_timeout");
+
+const _providerCooldownUntil = new Map();
+
+function __resetProviderCooldownsForTesting() {
+  _providerCooldownUntil.clear();
+}
+
+function isProviderInCooldown(providerName) {
+  const until = _providerCooldownUntil.get(providerName) || 0;
+  if (until > Date.now()) {
+    return true;
+  }
+  if (until > 0) {
+    _providerCooldownUntil.delete(providerName);
+  }
+  return false;
+}
+
+function markProviderCooldown(providerName, status) {
+  if (status === 429) {
+    _providerCooldownUntil.set(providerName, Date.now() + COOLDOWN_429_MS);
+  } else if (status === 401 || status === 402 || status === 403) {
+    _providerCooldownUntil.set(providerName, Date.now() + COOLDOWN_QUOTA_AUTH_MS);
+  }
+}
+
+function isProviderAvailable(providerName, apiKey) {
+  return Boolean((apiKey || "").trim()) && !isProviderInCooldown(providerName);
+}
+
+async function withCleanTimeout(timeoutMs, fn) {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => {
+    controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  }, timeoutMs);
+  try {
+    return await fn(controller.signal);
+  } finally {
+    clearTimeout(timerId);
+  }
+}
 
 const TEMPORAL_KEYWORD_RE =
   /(?:營業時間|開放時間|休館|公休|票價|門票|價錢|價格|費用|預約|訂位|購票|最新|今天|明天|今年|公告|停駛|暫停|活動|祭典|櫻花|楓葉|天氣|匯率|営業時間|開館時間|定休日|休業|入場料|料金|予約|チケット|最新情報|天気|為替|開催|영업시간|휴무|입장료|가격|예약|티켓|최신|축제|날씨|환율|เวลาเปิดปิด|ราคา|ตั๋ว|จอง|ล่าสุด|เทศกาล|สภาพอากาศ|\b(?:ticket|tickets|price|prices|hours|opening|open|close|closed|reservation|booking|schedule|status|news|event|forecast|2025|2026|2027|2028|horaires?|billets?|tarifs?|prix|offnungszeiten|eintritt|horarios?|entradas?|precios?|orari|biglietti)\b)/i;
@@ -463,74 +508,90 @@ function jsonResponse(payload, status = 200) {
   });
 }
 
-async function fetchTavily(q, limit, apiKey) {
+async function fetchTavily(q, limit, apiKey, timeoutMs = 1500) {
   const key = (apiKey || "").trim();
-  if (!key) return [];
+  if (!key || timeoutMs < MIN_STEP_BUDGET_MS || isProviderInCooldown("tavily")) return [];
   try {
-    const resp = await fetch("https://api.tavily.com/search", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": OUTBOUND_USER_AGENT,
-      },
-      body: JSON.stringify({
-        api_key: key,
-        query: q,
-        max_results: limit,
-        search_depth: "basic",
-      }),
-      signal: AbortSignal.timeout(2800),
+    return await withCleanTimeout(timeoutMs, async (signal) => {
+      const resp = await fetch("https://api.tavily.com/search", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${key}`,
+          "User-Agent": OUTBOUND_USER_AGENT,
+        },
+        body: JSON.stringify({
+          query: q,
+          max_results: limit,
+          search_depth: "basic",
+        }),
+        signal,
+      });
+      if (resp.status === 401 || resp.status === 402 || resp.status === 403 || resp.status === 429) {
+        markProviderCooldown("tavily", resp.status);
+        resp.body?.cancel?.()?.catch?.(() => {});
+        return [];
+      }
+      if (resp.status >= 500 || !resp.ok) {
+        resp.body?.cancel?.()?.catch?.(() => {});
+        return [];
+      }
+      const data = await resp.json();
+      const items = Array.isArray(data?.results) ? data.results : [];
+      return items
+        .filter((item) => item && typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()))
+        .slice(0, limit)
+        .map((item) => ({
+          title: String(item.title || "").trim(),
+          snippet: String(item.content || "").trim().slice(0, 400),
+          url: item.url.trim(),
+        }));
     });
-    if (resp.status === 402 || resp.status === 429 || resp.status >= 500 || !resp.ok) {
-      resp.body?.cancel?.()?.catch?.(() => {});
-      return [];
-    }
-    const data = await resp.json();
-    const items = Array.isArray(data?.results) ? data.results : [];
-    return items
-      .filter((item) => item && typeof item.url === "string" && item.url.startsWith("http"))
-      .slice(0, limit)
-      .map((item) => ({
-        title: String(item.title || "").trim(),
-        snippet: String(item.content || "").trim().slice(0, 400),
-        url: item.url.trim(),
-      }));
   } catch {
     return [];
   }
 }
 
-async function fetchFirecrawl(q, limit, apiKey) {
+async function fetchFirecrawl(q, limit, apiKey, timeoutMs = 1500) {
   const key = (apiKey || "").trim();
-  if (!key) return [];
+  if (!key || timeoutMs < MIN_STEP_BUDGET_MS || isProviderInCooldown("firecrawl")) return [];
   try {
-    const resp = await fetch("https://api.firecrawl.dev/v1/search", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${key}`,
-        "User-Agent": OUTBOUND_USER_AGENT,
-      },
-      body: JSON.stringify({
-        query: q,
-        limit,
-      }),
-      signal: AbortSignal.timeout(2800),
+    return await withCleanTimeout(timeoutMs, async (signal) => {
+      const resp = await fetch("https://api.firecrawl.dev/v2/search", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${key}`,
+          "User-Agent": OUTBOUND_USER_AGENT,
+        },
+        body: JSON.stringify({
+          query: q,
+          limit,
+        }),
+        signal,
+      });
+      if (resp.status === 401 || resp.status === 402 || resp.status === 403 || resp.status === 429) {
+        markProviderCooldown("firecrawl", resp.status);
+        resp.body?.cancel?.()?.catch?.(() => {});
+        return [];
+      }
+      if (resp.status >= 500 || !resp.ok) {
+        resp.body?.cancel?.()?.catch?.(() => {});
+        return [];
+      }
+      const data = await resp.json();
+      const items = Array.isArray(data?.data?.web)
+        ? data.data.web
+        : (Array.isArray(data?.data) ? data.data : []);
+      return items
+        .filter((item) => item && typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()))
+        .slice(0, limit)
+        .map((item) => ({
+          title: String(item.title || "").trim(),
+          snippet: String(item.description || item.markdown || "").trim().slice(0, 400),
+          url: item.url.trim(),
+        }));
     });
-    if (resp.status === 402 || resp.status === 429 || resp.status >= 500 || !resp.ok) {
-      resp.body?.cancel?.()?.catch?.(() => {});
-      return [];
-    }
-    const data = await resp.json();
-    const items = Array.isArray(data?.data) ? data.data : [];
-    return items
-      .filter((item) => item && typeof item.url === "string" && item.url.startsWith("http"))
-      .slice(0, limit)
-      .map((item) => ({
-        title: String(item.title || "").trim(),
-        snippet: String(item.description || item.markdown || "").trim().slice(0, 400),
-        url: item.url.trim(),
-      }));
   } catch {
     return [];
   }
@@ -612,30 +673,34 @@ async function fetchGoogleNewsRSS(q, limit, timeoutMs = 2800, externalSignal = n
 }
 
 async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null, diag = null) {
+  let activeSignal = null;
   try {
     const effectiveLocale = locale || resolveNewsLocale(q);
     const acceptLanguage = Object.prototype.hasOwnProperty.call(ACCEPT_LANG_BY_HL, effectiveLocale.hl)
       ? ACCEPT_LANG_BY_HL[effectiveLocale.hl]
       : ACCEPT_LANG_BY_HL["en-US"];
-    const resp = await fetch("https://lite.duckduckgo.com/lite/", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent": BROWSER_USER_AGENT,
-        "Accept-Language": acceptLanguage,
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      },
-      body: new URLSearchParams({ q }).toString(),
-      signal: AbortSignal.timeout(timeoutMs),
+    const html = await withCleanTimeout(timeoutMs, async (signal) => {
+      activeSignal = signal;
+      const resp = await fetch("https://lite.duckduckgo.com/lite/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": BROWSER_USER_AGENT,
+          "Accept-Language": acceptLanguage,
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+        body: new URLSearchParams({ q }).toString(),
+        signal,
+      });
+      if (diag) diag.ddgStatus = resp.status;
+      // Strictly require HTTP 200 (reject HTTP 202 anti-bot CAPTCHA pages)
+      if (resp.status !== 200) {
+        resp.body?.cancel?.()?.catch?.(() => {});
+        return null;
+      }
+      return await resp.text();
     });
-    if (diag) diag.ddgStatus = resp.status;
-    // Strictly require HTTP 200 (reject HTTP 202 anti-bot CAPTCHA pages)
-    if (resp.status !== 200) {
-      resp.body?.cancel?.()?.catch?.(() => {});
-      return [];
-    }
-
-    const html = await resp.text();
+    if (!html) return [];
     const anchorRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
     const singleSnippetRegex = /<td[^>]+class=["'][^"']*result-snippet[^"']*["'][^>]*>([\s\S]*?)<\/td>/i;
 
@@ -700,32 +765,39 @@ async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null, diag = nu
     return list;
   } catch (err) {
     if (diag && diag.ddgStatus === "not_run") {
-      diag.ddgStatus = err?.name === "TimeoutError" ? "timeout" : "error";
+      const isTimeout =
+        err?.name === "TimeoutError" ||
+        activeSignal?.reason?.name === "TimeoutError" ||
+        Boolean(activeSignal?.aborted);
+      diag.ddgStatus = isTimeout ? "timeout" : "error";
     }
     return [];
   }
 }
 
-async function fetchConditionalWiki(q, limit, locale = null) {
-  if (hasTemporalKeyword(q)) return [];
+async function fetchConditionalWiki(q, limit, locale = null, timeoutMs = 1200) {
+  if (hasTemporalKeyword(q) || timeoutMs < MIN_STEP_BUDGET_MS) return [];
   try {
     const effectiveLocale = locale || resolveNewsLocale(q);
     const wikiLang = Object.prototype.hasOwnProperty.call(WIKI_LANG_BY_HL, effectiveLocale.hl)
       ? WIKI_LANG_BY_HL[effectiveLocale.hl]
       : "en";
     const wikiUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=${Math.min(limit + 2, 10)}&format=json`;
-    const resp = await fetch(wikiUrl, {
-      headers: {
-        "User-Agent": OUTBOUND_USER_AGENT,
-        Accept: "application/json",
-      },
-      signal: AbortSignal.timeout(1200),
+    const data = await withCleanTimeout(timeoutMs, async (signal) => {
+      const resp = await fetch(wikiUrl, {
+        headers: {
+          "User-Agent": OUTBOUND_USER_AGENT,
+          Accept: "application/json",
+        },
+        signal,
+      });
+      if (resp.status !== 200) {
+        resp.body?.cancel?.()?.catch?.(() => {});
+        return null;
+      }
+      return await resp.json();
     });
-    if (resp.status !== 200) {
-      resp.body?.cancel?.()?.catch?.(() => {});
-      return [];
-    }
-    const data = await resp.json();
+    if (!data) return [];
     const items = data?.query?.search || [];
     const list = [];
     for (const item of items) {
@@ -754,6 +826,7 @@ export {
   extractCoreTokens,
   isRelevantNewsItem,
   mergeDualSourceResults,
+  __resetProviderCooldownsForTesting,
 };
 
 export default {
@@ -783,22 +856,19 @@ export default {
         return jsonResponse({ error: "Missing query" }, 400);
       }
 
-      // 優先鏈 1: Tavily -> Firecrawl (選配每月重置免費額度)
-      const tavilyResults = await fetchTavily(q, limit, env?.TAVILY_API_KEY);
-      if (tavilyResults.length > 0) {
-        return jsonResponse({ results: tavilyResults, source: "tavily" });
-      }
-
-      const firecrawlResults = await fetchFirecrawl(q, limit, env?.FIRECRAWL_API_KEY);
-      if (firecrawlResults.length > 0) {
-        return jsonResponse({ results: firecrawlResults, source: "firecrawl" });
-      }
+      // 單一共享總預算守衛 (<= 3.8s，嚴格小於 Cloud Run 4.5s 超時上限)
+      const requestDeadlineMs = Date.now() + TOTAL_SEARCH_BUDGET_MS;
+      const getRemainingBudgetMs = () => Math.max(0, requestDeadlineMs - Date.now());
+      const hasApiFallback =
+        isProviderAvailable("tavily", env?.TAVILY_API_KEY) ||
+        isProviderAvailable("firecrawl", env?.FIRECRAWL_API_KEY);
 
       // 單次解析語系並共用至 DDG、Google News RSS 與條件維基
       const locale = resolveNewsLocale(q);
 
-      // 優先鏈 2: 免 Key 並行競速 + 短寬限窗雙源合併 (DDG Lite 200-only 2500ms || Google News RSS 2800ms)
-      // 選項 A：DDG 前 limit 筆為主 + RSS 補最多 2 筆不重複新聞；DDG 早歸最多再等 RSS 600ms（總預算 1800ms）防隊頭阻塞
+      // 優先鏈 1: 免 Key 並行競速 + 短寬限窗雙源合併 (節省免費月額度；若配置備援 API Key 則縮短首輪上限預留 >=2.0s 給備援)
+      const ddgTimeoutMs = hasApiFallback ? 1600 : 2500;
+      const rssTimeoutMs = hasApiFallback ? 1800 : 2800;
       const raceStartMs = Date.now();
       const rssController = new AbortController();
       const rssFetchLimit = Math.min(limit + RSS_SUPPLEMENT_MAX, 10);
@@ -806,8 +876,8 @@ export default {
       let rssOutcome = [];
       const diag = { ddgStatus: "not_run", ddgCount: 0, rssCount: 0, wikiCount: 0 };
 
-      const ddgPromise = fetchDDGLite(q, limit, 2500, locale, diag);
-      const rssTracked = fetchGoogleNewsRSS(q, rssFetchLimit, 2800, rssController.signal, locale)
+      const ddgPromise = fetchDDGLite(q, limit, ddgTimeoutMs, locale, diag);
+      const rssTracked = fetchGoogleNewsRSS(q, rssFetchLimit, rssTimeoutMs, rssController.signal, locale)
         .then((res) => {
           rssSettled = true;
           rssOutcome = Array.isArray(res) ? res : [];
@@ -866,11 +936,33 @@ export default {
         }
       }
 
-      // 優先鏈 4: 條件維基 (含時效詞禁走 + 嚴格標題相關性門檻；未達標回空)
-      const wikiResults = await fetchConditionalWiki(q, limit, locale);
-      diag.wikiCount = wikiResults.length;
-      if (wikiResults.length > 0) {
-        return jsonResponse({ results: wikiResults, source: "wikipedia" });
+      // 優先鏈 2: DDG+RSS 空回或 202 時立即觸發 Tavily (Bearer) -> Firecrawl (/v2/search) 備援（嚴守總預算與 402/429 冷卻）
+      const remForTavily = getRemainingBudgetMs();
+      if (remForTavily >= MIN_STEP_BUDGET_MS && isProviderAvailable("tavily", env?.TAVILY_API_KEY)) {
+        const tavilyTimeout = Math.min(1500, remForTavily);
+        const tavilyResults = await fetchTavily(q, limit, env?.TAVILY_API_KEY, tavilyTimeout);
+        if (tavilyResults.length > 0) {
+          return jsonResponse({ results: tavilyResults, source: "tavily" });
+        }
+      }
+
+      const remForFirecrawl = getRemainingBudgetMs();
+      if (remForFirecrawl >= MIN_STEP_BUDGET_MS && isProviderAvailable("firecrawl", env?.FIRECRAWL_API_KEY)) {
+        const firecrawlTimeout = Math.min(1500, remForFirecrawl);
+        const firecrawlResults = await fetchFirecrawl(q, limit, env?.FIRECRAWL_API_KEY, firecrawlTimeout);
+        if (firecrawlResults.length > 0) {
+          return jsonResponse({ results: firecrawlResults, source: "firecrawl" });
+        }
+      }
+
+      // 優先鏈 3: 條件維基 (含時效詞禁走 + 嚴格標題相關性門檻；未達標回空)
+      const remForWiki = getRemainingBudgetMs();
+      if (remForWiki >= MIN_STEP_BUDGET_MS) {
+        const wikiResults = await fetchConditionalWiki(q, limit, locale, Math.min(1200, remForWiki));
+        diag.wikiCount = wikiResults.length;
+        if (wikiResults.length > 0) {
+          return jsonResponse({ results: wikiResults, source: "wikipedia" });
+        }
       }
 
       console.warn(

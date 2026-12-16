@@ -1,0 +1,3087 @@
+diff --git a/backend/main.py b/backend/main.py
+index cfa6007..c1d2393 100644
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -75,7 +75,7 @@ from services.geocode_service import HTTPX_CLIENT
+ from services.model_manager import (
+     call_with_fallback, call_verifier, call_extraction, 
+     get_generation_config, sanitize_config_for_model,
+-    build_effective_routing, record_model_error, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
++    build_effective_routing, record_model_error, record_model_success, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
+     enforce_strict_alternating_turns,
+     classify_api_error, is_confirmed_key_auth_failure, get_cached_client, close_all_cached_clients, extract_clean_response_text,
+     ADD_ITINERARY_DECL, ADD_ITINERARY_FLAT_DECL, REMOVE_ITINERARY_DECL, get_tools_for_model,
+@@ -153,6 +153,41 @@ _URL_DETECT_RE = re.compile(
+ _STREAM_IDLE_CHUNK_TIMEOUT = 25.0
+ _STREAM_ACTIVE_TOTAL_CAP = 95.0
+ _STREAM_PRESERVE_PARTIAL_MIN_CHARS = 140
++_STREAM_DISCONNECT_POLL_INTERVAL = 2.0
++_STREAM_HEARTBEAT_INTERVAL = 12.0
++_STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET = 55.0
++_STREAM_PRIMARY_FIRST_OUTPUT_CAP = 25.0
++_STREAM_FALLBACK_FIRST_OUTPUT_CAP = 20.0
++_CONVERSATIONAL_REWRITE_CUE_RE = re.compile(
++    r"(?:有什麼|什麼|哪裡|哪家|哪間|今年|最近|近期|最火|熱門|新開|推薦|必吃|必去|怎麼樣|[?？]|"
++    r"\b(?:what(?:'s| is| are)?|any|recommend\w*|best|top|trending|popular|new|recently)\b)",
++    re.IGNORECASE,
++)
++
++
++async def _is_client_disconnected(http_request: Any) -> bool:
++    """Safely check FastAPI/Starlette Request.is_disconnected() when available."""
++    if http_request is None:
++        return False
++    check_fn = getattr(http_request, "is_disconnected", None)
++    if not callable(check_fn):
++        return False
++    try:
++        return bool(await check_fn())
++    except Exception:
++        return False
++
++
++async def _safe_close_stream(stream_obj: Any) -> None:
++    """Best-effort async stream cleanup (prevents leaked upstream httpx connections on timeout/abort)."""
++    if stream_obj is None:
++        return
++    aclose_fn = getattr(stream_obj, "aclose", None)
++    if callable(aclose_fn):
++        try:
++            await asyncio.wait_for(aclose_fn(), timeout=1.0)
++        except BaseException:
++            pass
+ # 🛡️ 純事實 SEARCH 防誤觸行程工具正則（嚴格限定明確加入／排程／移除／附近推薦動作詞，避免誤傷拉麵／餐廳營業時間、班次表、取消政策等純事實問答）
+ _SEARCH_ACTION_OR_RECOMMEND_RE = re.compile(
+     r"(?:加入|新增|加進|幫我排|排進|排入|排到|幫我安排|安排(?:行程|路線|一下|進去|到|在|Day|第)|排行程|排個|"
+@@ -346,7 +381,30 @@ app = FastAPI(
+     openapi_url=None if _IS_PROD_STARTUP else "/openapi.json",
+ )
+ app.state.limiter = limiter
+-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
++
++
++def _hardened_rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> Response:
++    """Wrap SlowAPI's 429 handler to guarantee Cache-Control: no-store and RFC 9110 Retry-After."""
++    response = _rate_limit_exceeded_handler(request, exc)
++    response.headers.setdefault("Cache-Control", "no-store")
++    if "retry-after" not in response.headers:
++        retry_after = 60
++        try:
++            view_rate_limit = getattr(request.state, "view_rate_limit", None)
++            if view_rate_limit is not None:
++                window_stats = request.app.state.limiter.limiter.get_window_stats(
++                    view_rate_limit[0], *view_rate_limit[1]
++                )
++                retry_after = max(1, int(math.ceil(window_stats[0] - time.time())))
++            elif exc.limit is not None and getattr(exc.limit, "limit", None) is not None:
++                retry_after = max(1, int(exc.limit.limit.get_expiry()))
++        except Exception:
++            retry_after = 60
++        response.headers["Retry-After"] = str(retry_after)
++    return response
++
++
++app.add_exception_handler(RateLimitExceeded, _hardened_rate_limit_exceeded_handler)
+ 
+ 
+ def _sanitize_validation_value(value: Any, _depth: int = 0) -> Any:
+@@ -1760,6 +1818,7 @@ async def stream_chat_generator(
+     intent_hint: Optional[str] = None,
+     itinerary_for_pricing: Optional[dict] = None,
+     http_client: Any = None,
++    http_request: Any = None,
+ ):
+     """
+     SSE Generator for streaming AI responses
+@@ -1780,6 +1839,9 @@ async def stream_chat_generator(
+     summary_geo_ms: Optional[int] = None
+     summary_pre_stream_ms: Optional[int] = None
+     summary_first_token_ttft_ms: Optional[int] = None
++    summary_first_chunk_ms: Optional[int] = None
++    summary_model_used: Optional[str] = None
++    summary_tool_call_count = 0
+     summary_fallback_count = 0
+     summary_citations_final = 0
+     api_key_present = bool(isinstance(api_key, str) and api_key.strip())
+@@ -1829,8 +1891,8 @@ async def stream_chat_generator(
+         chat_history = enforce_strict_alternating_turns(build_chat_history(history))
+         
+         # 設定心跳任務
+-        last_heartbeat = asyncio.get_event_loop().time()
+-        heartbeat_interval = 15  # 15秒心跳
++        last_heartbeat = asyncio.get_running_loop().time()
++        heartbeat_interval = _STREAM_HEARTBEAT_INTERVAL  # <= 12 秒主動保活心跳
+         
+         # 1. 初始化模型與安全配置
+         model_name = DAILY_ROUTING[0]
+@@ -2063,9 +2125,25 @@ async def stream_chat_generator(
+                 and raw_choice != "other"
+                 and not conf_too_low
+             )
++            subjectless_conversational = (
++                bool(dest_meta.get("destination_from_trip_context"))
++                and (
++                    bool(dest_meta.get("is_exploratory"))
++                    or bool(_CONVERSATIONAL_REWRITE_CUE_RE.search(clean_search_eval[:300]))
++                )
++            )
++            raw_rewrite_prob = meta_dict.get("rewrite_prob")
++            grey_zone_rewrite = (
++                isinstance(raw_rewrite_prob, (int, float))
++                and not isinstance(raw_rewrite_prob, bool)
++                and math.isfinite(raw_rewrite_prob)
++                and raw_rewrite_prob >= 0.35
++            )
+             needs_lite_rewrite = (
+                 bool(meta_dict.get("needs_query_rewrite"))
+                 or bool(meta_dict.get("is_specific_landmark_inquiry"))
++                or grey_zone_rewrite
++                or subjectless_conversational
+                 or is_vague_search_query(clean_q)
+                 or bool(real_hist)
+                 or (not stage2a_decided and (bool(trip_context_hint) or len(clean_q) >= 12))
+@@ -2586,8 +2664,25 @@ Live geographic coordinates have been verified above. When recommending nearby r
+         collected_function_calls = []  # 🟢 準備收集所有 Function Calls
+         prefetched_sources = copy.deepcopy(sources)
+         prefetched_contents = copy.deepcopy(contents)
++        interactive_first_output_deadline = asyncio.get_running_loop().time() + _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET
+         for i, candidate_model in enumerate(effective_routing):
+-            stream_timeout = _get_call_timeout(detected_intent, model_name=candidate_model)
++            if await _is_client_disconnected(http_request):
++                summary_outcome = "client_disconnected"
++                return
++            loop_now = asyncio.get_running_loop().time()
++            rem_interactive_budget = interactive_first_output_deadline - loop_now
++            if i > 0 and rem_interactive_budget <= 0.1:
++                logger.warning(
++                    "⏱️ [Stream Budget] Interactive first-output budget (%.1fs) exhausted before %s",
++                    _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET,
++                    candidate_model,
++                )
++                break
++            raw_stream_timeout = _get_call_timeout(detected_intent, model_name=candidate_model)
++            per_model_first_cap = _STREAM_PRIMARY_FIRST_OUTPUT_CAP if i == 0 else _STREAM_FALLBACK_FIRST_OUTPUT_CAP
++            stream_timeout = min(raw_stream_timeout, per_model_first_cap)
++            if rem_interactive_budget > 0.05:
++                stream_timeout = min(stream_timeout, rem_interactive_budget)
+             emitted_any_output = False
+             try:
+                 safe_config = sanitize_config_for_model(stream_config, candidate_model, intent_type=detected_intent, explicit_grounding=False)
+@@ -2624,24 +2719,65 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                 retried_5xx = False
+                 retried_config = False
+                 current_config = safe_config
++                last_retryable_api_error: Optional[Exception] = None
++                model_first_output_deadline = min(
++                    asyncio.get_running_loop().time() + stream_timeout,
++                    interactive_first_output_deadline,
++                )
+ 
+                 while True:
+                     sanitizer = StreamLookaheadSanitizer(window_size=30)
+                     stream_start_ts = asyncio.get_running_loop().time()
+-                    first_output_deadline = stream_start_ts + stream_timeout
++                    first_output_deadline = model_first_output_deadline
++                    if first_output_deadline - stream_start_ts <= 0:
++                        if last_retryable_api_error is not None:
++                            raise last_retryable_api_error
++                        raise asyncio.TimeoutError(
++                            f"Stream open deadline exceeded ({stream_timeout:.2f}s) for {candidate_model}"
++                        )
+                     active_total_cap = max(stream_timeout, _STREAM_ACTIVE_TOTAL_CAP)
+                     active_total_deadline = stream_start_ts + active_total_cap
++                    stream_obj = None
++                    stream_iter = None
++                    pending_task: Optional[asyncio.Task] = None
++                    opening_stream = False
+                     try:
+-                        rem_open = max(0.05, first_output_deadline - asyncio.get_running_loop().time())
+-                        stream_obj = await asyncio.wait_for(
+-                            client.aio.models.generate_content_stream(
++                        # 1. Open upstream stream with active 2s disconnect polling + <=12s mid-wait heartbeat
++                        #    Defer coroutine instantiation inside _open_upstream_stream so early task cancellation
++                        #    never leaks an unawaited generate_content_stream coroutine.
++                        opening_stream = True
++                        async def _open_upstream_stream():
++                            return await client.aio.models.generate_content_stream(
+                                 model=candidate_model,
+                                 contents=contents,
+                                 config=current_config,
+-                            ),
+-                            timeout=rem_open,
+-                        )
++                            )
+ 
++                        pending_task = asyncio.create_task(_open_upstream_stream())
++                        while not pending_task.done():
++                            now_ts = asyncio.get_running_loop().time()
++                            rem_open = first_output_deadline - now_ts
++                            if rem_open <= 0:
++                                raise asyncio.TimeoutError(
++                                    f"Stream open deadline exceeded ({stream_timeout:.2f}s) for {candidate_model}"
++                                )
++                            wait_slice = min(_STREAM_DISCONNECT_POLL_INTERVAL, rem_open)
++                            done_set, _ = await asyncio.wait({pending_task}, timeout=wait_slice)
++                            if done_set:
++                                break
++                            if await _is_client_disconnected(http_request):
++                                summary_outcome = "client_disconnected"
++                                return
++                            now_hb = asyncio.get_running_loop().time()
++                            if now_hb - last_heartbeat >= heartbeat_interval:
++                                yield ": heartbeat\n\n"
++                                last_heartbeat = now_hb
++                                await asyncio.sleep(0)
++                        stream_obj = pending_task.result()
++                        opening_stream = False
++                        pending_task = None
++
++                        # 2. Consume stream chunks with non-cancelling poll wait (preserves stream across polls)
+                         stream_iter = stream_obj.__aiter__()
+                         while True:
+                             now_ts = asyncio.get_running_loop().time()
+@@ -2651,26 +2787,54 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                                     raise asyncio.TimeoutError(
+                                         f"Active stream total cap exceeded ({active_total_cap}s) for {candidate_model}"
+                                     )
+-                                rem_chunk = min(_STREAM_IDLE_CHUNK_TIMEOUT, rem_total)
+-                                timeout_label = f"Stream idle/cap timeout ({rem_chunk:.1f}s) for {candidate_model}"
++                                chunk_deadline = now_ts + min(_STREAM_IDLE_CHUNK_TIMEOUT, rem_total)
++                                timeout_label = f"Stream idle/cap timeout ({min(_STREAM_IDLE_CHUNK_TIMEOUT, rem_total):.1f}s) for {candidate_model}"
+                             else:
+-                                rem_chunk = first_output_deadline - now_ts
+-                                if rem_chunk <= 0:
++                                rem_first = first_output_deadline - now_ts
++                                if rem_first <= 0:
+                                     raise asyncio.TimeoutError(
+-                                        f"Stream first-output deadline exceeded ({stream_timeout}s) for {candidate_model}"
++                                        f"Stream first-output deadline exceeded ({stream_timeout:.2f}s) for {candidate_model}"
+                                     )
+-                                timeout_label = f"Stream first-output timeout ({stream_timeout}s) for {candidate_model}"
++                                chunk_deadline = first_output_deadline
++                                timeout_label = f"Stream first-output timeout ({stream_timeout:.2f}s) for {candidate_model}"
++
++                            async def _next_stream_chunk():
++                                return await stream_iter.__anext__()
++
++                            pending_task = asyncio.create_task(_next_stream_chunk())
++                            while not pending_task.done():
++                                poll_now = asyncio.get_running_loop().time()
++                                rem_chunk = chunk_deadline - poll_now
++                                if rem_chunk <= 0:
++                                    raise asyncio.TimeoutError(timeout_label)
++                                wait_slice = min(_STREAM_DISCONNECT_POLL_INTERVAL, rem_chunk)
++                                done_set, _ = await asyncio.wait({pending_task}, timeout=wait_slice)
++                                if done_set:
++                                    break
++                                if await _is_client_disconnected(http_request):
++                                    summary_outcome = "client_disconnected"
++                                    return
++                                now_hb = asyncio.get_running_loop().time()
++                                if now_hb - last_heartbeat >= heartbeat_interval:
++                                    yield ": heartbeat\n\n"
++                                    last_heartbeat = now_hb
++                                    await asyncio.sleep(0)
++
+                             try:
+-                                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=rem_chunk)
++                                chunk = pending_task.result()
+                             except StopAsyncIteration:
++                                pending_task = None
+                                 break
+-                            except asyncio.TimeoutError:
+-                                raise asyncio.TimeoutError(timeout_label) from None
++                            finally:
++                                pending_task = None
++
++                            if summary_first_chunk_ms is None:
++                                summary_first_chunk_ms = int(round((time.monotonic() - req_start_mono) * 1000))
+                             last_chunk = chunk  # 持續記錄最後 chunk（含 grounding_metadata）
+ 
+                             # 心跳檢查
+                             current_time = asyncio.get_running_loop().time()
+-                            if current_time - last_heartbeat > heartbeat_interval:
++                            if current_time - last_heartbeat >= heartbeat_interval:
+                                 yield ": heartbeat\n\n"
+                                 last_heartbeat = current_time
+ 
+@@ -2731,8 +2895,10 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                         if not emitted_any_output and not full_text and not collected_function_calls:
+                             err_code = _get_api_error_code(api_err)
+                             err_kind = classify_api_error(api_err)
+-                            if err_kind == "config_unsupported" and not retried_config:
++                            rem_for_retry = model_first_output_deadline - asyncio.get_running_loop().time()
++                            if err_kind == "config_unsupported" and not retried_config and rem_for_retry > 0.15:
+                                 retried_config = True
++                                last_retryable_api_error = api_err
+                                 print(f"🛠️ [Stream 400 Self-Heal] {candidate_model} config_unsupported ({api_err}); stripping thinking/schema & retrying once...")
+                                 current_config = build_degraded_config_on_400(current_config, api_err)
+                                 continue
+@@ -2740,19 +2906,52 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                                 meta = parse_429_metadata(api_err)
+                                 retry_delay = meta.get("retry_delay", 0.0)
+                                 is_daily = meta.get("is_daily", False)
+-                                if not is_daily and retry_delay <= 1.5:
++                                sleep_sec = retry_delay if retry_delay > 0.0 else 0.1
++                                if not is_daily and retry_delay <= 1.5 and (rem_for_retry - sleep_sec) > 0.15:
+                                     retried_429 = True
+-                                    sleep_sec = retry_delay if retry_delay > 0.0 else 0.1
++                                    last_retryable_api_error = api_err
+                                     print(f"⏳ [Stream 429 Quick Retry] {candidate_model} rate limit throttled, waiting {sleep_sec:.2f}s before retry...")
+                                     await asyncio.sleep(sleep_sec)
++                                    if await _is_client_disconnected(http_request):
++                                        summary_outcome = "client_disconnected"
++                                        return
+                                     continue
+                             if err_code in (500, 502, 503, 504) and not retried_5xx:
+-                                retried_5xx = True
+                                 sleep_sec = 0.8 + random.uniform(0.05, 0.25)
+-                                print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
+-                                await asyncio.sleep(sleep_sec)
+-                                continue
++                                if (rem_for_retry - sleep_sec) > 0.15:
++                                    retried_5xx = True
++                                    last_retryable_api_error = api_err
++                                    print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
++                                    await asyncio.sleep(sleep_sec)
++                                    if await _is_client_disconnected(http_request):
++                                        summary_outcome = "client_disconnected"
++                                        return
++                                    continue
+                         raise
++                    finally:
++                        if pending_task is not None:
++                            if not pending_task.done():
++                                pending_task.cancel()
++                                try:
++                                    await asyncio.wait_for(
++                                        asyncio.gather(pending_task, return_exceptions=True),
++                                        timeout=1.0,
++                                    )
++                                except BaseException:
++                                    pass
++                            if pending_task.done() and not pending_task.cancelled():
++                                try:
++                                    # Always consume any finished task exception to avoid
++                                    # "Task exception was never retrieved" on disconnect/GeneratorExit races
++                                    task_exc = pending_task.exception()
++                                    if task_exc is None and opening_stream and stream_obj is None:
++                                        stream_obj = pending_task.result()
++                                except BaseException:
++                                    pass
++                            pending_task = None
++                        if stream_iter is not None and stream_iter is not stream_obj:
++                            await _safe_close_stream(stream_iter)
++                        await _safe_close_stream(stream_obj)
+ 
+                 # 串流結束，Flush 剩餘緩衝區文字並解析中段截獲之 JSON 協定
+                 tail_texts, intercepted_json = sanitizer.flush()
+@@ -2794,6 +2993,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                         summary_fallback_count += 1
+                     yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
+                     full_text = ""
++                    summary_first_chunk_ms = None
+                     sources = copy.deepcopy(prefetched_sources)
+                     contents = copy.deepcopy(prefetched_contents)
+                     collected_thought_signature = None
+@@ -2802,6 +3002,9 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                     continue
+ 
+                 stream_success = True
++                summary_model_used = candidate_model
++                summary_tool_call_count = len(collected_function_calls)
++                record_model_success(candidate_model, api_key=api_key)
+                 break  # 成功，跳出降級迴圈
+                 
+             except (*_MODEL_API_ERRORS, asyncio.TimeoutError, Exception) as gen_error:
+@@ -2833,7 +3036,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                         yield f'event: error\ndata: {json.dumps({"message": bad_detail, "code": 400, "detail": bad_detail})}\n\n'
+                         return
+ 
+-                # 🛡️ 429 速率限制平滑降級與多租戶熔斷記錄
++                # 🛡️ 429 速率限制平滑降級與多租戶熔斷記錄（嚴格遵守不對 asyncio.TimeoutError 觸發熔斷鐵律）
+                 if isinstance(gen_error, _MODEL_API_ERRORS):
+                     gen_code = _get_api_error_code(gen_error)
+                     is_429 = (gen_code == 429)
+@@ -2841,8 +3044,6 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                         record_model_error(candidate_model, api_key=api_key, is_rate_limit=is_429)
+                     if is_429:
+                         await asyncio.sleep(0.15 + random.uniform(0.01, 0.05))
+-                elif isinstance(gen_error, asyncio.TimeoutError):
+-                    record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
+ 
+                 # 🛡️ 已輸出實質回覆內容 (>= _STREAM_PRESERVE_PARTIAL_MIN_CHARS) 時，
+                 # 保留使用者已讀內容並回傳中斷錯誤，禁止送出 event: reset 抹除畫面重跑備援鏈
+@@ -2877,6 +3078,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                     summary_fallback_count += 1
+                 yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
+                 full_text = ""  # 重置，避免拼接到殘片
++                summary_first_chunk_ms = None
+                 sources = copy.deepcopy(prefetched_sources)  # 🛡️ 還原 prefetched sources，杜絕失敗輪次污染下一個模型
+                 contents = copy.deepcopy(prefetched_contents)  # 🛡️ 還原 prefetched contents
+                 collected_thought_signature = None
+@@ -3014,8 +3216,11 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                     "search_ms": summary_search_ms,
+                     "geo_ms": summary_geo_ms,
+                     "pre_stream_ms": summary_pre_stream_ms,
++                    "first_chunk_ms": summary_first_chunk_ms,
+                     "first_token_ttft_ms": summary_first_token_ttft_ms,
+                     "total_ms": int(round((time.monotonic() - req_start_mono) * 1000)),
++                    "model_used": summary_model_used,
++                    "tool_call_count": summary_tool_call_count,
+                     "fallback_count": summary_fallback_count,
+                     "citations_final": summary_citations_final,
+                     "api_key_present": api_key_present,
+@@ -3369,10 +3574,11 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
+             intent_hint=body.intent_hint,
+             itinerary_for_pricing=body.current_itinerary,
+             http_client=shared_client,
++            http_request=request,
+         ),
+         media_type="text/event-stream",
+         headers={
+-            "Cache-Control": "no-cache",
++            "Cache-Control": "no-cache, no-transform",
+             "Connection": "keep-alive",
+             "X-Accel-Buffering": "no"  # Disable nginx buffering
+         }
+diff --git a/backend/routers/agents.py b/backend/routers/agents.py
+index 85b6e82..8617962 100644
+--- a/backend/routers/agents.py
++++ b/backend/routers/agents.py
+@@ -88,6 +88,7 @@ from services.model_manager import (
+     extract_clean_response_text,
+     get_cached_client,
+     record_model_error,
++    record_model_success,
+     sanitize_config_for_model,
+     summarize_response_diagnostics,
+     _execute_with_transient_retry,
+@@ -1359,6 +1360,7 @@ async def _execute_flash_fallback_task(
+                     record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
+                     last_error = ValueError(f"{candidate_model} empty output ({diag})")
+                     continue
++                record_model_success(candidate_model, api_key=api_key)
+                 if await run_in_threadpool(_is_fallback_task_cancelled, supabase, task_id):
+                     return
+                 aligned_sources = (
+@@ -1915,6 +1917,7 @@ async def stream_deep_research(
+                     response = task.result()
+                     clean_text = _strip_leaked_tracking_marker(extract_clean_response_text(response))
+                     if clean_text and clean_text.strip():
++                        record_model_success(candidate_model, api_key=api_key)
+                         final_text = clean_text
+                         used_engine = candidate_model
+                         break
+diff --git a/backend/routers/mcp.py b/backend/routers/mcp.py
+index 27612c8..b69892a 100644
+--- a/backend/routers/mcp.py
++++ b/backend/routers/mcp.py
+@@ -638,6 +638,19 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
+     if not isinstance(params, dict):
+         params = {}
+ 
++    safe_method = re.sub(r"[\r\n\x00-\x1f\x7f]+", " ", str(method or "")).strip()[:64]
++    safe_tool = (
++        re.sub(r"[\r\n\x00-\x1f\x7f]+", " ", str(params.get("name") or "")).strip()[:64]
++        if safe_method == "tools/call"
++        else ""
++    )
++    logger.info(
++        "[MCP] rpc method=%s tool=%s has_auth=%s",
++        safe_method or "<missing>",
++        safe_tool or "-",
++        bool(authorization and authorization.strip()),
++    )
++
+     # 1. 握手與協商方法 (無需身分驗證，主動透過 instructions 注入外部 AI 強制執行 SOP)
+     if method == "initialize":
+         requested_version = params.get("protocolVersion")
+@@ -789,7 +802,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
+                             supabase_client = None
+                     if supabase_client:
+                         try:
+-                            user = get_user_record_by_key_id(supabase_client, key_id)
++                            user = await run_in_threadpool(get_user_record_by_key_id, supabase_client, key_id)
+                             if user and verify_recovery_key(token_str, user.get("recovery_secret_hash")):
+                                 user_id = user["id"]
+                         except Exception:
+@@ -822,12 +835,14 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
+         if not supabase:
+             return {"jsonrpc": "2.0", "id": req_id, "result": format_mcp_tool_result("資料庫連線不可用", is_error=True)}
+         
++        masked_uid = f"{str(user_id)[:8]}..."
++
+         def _list_trips_sync():
+             o_res = None
+             try:
+                 o_res = supabase.table("itineraries").select("id, title, start_date, end_date, created_by, user_id, content").or_(f"created_by.eq.{user_id},user_id.eq.{user_id}").execute()
+             except Exception as e:
+-                logger.warning(f"[MCP] Failed to fetch owned itineraries for user {user_id}: {e}")
++                logger.warning("[MCP] Failed to fetch owned itineraries for user %s: %s", masked_uid, type(e).__name__)
+ 
+             m_ids = []
+             try:
+@@ -835,7 +850,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
+                 if mem_res and mem_res.data:
+                     m_ids = [m["itinerary_id"] for m in mem_res.data if m.get("itinerary_id")]
+             except Exception as e:
+-                logger.warning(f"[MCP] Failed to fetch member trip ids for user {user_id}: {e}")
++                logger.warning("[MCP] Failed to fetch member trip ids for user %s: %s", masked_uid, type(e).__name__)
+ 
+             c_trips = []
+             if m_ids:
+@@ -844,7 +859,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
+                     if collab_res and collab_res.data:
+                         c_trips = collab_res.data
+                 except Exception as e:
+-                    logger.warning(f"[MCP] Failed to fetch collab trips for user {user_id}: {e}")
++                    logger.warning("[MCP] Failed to fetch collab trips for user %s: %s", masked_uid, type(e).__name__)
+             return o_res, c_trips
+ 
+         owned_res, collab_trips = await run_in_threadpool(_list_trips_sync)
+diff --git a/backend/routers/trips.py b/backend/routers/trips.py
+index 8ecab1a..49bcaeb 100644
+--- a/backend/routers/trips.py
++++ b/backend/routers/trips.py
+@@ -971,40 +971,97 @@ async def get_trip_by_id(
+     """
+     try:
+         _guard_resource_id(supabase, trip_id, allow_creator_bypass=True, not_found_detail="Trip not found")
+-        def _fetch_trip_detail():
+-            # 1. 查詢指定的行程
+-            trip_res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
+-            
+-            if not trip_res.data or len(trip_res.data) == 0:
+-                print(f"ℹ️ [Trips] Trip {trip_id} not found for user {user_id}. Returning 404 for client self-healing.")
+-                raise HTTPException(status_code=404, detail="Trip not found")
+-                
+-            trip_row = trip_res.data[0]
+-            
++
++        def _maybe_automigrate_public_id(trip_row: dict) -> None:
+             # 🆕 Auto-Migration: If public_id is missing, generate and save it
+             if not trip_row.get("public_id"):
+-                # generate_public_id is now at top level
+                 new_public_id = generate_public_id()
+                 try:
+-                    # 僅在此處嘗試更新，若 column 不存在會失敗但會被 catch
+                     supabase.table("itineraries").update({"public_id": new_public_id}).eq("id", trip_id).execute()
+                     trip_row["public_id"] = new_public_id
+                     print(f"🪄 Auto-Migrated Legacy Trip: Generated public_id={new_public_id}")
+                 except Exception as e:
+                     print(f"⚠️ Failed to auto-migrate public_id: {e} (Maybe column missing?)")
+ 
++        def _fetch_trip_detail():
++            # ⚡ Wave 2 (PERF-1): Single-RTT authorized Postgres RPC fast-path (eliminates 3x cross-ocean queries)
++            clean_tid = str(trip_id or "").strip()
++            clean_uid = str(user_id or "").strip()
++            if _can_use_atomic_rpc(supabase) and UUID_V4_REGEX.fullmatch(clean_tid):
++                try:
++                    rpc_res = supabase.rpc(
++                        "get_trip_detail_authorized",
++                        {"p_trip_id": clean_tid, "p_user_id": clean_uid},
++                    ).execute()
++                    raw_rpc = getattr(rpc_res, "data", None)
++                    payload = (
++                        raw_rpc[0]
++                        if isinstance(raw_rpc, list) and raw_rpc and isinstance(raw_rpc[0], dict)
++                        else (raw_rpc if isinstance(raw_rpc, dict) else None)
++                    )
++                    rpc_status = payload.get("status") if isinstance(payload, dict) else None
++                    if rpc_status == "not_found":
++                        raise HTTPException(status_code=404, detail="Trip not found")
++                    if rpc_status == "forbidden":
++                        raise HTTPException(status_code=403, detail="您不是此行程的成員，無法存取詳細資訊")
++                    if rpc_status == "ok" and isinstance(payload.get("trip"), dict):
++                        trip_row = dict(payload["trip"])
++                        member_rows = payload.get("members") if isinstance(payload.get("members"), list) else []
++                        item_rows = payload.get("items") if isinstance(payload.get("items"), list) else []
++                        trip_created_by = str(trip_row.get("created_by") or "").strip()
++                        # 🛡️ Zero-RTT Defense-in-Depth BOLA parity check (guards against SQL RPC drift & empty/null uid)
++                        owner_flag = (clean_uid != "" and clean_uid == trip_created_by)
++                        member_flag = owner_flag or (
++                            clean_uid != ""
++                            and any(
++                                str(m.get("user_id") or "").strip() == clean_uid
++                                for m in member_rows
++                                if isinstance(m, dict)
++                            )
++                        )
++                        if not member_flag:
++                            raise HTTPException(status_code=403, detail="您不是此行程的成員，無法存取詳細資訊")
++                        _maybe_automigrate_public_id(trip_row)
++                        items_box = type("_RpcItemsResult", (), {"data": item_rows})()
++                        return trip_row, member_rows, trip_created_by, member_flag, items_box
++                except HTTPException:
++                    raise
++                except Exception as rpc_exc:
++                    pg_code = _extract_pg_error_code(rpc_exc)
++                    if pg_code == "PGRST202" or "Could not find the function" in str(rpc_exc):
++                        print("⚠️ [AtomicRPC] get_trip_detail_authorized unavailable (PGRST202); falling back to 3-query path")
++                    else:
++                        print(f"⚠️ [AtomicRPC] get_trip_detail_authorized fallback ({type(rpc_exc).__name__}); using 3-query path")
++
++            # 1. 查詢指定的行程 (Safe fallback when RPC not yet deployed / mock client)
++            trip_res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
++            
++            if not trip_res.data or len(trip_res.data) == 0:
++                print(f"ℹ️ [Trips] Trip {trip_id} not found for user {clean_uid}. Returning 404 for client self-healing.")
++                raise HTTPException(status_code=404, detail="Trip not found")
++                
++            trip_row = trip_res.data[0]
++
+             # 🆕 取得所有成員 (整合查詢：一次性抓取全員包含記錄主鍵 id，並在記憶體完成「成員 + 創立者」雙重核驗)
+             all_members_res = supabase.table("trip_members").select("id, user_id, user_name, user_avatar").eq("itinerary_id", trip_id).execute()
+             member_rows = all_members_res.data or []
+-            trip_created_by = str(trip_row.get("created_by") or "")
++            trip_created_by = str(trip_row.get("created_by") or "").strip()
+             
+-            owner_flag = (user_id == trip_created_by)
+-            member_flag = owner_flag or any(str(m.get("user_id") or "") == user_id for m in member_rows)
+-            print(f"🔍 [Trips] user_id={user_id}, is_creator={owner_flag}, is_member={member_flag}")
++            owner_flag = (clean_uid != "" and clean_uid == trip_created_by)
++            member_flag = owner_flag or (
++                clean_uid != ""
++                and any(
++                    str(m.get("user_id") or "").strip() == clean_uid
++                    for m in member_rows
++                    if isinstance(m, dict)
++                )
++            )
++            print(f"🔍 [Trips] user_id={clean_uid}, is_creator={owner_flag}, is_member={member_flag}")
+             
+-            # 🛡️ BOLA 物件授權防衛：非成員一律嚴格 403 阻斷，陌生人絕不可窺探整趟行程
++            # 🛡️ BOLA 物件授權防衛：非成員一律嚴格 403 阻斷，陌生人絕不可窺探整趟行程或觸發 public_id 寫入
+             if not member_flag:
+                 raise HTTPException(status_code=403, detail="您不是此行程的成員，無法存取詳細資訊")
++            _maybe_automigrate_public_id(trip_row)
+             
+             # 2. 抓該行程的所有細項 (按 time_slot 排序，確保符合時間軸)
+             items_result = supabase.table("itinerary_items").select("*").eq("itinerary_id", trip_row["id"]).order("day_number").order("time_slot").order("sort_order").execute()
+diff --git a/backend/routers/users.py b/backend/routers/users.py
+index 5c02fb4..d1019bd 100644
+--- a/backend/routers/users.py
++++ b/backend/routers/users.py
+@@ -5,24 +5,29 @@ Handles user-related API endpoints.
+ Now interacts with the dedicated `public.users` table (Phase 27).
+ """
+ 
+-from fastapi import APIRouter, HTTPException, Depends, Header
++from collections import OrderedDict, deque
++from fastapi import APIRouter, HTTPException, Depends, Header, Request, Response
+ from starlette.concurrency import run_in_threadpool
+ from typing import Any, Iterable, Optional, Set, Tuple
++import threading
+ import uuid
+ from datetime import datetime, timezone
+ import hashlib
++import logging
+ import re
+ import time
+ from urllib.parse import quote, unquote, urlparse
+ import httpx
+ import json
+ from utils.deps import get_supabase, get_verified_user, build_supabase_rest_headers
++from utils.limiter import limiter, extract_trusted_client_ip
+ from models.base import UpdateProfileRequest
+ import os
+ from services.geocode_service import HTTPX_CLIENT
+ 
+ # 🆕 Standardized prefix for user endpoints
+ router = APIRouter(prefix="/api/users", tags=["users"])
++logger = logging.getLogger(__name__)
+ 
+ _SINGLE_TRANSFORM_SEGMENT_RE = re.compile(
+     r"^(?:[wh]_\d+(?:\.\d+)?|c_(?:scale|fit|limit|mfit|fill|lfill|pad|lpad|mpad|fill_pad|crop|thumb|imagga_crop|imagga_scale)|q_(?:auto(?::(?:best|good|eco|low))?|\d+(?::\d+)?)|f_(?:auto|webp|avif|jpg|jpeg|png|gif|svg|pdf|mp4|webm)|dpr_(?:auto|\d+(?:\.\d+)?)|g_(?:auto(?::[a-z_]+)?|face|faces|center|north|south|east|west|north_east|north_west|south_east|south_west)|fl_[a-z0-9_.:-]+|e_[a-z0-9_.:-]+|ar_\d+(?::\d+|\.\d+)?|r_(?:max|\d+(?::\d+)*)|a_(?:-?\d+|auto_(?:right|left)|ignore|exif|hflip|vflip)|o_\d+|bo_[^,/]+|co_(?:rgb:[0-9a-fA-F]{3,8}|[a-z]+)|t_[a-zA-Z0-9_-]+|b_(?:auto(?::[a-z_]+)?|rgb:[0-9a-fA-F]{3,8}|[a-z]+))$"
+@@ -233,33 +238,192 @@ def is_valid_uuid(val: str):
+     except ValueError:
+         return False
+ 
++_STRICT_UUID_RE = re.compile(
++    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z",
++    re.IGNORECASE | re.ASCII,
++)
++
++# Pre-auth IP sliding-window rate limit shields get_verified_user() / supabase.auth.get_user()
++# fallback from unauthenticated floods without trusting spoofable CF-Connecting-IP / leftmost XFF.
++_PROFILE_PREAUTH_IP_LIMIT = 240
++_PROFILE_PREAUTH_IP_WINDOW_SECONDS = 60.0
++_PROFILE_PREAUTH_MAX_TRACKED_IPS = 4096
++_PROFILE_PREAUTH_SWEEP_INTERVAL_SECONDS = 1.0
++_PROFILE_PREAUTH_LOCK = threading.Lock()
++_PROFILE_PREAUTH_IP_HITS: "OrderedDict[str, deque]" = OrderedDict()
++_PROFILE_PREAUTH_LAST_SWEEP = 0.0
++
++
++def _normalized_client_ip(request: Request) -> str:
++    raw_ip = extract_trusted_client_ip(request)
++    if isinstance(raw_ip, str):
++        cleaned = raw_ip.strip()[:64].lower()
++        if cleaned:
++            return cleaned
++    return "unknown"
++
++
++async def _enforce_profile_preauth_ip_limit(request: Request) -> None:
++    """Pre-auth sliding-window IP limiter executed strictly before JWT verification."""
++    global _PROFILE_PREAUTH_LAST_SWEEP
++    if not limiter.enabled:
++        return
++
++    client_ip = _normalized_client_ip(request)
++    now = time.monotonic()
++    cutoff = now - _PROFILE_PREAUTH_IP_WINDOW_SECONDS
++
++    with _PROFILE_PREAUTH_LOCK:
++        bucket = _PROFILE_PREAUTH_IP_HITS.get(client_ip)
++        if bucket is not None:
++            while bucket and bucket[0] <= cutoff:
++                bucket.popleft()
++            if not bucket:
++                _PROFILE_PREAUTH_IP_HITS.pop(client_ip, None)
++                bucket = None
++
++        if bucket is not None and len(bucket) >= _PROFILE_PREAUTH_IP_LIMIT:
++            _PROFILE_PREAUTH_IP_HITS.move_to_end(client_ip)
++            raise HTTPException(
++                status_code=429,
++                detail="Too many profile requests. Please try again shortly.",
++                headers={
++                    "Retry-After": str(int(_PROFILE_PREAUTH_IP_WINDOW_SECONDS)),
++                    "Cache-Control": "no-store",
++                },
++            )
++
++        if bucket is None:
++            if len(_PROFILE_PREAUTH_IP_HITS) >= _PROFILE_PREAUTH_MAX_TRACKED_IPS:
++                # 1. O(1)-amortized head trim for normal monotonically ordered expirations
++                while _PROFILE_PREAUTH_IP_HITS:
++                    _, oldest_hits = next(iter(_PROFILE_PREAUTH_IP_HITS.items()))
++                    if not oldest_hits or oldest_hits[-1] <= cutoff:
++                        _PROFILE_PREAUTH_IP_HITS.popitem(last=False)
++                    else:
++                        break
++                # 2. Throttled full sweep (at most once per sweep interval) to reclaim
++                #    out-of-order expired 429-flooders without O(N) per-request DoS
++                if len(_PROFILE_PREAUTH_IP_HITS) >= _PROFILE_PREAUTH_MAX_TRACKED_IPS and (
++                    now - _PROFILE_PREAUTH_LAST_SWEEP >= _PROFILE_PREAUTH_SWEEP_INTERVAL_SECONDS
++                    or now < _PROFILE_PREAUTH_LAST_SWEEP
++                ):
++                    _PROFILE_PREAUTH_LAST_SWEEP = now
++                    expired_ips = [
++                        ip
++                        for ip, hits in _PROFILE_PREAUTH_IP_HITS.items()
++                        if not hits or hits[-1] <= cutoff
++                    ]
++                    for ip in expired_ips:
++                        _PROFILE_PREAUTH_IP_HITS.pop(ip, None)
++                while len(_PROFILE_PREAUTH_IP_HITS) >= _PROFILE_PREAUTH_MAX_TRACKED_IPS:
++                    _PROFILE_PREAUTH_IP_HITS.popitem(last=False)
++            bucket = deque()
++            _PROFILE_PREAUTH_IP_HITS[client_ip] = bucket
++        else:
++            _PROFILE_PREAUTH_IP_HITS.move_to_end(client_ip)
++
++        bucket.append(now)
++
++
++async def _bind_verified_user_for_profile(
++    request: Request,
++    _preauth: None = Depends(_enforce_profile_preauth_ip_limit),
++    user_id: str = Depends(get_verified_user),
++) -> str:
++    """
++    Bind verified user_id onto request.state after pre-auth IP check and
++    get_verified_user() so SlowAPI can rate-limit by uid without double decoding JWT.
++    """
++    request.state.verified_user_id = user_id
++    return user_id
++
++
++def _user_profile_rate_limit_key(request: Request) -> str:
++    """Per-user SlowAPI key_func isolated from X-Gemini-API-Key and spoofable IP headers.
++
++    Hashes the normalized UUID with SHA-256 (matching limiter.py's API-key hashing)
++    so SlowAPI's WARNING log on 429 never emits raw 36-char user UUIDs (AD-144).
++    """
++    uid = getattr(request.state, "verified_user_id", None)
++    if uid is not None:
++        cleaned = str(uid).strip().lower()
++        if cleaned:
++            digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:24]
++            return f"uid:{digest}"
++    return f"ip:{_normalized_client_ip(request)}"
++
++
++def __reset_user_profile_rate_limits_for_testing() -> None:
++    """Reset module-level pre-auth IP buckets and SlowAPI storage for deterministic tests."""
++    global _PROFILE_PREAUTH_LAST_SWEEP
++    with _PROFILE_PREAUTH_LOCK:
++        _PROFILE_PREAUTH_IP_HITS.clear()
++        _PROFILE_PREAUTH_LAST_SWEEP = 0.0
++    storage = getattr(limiter, "_storage", None)
++    if storage is not None and hasattr(storage, "reset"):
++        storage.reset()
++
++
+ @router.get("/{user_id}/profile")
+-async def get_user_profile(user_id: str, supabase=Depends(get_supabase)):
++@limiter.shared_limit("60/minute", scope="users_get_profile", key_func=_user_profile_rate_limit_key)
++async def get_user_profile(
++    request: Request,
++    response: Response,
++    user_id: str,
++    caller_user_id: str = Depends(_bind_verified_user_for_profile),
++    supabase=Depends(get_supabase),
++):
+     """
+     🔍 獲取使用者個人資料 (暱稱、頭貼)
+-    
+-    從 `public.users` 表取資料 (Single Source of Truth)
++
++    嚴格限定已認證之本人存取，從 `public.users` 表取資料 (Single Source of Truth)，
++    僅選取顯示欄位 (`id, name, avatar_url`)，不選取多餘 `email` 欄位。
+     """
+-    # 🛡️ Defensive Check: UUID 格式預檢
+-    if not is_valid_uuid(user_id):
+-        print(f"🚫 無效的 User ID 格式: {user_id}")
+-        return {
+-            "id": user_id,
+-            "nickname": "Traveler",
+-            "avatar_url": None,
+-            "error": "Invalid ID format"
+-        }
++    if response is not None:
++        response.headers["Cache-Control"] = "no-store"
++
++    # 🛡️ Defensive Check: 嚴格標準 8-4-4-4-12 UUID 格式預檢 (拒收空白、換行、非正規格式)
++    if not isinstance(user_id, str) or not _STRICT_UUID_RE.match(user_id):
++        print("🚫 無效的 User ID 格式 (profile fetch rejected)")
++        raise HTTPException(
++            status_code=400,
++            detail="Invalid User ID format",
++            headers={"Cache-Control": "no-store"},
++        )
++
++    normalized_target_id = str(uuid.UUID(user_id))
++    normalized_caller_id = str(caller_user_id or "").strip().lower()
++
++    # 🛡️ BOLA / AD-144 Self-Only Authorization Gate:
++    # 僅允許查詢本人主檔；協同成員名稱與頭貼均透過行程端點以 mem_* 脫敏提供，
++    # 嚴禁開放跨帳號原始 UUID 查詢以免形成協同者反查明文 UUID 之 Oracle。
++    if normalized_caller_id != normalized_target_id:
++        raise HTTPException(
++            status_code=403,
++            detail="Forbidden: cannot access another user's profile",
++            headers={"Cache-Control": "no-store"},
++        )
+ 
++    masked_uid = f"{normalized_target_id[:8]}..."
+     try:
+-        print(f"🔍 正在尋找使用者 {user_id} 的資料...")
++        print(f"🔍 正在尋找使用者 {masked_uid} 的資料...")
+ 
+         def _fetch_profile():
+-            # 1. 直接查詢 public.users (使用 .limit(1) 避免 PGRST116 0-row 例外)
+-            res = supabase.table("users").select("id, name, avatar_url, email").eq("id", user_id).limit(1).execute()
++            # 1. 直接查詢 public.users (使用 .limit(1) 避免 PGRST116 0-row 例外；僅選必要顯示欄位)
++            res = (
++                supabase.table("users")
++                .select("id, name, avatar_url")
++                .eq("id", normalized_target_id)
++                .limit(1)
++                .execute()
++            )
+ 
+             raw_user_data = getattr(res, "data", None)
+-            user_row = raw_user_data[0] if isinstance(raw_user_data, list) and raw_user_data else (
+-                raw_user_data if isinstance(raw_user_data, dict) else None
++            user_row = (
++                raw_user_data[0]
++                if isinstance(raw_user_data, list) and raw_user_data and isinstance(raw_user_data[0], dict)
++                else (raw_user_data if isinstance(raw_user_data, dict) else None)
+             )
+             if user_row:
+                 return ("user", user_row)
+@@ -267,12 +431,14 @@ async def get_user_profile(user_id: str, supabase=Depends(get_supabase)):
+             # 2. 如果找不到 (可能是 Legacy users 或 Trigger 尚未同步)
+             # Fallback: 嘗試從 itineraries table 找 (舊邏輯，作為安全網)
+             print("⚠️ users 表找不到資料，嘗試使用 Legacy Fallback...")
+-            res_legacy = supabase.table("itineraries")\
+-                .select("creator_name")\
+-                .eq("created_by", user_id)\
+-                .order("created_at", desc=True)\
+-                .limit(1)\
++            res_legacy = (
++                supabase.table("itineraries")
++                .select("creator_name")
++                .eq("created_by", normalized_target_id)
++                .order("created_at", desc=True)
++                .limit(1)
+                 .execute()
++            )
+             return ("legacy", res_legacy)
+ 
+         source_kind, payload = await run_in_threadpool(_fetch_profile)
+@@ -280,37 +446,40 @@ async def get_user_profile(user_id: str, supabase=Depends(get_supabase)):
+             user = payload
+             nickname = user.get("name") or "Unknown Traveler"
+             avatar_url = user.get("avatar_url")
+-            print(f"✅ 找到使用者: {nickname}")
++            print(f"✅ 找到使用者資料 ({masked_uid})")
+ 
+             return {
+-                "id": user_id,
++                "id": normalized_target_id,
+                 "name": nickname,
+                 "avatar_url": avatar_url
+             }
+ 
+         res_legacy = payload
+-        if res_legacy.data and len(res_legacy.data) > 0:
+-            nickname = res_legacy.data[0].get("creator_name", "Legacy Traveler")
+-            print(f"✅ (Fallback) 找到暱稱: {nickname}")
++        raw_legacy_data = getattr(res_legacy, "data", None)
++        if isinstance(raw_legacy_data, list) and len(raw_legacy_data) > 0 and isinstance(raw_legacy_data[0], dict):
++            nickname = raw_legacy_data[0].get("creator_name") or "Legacy Traveler"
++            print(f"✅ (Fallback) 找到使用者暱稱 ({masked_uid})")
+             return {
+-                "id": user_id,
++                "id": normalized_target_id,
+                 "name": nickname,
+                 "avatar_url": None
+             }
+ 
+         # 3. 真的找不到
+-        print("⚠️ 找不到任何記錄，回傳預設值")
++        print(f"⚠️ 找不到任何記錄 ({masked_uid})，回傳預設值")
+         return {
+-            "id": user_id,
+-            "name": "New Traveler", 
++            "id": normalized_target_id,
++            "name": "New Traveler",
+             "avatar_url": None
+         }
+ 
++    except HTTPException:
++        raise
+     except Exception as e:
+-        print(f"🔥 Get Profile Error: {e}")
++        logger.warning("Get Profile Error (%s): %s", masked_uid, type(e).__name__)
+         # 不回傳 500，以免卡死前端，回傳預設值即可
+         return {
+-            "id": user_id,
++            "id": normalized_target_id,
+             "name": "Traveler",
+             "avatar_url": None
+         }
+diff --git a/backend/services/destination_taxonomy.py b/backend/services/destination_taxonomy.py
+index 211951c..be7ac61 100644
+--- a/backend/services/destination_taxonomy.py
++++ b/backend/services/destination_taxonomy.py
+@@ -142,10 +142,10 @@ _DUMMY_HISTORY_PREFIXES = (
+ 
+ _VAGUE_QUERY_STRIP_RE = re.compile(
+     r"(?:但是|不過|可是|對了|那麼|那|請問|而且|還有|順便|可以嗎|會不會|"
+-    r"最新的?|最新|資訊|消息|詳細|內容|情況|狀況|怎麼樣|如何|呢|嗎|的|"
++    r"今年|最近|近期|最火|熱門|最新的?|最新|資訊|消息|詳細|內容|情況|狀況|怎麼樣|如何|呢|嗎|的|"
+     r"這家店?|這間店?|這個|這裡|那家店?|那間店?|那個|那裡|它|他|"
+     r"推薦|哪家|哪間|營業時間|幾點開|幾點關|公休|門票|票價|"
+-    r"\b(?:what\s+about|how\s+about|latest|recent|info|information|news|update|updates|more|details|this|that|it|there|here|please|hours|price)\b|[\s\W_]+)",
++    r"\b(?:what\s+about|how\s+about|latest|recent|trending|popular|info|information|news|update|updates|more|details|this|that|it|there|here|please|hours|price)\b|[\s\W_]+)",
+     re.IGNORECASE,
+ )
+ 
+@@ -555,20 +555,103 @@ _TAXONOMY_ZH_TO_EN: Dict[str, str] = {
+ }
+ 
+ 
++_TAXONOMY_EN_TO_ZH: Dict[str, str] = {}
++for _zh_k, _en_v in _TAXONOMY_ZH_TO_EN.items():
++    _en_low = _en_v.lower()
++    if _en_low not in _TAXONOMY_EN_TO_ZH:
++        _TAXONOMY_EN_TO_ZH[_en_low] = _zh_k
++_TAXONOMY_EN_TO_ZH.update({
++    "hk": "香港",
++    "sg": "新加坡",
++    "united states": "美國",
++    "us": "美國",
++    "ho chi minh": "胡志明市",
++    "chiang mai": "清邁",
++})
++
++
+ def _localize_taxonomy_dest(matched_name: str, code: str, is_en: bool) -> str:
+-    if not is_en or not matched_name or not _HAS_CJK_RE.search(matched_name):
++    if not matched_name:
+         return matched_name
+-    mapped = _TAXONOMY_ZH_TO_EN.get(matched_name)
+-    if mapped:
+-        return mapped
+-    tax = DESTINATION_TAXONOMY.get(code)
+-    if tax:
+-        for candidate in tax.get("names", []):
+-            if candidate.isascii():
+-                return candidate
++    if is_en:
++        if not _HAS_CJK_RE.search(matched_name):
++            return matched_name
++        mapped = _TAXONOMY_ZH_TO_EN.get(matched_name)
++        if mapped:
++            return mapped
++        tax = DESTINATION_TAXONOMY.get(code)
++        if tax:
++            for candidate in tax.get("names", []):
++                if candidate.isascii():
++                    return candidate
++        return matched_name
++    # Bidirectional EN -> ZH localization when UI locale is Chinese (e.g. "Taipei" -> "台北")
++    if matched_name.isascii():
++        zh_mapped = _TAXONOMY_EN_TO_ZH.get(matched_name.strip().lower())
++        if zh_mapped:
++            return zh_mapped
+     return matched_name
+ 
+ 
++_PURE_LATIN_ASCII_RE = re.compile(r"^[\x20-\x7E\u00C0-\u024F]+$")
++_MAX_GLOBAL_TOPIC_INPUT_LEN = 500
++
++
++def _extract_ascii_global_topic(clean_text: str) -> str:
++    """Extract Latin/ASCII-only topic tokens for the English global search track, preventing CJK/Thai/emoji/control leakage."""
++    if not clean_text or not isinstance(clean_text, str):
++        return ""
++    stripped = clean_text.strip()[:_MAX_GLOBAL_TOPIC_INPUT_LEN]
++    if not stripped:
++        return ""
++    if _PURE_LATIN_ASCII_RE.fullmatch(stripped) and not _HAS_CJK_RE.search(stripped):
++        return re.sub(r"\s+", " ", stripped).strip()
++    latin_tokens = re.findall(r"[A-Za-z0-9\u00C0-\u024F][A-Za-z0-9\u00C0-\u024F'&.-]{1,32}", stripped)
++    return " ".join(latin_tokens).strip()
++
++
++def _compose_global_query(global_dest: str, topic_text: str, global_terms: str) -> str:
++    """Assemble deduplicated English global_query without repeating destination or leaking non-Latin scripts/emoji."""
++    parts: List[str] = []
++    dest_clean = _extract_ascii_global_topic(global_dest)
++    terms_clean = _extract_ascii_global_topic(global_terms)
++    topic_clean = _extract_ascii_global_topic(topic_text)
++    # Deduplicate destination across global_dest, repeated mentions inside topic_clean, and global_terms
++    if dest_clean:
++        dest_re = re.compile(
++            r"(?<![A-Za-z0-9_\u00C0-\u024F])" + re.escape(dest_clean) + r"(?![A-Za-z0-9_\u00C0-\u024F])",
++            re.IGNORECASE,
++        )
++
++        def _dedupe_first_dest(text: str) -> str:
++            seen_dest = False
++
++            def _keep_first_dest(match: re.Match) -> str:
++                nonlocal seen_dest
++                if not seen_dest:
++                    seen_dest = True
++                    return match.group(0)
++                return ""
++
++            return re.sub(r"\s+", " ", dest_re.sub(_keep_first_dest, text)).strip()
++
++        if topic_clean:
++            topic_clean = _dedupe_first_dest(topic_clean)
++        in_topic = bool(dest_re.search(topic_clean))
++        in_terms = bool(dest_re.search(terms_clean))
++        if in_topic and in_terms:
++            terms_clean = re.sub(r"\s+", " ", dest_re.sub("", terms_clean)).strip()
++        elif in_terms:
++            terms_clean = _dedupe_first_dest(terms_clean)
++        elif not in_topic:
++            parts.append(dest_clean)
++    if topic_clean:
++        parts.append(topic_clean)
++    if terms_clean:
++        parts.append(terms_clean)
++    return re.sub(r"\s+", " ", " ".join(parts)).strip()
++
++
+ _TAXONOMY_BROAD_ZH_KEYS = frozenset({
+     "台灣", "臺灣", "日本", "韓國", "泰國", "新加坡", "獅城", "越南", "歐洲",
+     "法國", "英國", "義大利", "西班牙", "德國", "瑞士", "荷蘭", "美國", "香港", "澳門",
+@@ -626,20 +709,28 @@ def generate_dual_queries(
+     # 優先從當前查詢與近期對話歷史辨識目的地（涵蓋 190+ 長尾國家），避免過期行程背景反向覆蓋
+     dest_info = detect_destination(query, history=history, locale=locale, trip_destination=None)
+     dynamic_country: Optional[Tuple[str, str]] = None
++    dest_from_trip_context = False
+     if dest_info["code"] == "GLOBAL":
+         dynamic_country = detect_global_country_entity(query, history=history, trip_destination=None)
+         if not dynamic_country and trip_destination:
+             trip_dest_info = detect_destination("", history=None, locale=locale, trip_destination=trip_destination)
+             if trip_dest_info["code"] != "GLOBAL":
+                 dest_info = trip_dest_info
++                dest_from_trip_context = True
+             else:
+                 dynamic_country = detect_global_country_entity("", history=None, trip_destination=trip_destination)
++                if dynamic_country:
++                    dest_from_trip_context = True
+ 
+     code = dest_info["code"]
+     tax = dest_info.get("taxonomy")
+ 
+     local_reg, global_reg = resolve_destination_regions(code, query)
+ 
++    is_vague = is_vague_search_query(clean_text)
++    is_exploratory = bool(_EXPLORATORY_QUERY_RE.search(query[:500]) or _EXPLORATORY_QUERY_RE.search(clean_text[:500]))
++    should_append_tail = is_vague or is_exploratory
++
+     localized_matched_dest = _localize_taxonomy_dest(dest_info["matched_name"], code, is_en) if code != "GLOBAL" else dest_info["matched_name"]
+     metadata = {
+         "destination_code": code,
+@@ -647,21 +738,20 @@ def generate_dual_queries(
+         "clean_query": clean_text,
+         "local_region": local_reg,
+         "global_region": global_reg,
++        "destination_from_trip_context": dest_from_trip_context,
++        "is_exploratory": is_exploratory,
+     }
+ 
+-    is_vague = is_vague_search_query(clean_text)
+-    is_exploratory = bool(_EXPLORATORY_QUERY_RE.search(query[:500]) or _EXPLORATORY_QUERY_RE.search(clean_text[:500]))
+-    should_append_tail = is_vague or is_exploratory
+-
+     if code != "GLOBAL" and tax:
+         matched_dest = localized_matched_dest
++        global_dest = _localize_taxonomy_dest(dest_info["matched_name"], code, True)
+         local_terms = "local travel tips" if is_en else tax["local_keywords"]
+         global_terms = tax["global_reddit_terms"]
+ 
+         if is_vague:
+             latest_word = "latest" if is_en else "最新"
+             local_query = f"{matched_dest} {latest_word} {local_terms}".strip()
+-            global_query = f"{matched_dest} {global_terms}".strip()
++            global_query = _compose_global_query(global_dest, "", global_terms)
+         else:
+             # 在地軌：中／英文皆僅於模糊或探索型查詢附加在地論壇尾詞（食べログ/ptt/dcard 等），操作／確認型查詢乾淨 Pass-through
+             tail = f" {local_terms}" if should_append_tail else ""
+@@ -670,8 +760,8 @@ def generate_dual_queries(
+             else:
+                 local_query = f"{clean_text}{tail}".strip()
+ 
+-            # 全球軌：注入 Reddit 英文詞彙
+-            global_query = f"{matched_dest} {clean_text} {global_terms}".strip()
++            # 全球軌：永遠使用英文目的地並過濾 CJK，避免把全球軌拖回中文新聞區或重複目的地
++            global_query = _compose_global_query(global_dest, clean_text, global_terms)
+     else:
+         # 🌐 智能全域實體補強：若命中 190+ 國中任一長尾國家（如冰島、埃及、秘魯、紐西蘭、土耳其）
+         if dynamic_country:
+@@ -695,7 +785,7 @@ def generate_dual_queries(
+                     local_query = f"{clean_text}{tail}".strip() if c_zh in clean_text else f"{c_zh} {clean_text}{tail}".strip()
+                 metadata["matched_destination"] = c_zh
+             # 全球軌動態注入地道英文國名，直接擊中 Reddit 國際旅人版！
+-            global_query = f"{c_en} travel reddit recommendations tips hidden gems".strip()
++            global_query = _compose_global_query(c_en, "", "travel reddit recommendations tips hidden gems")
+         else:
+             # 通用全球目的地：僅在模糊或探索意圖時附加尾詞，操作/確認型查詢乾淨 Pass-through
+             if is_en:
+@@ -703,7 +793,7 @@ def generate_dual_queries(
+                 metadata["matched_destination"] = "Local"
+             else:
+                 local_query = f"{clean_text} 旅遊 推薦".strip() if should_append_tail else clean_text
+-            global_query = f"{clean_text} travel reddit recommendations tips".strip()
++            global_query = _compose_global_query("", clean_text, "travel reddit recommendations tips")
+ 
+     return local_query, global_query, metadata
+ 
+diff --git a/backend/services/model_manager.py b/backend/services/model_manager.py
+index aca08d9..5e6a551 100644
+--- a/backend/services/model_manager.py
++++ b/backend/services/model_manager.py
+@@ -1683,10 +1683,43 @@ class AllModelsFailedError(AIProtocolError):
+ # 🚦 Circuit Breaker (多租戶隔離熔斷器與 429 中繼資料解析)
+ # ═══════════════════════════════════════════════════════════════
+ 
+-_CIRCUIT_STATE = {}  # {key: {"errors": int, "cooldown_until": float}}
++_CIRCUIT_STATE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # {key: {"errors": int, "cooldown_until": float, "last_error_at": float}}
++MAX_CIRCUIT_STATE_ENTRIES = 2048
++ERROR_DECAY_WINDOW = 300    # 5 分鐘滑動衰減窗：過期孤立錯誤自動歸零，杜絕長存活容器累積誤熔斷
+ ERROR_THRESHOLD = 3
+ COOLDOWN_PERIOD = 300       # 5 分鐘 (伺服器故障 500/503)
+ RATE_LIMIT_COOLDOWN = 12    # 12 秒 (429 速率限制專用短冷卻期，10~15s 區間)
++_CONSECUTIVE_5XX_CIRCUIT_THRESHOLD = 3
++
++
++def __reset_circuit_state_for_testing() -> None:
++    """Explicit test reset hook for module-level circuit breaker state (prevents cross-test leakage)."""
++    _CIRCUIT_STATE.clear()
++
++
++def _trim_circuit_state() -> None:
++    """Enforce bounded LRU size on _CIRCUIT_STATE to prevent unbounded memory growth in long-lived containers."""
++    while len(_CIRCUIT_STATE) > MAX_CIRCUIT_STATE_ENTRIES:
++        _CIRCUIT_STATE.popitem(last=False)
++
++
++def _decay_stale_circuit_entry(state: Dict[str, Any], now: float) -> bool:
++    """Return True if state was expired/decayed and reset to clean zero errors."""
++    if now < state.get("cooldown_until", 0):
++        return False
++    last_err_at = state.get("last_error_at")
++    is_post_cooldown = state.get("errors", 0) >= ERROR_THRESHOLD
++    is_stale_errors = (
++        isinstance(last_err_at, (int, float))
++        and last_err_at > 0
++        and (now - last_err_at) >= ERROR_DECAY_WINDOW
++    )
++    if is_post_cooldown or is_stale_errors:
++        state["errors"] = 0
++        state["cooldown_until"] = 0
++        state["last_error_at"] = 0.0
++        return True
++    return False
+ 
+ 
+ def parse_429_metadata(err: Union[errors.APIError, Exception]) -> Dict[str, Any]:
+@@ -1803,56 +1836,105 @@ def parse_429_metadata(err: Union[errors.APIError, Exception]) -> Dict[str, Any]
+     }
+ 
+ 
++def _normalize_circuit_api_key(api_key: Optional[str]) -> Optional[str]:
++    if isinstance(api_key, str):
++        cleaned = api_key.strip()
++        return cleaned or None
++    return None
++
++
+ def _get_circuit_key(model_name: str, api_key: Optional[str] = None) -> str:
+     """以 (hash(api_key), model_name) 為鍵進行多租戶物理隔離，杜絕全域污染"""
+-    if api_key:
+-        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
++    clean_key = _normalize_circuit_api_key(api_key)
++    if clean_key:
++        key_hash = hashlib.sha256(clean_key.encode("utf-8")).hexdigest()[:16]
+         return f"{key_hash}:{model_name}"
+     return f"global:{model_name}"
+ 
+ 
+ def is_model_circuit_broken(model_name: str, api_key: Optional[str] = None) -> bool:
+-    """檢查模型在特定 API Key 上是否處於熔斷冷卻期"""
+-    key = _get_circuit_key(model_name, api_key)
++    """檢查模型在特定 API Key 上是否處於熔斷冷卻期（含冷卻期滿重置與 300s 滑動衰減）"""
++    clean_key = _normalize_circuit_api_key(api_key)
++    key = _get_circuit_key(model_name, clean_key)
++    matched_key = key
+     state = _CIRCUIT_STATE.get(key)
+-    if not state and api_key:
++    if not state and clean_key:
+         # 向後相容檢查無 key 的全域狀態
+-        state = _CIRCUIT_STATE.get(model_name) or _CIRCUIT_STATE.get(f"global:{model_name}")
++        if model_name in _CIRCUIT_STATE:
++            matched_key = model_name
++            state = _CIRCUIT_STATE.get(model_name)
++        elif f"global:{model_name}" in _CIRCUIT_STATE:
++            matched_key = f"global:{model_name}"
++            state = _CIRCUIT_STATE.get(matched_key)
+     elif not state:
++        matched_key = model_name
+         state = _CIRCUIT_STATE.get(model_name)
+ 
+     if not state:
+         return False
+ 
+-    if time.time() < state.get("cooldown_until", 0):
++    now = time.time()
++    if now < state.get("cooldown_until", 0):
++        if matched_key in _CIRCUIT_STATE:
++            _CIRCUIT_STATE.move_to_end(matched_key)
+         return True
+ 
+-    # 超過冷卻時間，重置狀態 (半開狀態)
+-    if state.get("errors", 0) >= ERROR_THRESHOLD:
+-        _CIRCUIT_STATE[key] = {"errors": 0, "cooldown_until": 0}
+-        if model_name in _CIRCUIT_STATE:
+-            _CIRCUIT_STATE[model_name] = {"errors": 0, "cooldown_until": 0}
++    # 超過冷卻時間或累積錯誤逾 300s 滑動衰減窗，立即移除過期紀錄避免佔用 2048 LRU 配額
++    if _decay_stale_circuit_entry(state, now):
++        _CIRCUIT_STATE.pop(matched_key, None)
++        if not clean_key:
++            _CIRCUIT_STATE.pop(key, None)
++            _CIRCUIT_STATE.pop(model_name, None)
++        elif matched_key in (model_name, f"global:{model_name}"):
++            _CIRCUIT_STATE.pop(model_name, None)
++            _CIRCUIT_STATE.pop(f"global:{model_name}", None)
+     return False
+ 
+ 
++def record_model_success(
++    model_name: str,
++    api_key: Optional[str] = None,
++) -> None:
++    """模型成功回應後立即清零該租戶/模型的累積錯誤計數，杜絕跨小時偶發錯誤堆積。"""
++    clean_key = _normalize_circuit_api_key(api_key)
++    key = _get_circuit_key(model_name, clean_key)
++    _CIRCUIT_STATE.pop(key, None)
++    if not clean_key:
++        _CIRCUIT_STATE.pop(model_name, None)
++
++
+ def record_model_error(
+     model_name: str,
+     api_key: Optional[str] = None,
+     is_rate_limit: bool = False
+ ):
+-    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s）"""
+-    key = _get_circuit_key(model_name, api_key)
+-    state = _CIRCUIT_STATE.get(key, {"errors": 0, "cooldown_until": 0})
+-    state["errors"] += 1
++    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s，含 300s 滑動衰減與有界 LRU）"""
++    clean_key = _normalize_circuit_api_key(api_key)
++    key = _get_circuit_key(model_name, clean_key)
++    now = time.time()
++    existing = _CIRCUIT_STATE.get(key)
++    if existing is None and not clean_key:
++        existing = _CIRCUIT_STATE.get(model_name)
++    if existing is None:
++        state: Dict[str, Any] = {"errors": 0, "cooldown_until": 0, "last_error_at": 0.0}
++    else:
++        state = dict(existing)
++        _decay_stale_circuit_entry(state, now)
++
++    state["errors"] = int(state.get("errors", 0)) + 1
++    state["last_error_at"] = now
+ 
+     cooldown = RATE_LIMIT_COOLDOWN if is_rate_limit else COOLDOWN_PERIOD
+     if state["errors"] >= ERROR_THRESHOLD:
+-        state["cooldown_until"] = time.time() + cooldown
++        state["cooldown_until"] = now + cooldown
+ 
+     _CIRCUIT_STATE[key] = state
++    _CIRCUIT_STATE.move_to_end(key)
+     # 若無 api_key，同步相容舊版直接以 model_name 為 key 之單元測試
+-    if not api_key:
++    if not clean_key:
+         _CIRCUIT_STATE[model_name] = state
++        _CIRCUIT_STATE.move_to_end(model_name)
++    _trim_circuit_state()
+ 
+ 
+ def _get_api_error_code(err: Any) -> Optional[int]:
+@@ -2086,23 +2168,36 @@ async def _execute_with_transient_retry(
+     timeout_sec: float,
+     tag: str,
+     retry_5xx: bool = True,
++    overall_deadline: Optional[float] = None,
+ ):
+-    """執行單一模型請求，具備 429 快速重試、可選 5xx 短退避單次重試、及 400 config_unsupported 原地自癒降階重試。"""
++    """執行單一模型請求，具備 429 快速重試、可選 5xx 短退避單次重試、及 400 config_unsupported 原地自癒降階重試（嚴守 overall_deadline 總預算）。"""
+     retried_429 = False
+     retried_5xx = False
+     retried_config = False
+     current_config = config
++    last_retryable_error: Optional[Exception] = None
+     fast_fail = (timeout_sec <= 3.0) or ("GEOCODE" in str(tag).upper())
+ 
+     while True:
++        attempt_timeout = timeout_sec
++        if overall_deadline is not None:
++            rem = overall_deadline - time.monotonic()
++            if rem <= 0.05:
++                if last_retryable_error is not None:
++                    raise last_retryable_error
++                raise asyncio.TimeoutError(f"[{tag}] overall budget exhausted before retrying {model_name}")
++            attempt_timeout = min(timeout_sec, rem)
+         try:
+-            return await asyncio.wait_for(invoke_fn(current_config), timeout=timeout_sec)
++            return await asyncio.wait_for(invoke_fn(current_config), timeout=attempt_timeout)
+         except _MODEL_API_ERRORS as e:
+             code = _get_api_error_code(e)
+             kind = classify_api_error(e)
+ 
+             if kind == "config_unsupported" and not retried_config:
++                if overall_deadline is not None and (overall_deadline - time.monotonic()) <= 0.1:
++                    raise
+                 retried_config = True
++                last_retryable_error = e
+                 logger.warning(f"🛠️ [{tag} 400 Self-Heal] {model_name} config_unsupported ({e}); stripping thinking/schema & retrying once...")
+                 current_config = build_degraded_config_on_400(current_config, e)
+                 continue
+@@ -2112,15 +2207,21 @@ async def _execute_with_transient_retry(
+                 retry_delay = meta.get("retry_delay", 0.0)
+                 is_daily = meta.get("is_daily", False)
+                 if not is_daily and retry_delay <= 1.5:
+-                    retried_429 = True
+                     sleep_sec = retry_delay if retry_delay > 0.0 else 0.1
++                    if overall_deadline is not None and (overall_deadline - time.monotonic() - sleep_sec) <= 0.1:
++                        raise
++                    retried_429 = True
++                    last_retryable_error = e
+                     logger.warning(f"⏳ [{tag} 429 Quick Retry] {model_name} rate limit throttled, waiting {sleep_sec:.2f}s before retry...")
+                     await asyncio.sleep(sleep_sec)
+                     continue
+ 
+             if retry_5xx and not fast_fail and code in (500, 502, 503, 504) and not retried_5xx:
+-                retried_5xx = True
+                 sleep_sec = 0.8 + random.uniform(0.05, 0.25)
++                if overall_deadline is not None and (overall_deadline - time.monotonic() - sleep_sec) <= 0.1:
++                    raise
++                retried_5xx = True
++                last_retryable_error = e
+                 logger.warning(f"⏳ [{tag} {code} Short Retry] {model_name} transient server error, waiting {sleep_sec:.2f}s before retry...")
+                 await asyncio.sleep(sleep_sec)
+                 continue
+@@ -2196,6 +2297,7 @@ async def call_with_fallback(
+                 attempts.append({"model": model_name, "decision": "empty_response", **diag})
+                 continue
+ 
++            record_model_success(model_name, api_key=api_key)
+             print(f"✅ {model_name} 成功回應")
+             return extracted
+ 
+@@ -2282,6 +2384,7 @@ async def call_verifier(
+                 attempts.append({"model": model_name, "decision": "empty_output", "finish_reason": diag["finish_reason"]})
+                 continue
+ 
++            record_model_success(model_name, api_key=api_key)
+             return {
+                 "verified_data": verified_data,
+                 "grounding_metadata": _extract_grounding_metadata(response),
+@@ -2312,6 +2415,34 @@ async def call_verifier(
+     raise AllModelsFailedError(attempts)
+ 
+ 
++def _get_total_extraction_budget(intent_type: str) -> float:
++    """跨模型抽取總時間預算（PLANNING/PARSE_MD=120s、PLANNING_SSE=150s、GEOCODE=2.5s、意圖/改寫=6.0s、其餘=25.0s）。"""
++    override = _TIMEOUT_OVERRIDE_CTX.get()
++    if override == "PLANNING_SSE":
++        return 150.0
++    if isinstance(override, (int, float)) and override > 0:
++        return max(float(override) * 3.0, float(override) + 1.0)
++    if intent_type in ("PLANNING", "PARSE_MD"):
++        return 120.0
++    if intent_type == "GEOCODE":
++        return 2.5
++    if intent_type in ("INTENT_PARSE", "UNIFIED_INTENT_REWRITE", "QUERY_REWRITE"):
++        return 6.0
++    return 25.0
++
++
++async def _safe_aclose_stream_obj(stream_obj: Any) -> None:
++    """Best-effort close of an upstream async generator/stream without masking caller exceptions."""
++    if stream_obj is None:
++        return
++    aclose_fn = getattr(stream_obj, "aclose", None)
++    if callable(aclose_fn):
++        try:
++            await asyncio.wait_for(aclose_fn(), timeout=1.0)
++        except BaseException:
++            pass
++
++
+ # ═══════════════════════════════════════════════════════════════
+ # 🤖 call_extraction — 統一調度核心 (v21)
+ # ═══════════════════════════════════════════════════════════════
+@@ -2326,13 +2457,17 @@ async def call_extraction(
+     """
+     統一的 AI 提取/生成函數 (v21 版)
+     
+-    具備 Fail-Fast, Capability Gating, 以及實體化 Gemma 備援。
++    具備 Fail-Fast, Capability Gating, 跨模型總時間預算、連續 503 快速熔斷以及實體化 Gemma 備援。
+     """
+     client = get_cached_client(api_key)
+     base_config = get_generation_config(intent_type)
+     routing = build_effective_routing(intent_type, routing_strategy, api_key=api_key)
+     require_json = intent_type in INTENTS_REQUIRING_JSON
+ 
++    total_budget = _get_total_extraction_budget(intent_type)
++    overall_deadline = time.monotonic() + total_budget
++    consecutive_5xx = 0
++    executed_models = 0
+     attempts = []
+ 
+     for i, model_name in enumerate(routing):
+@@ -2358,7 +2493,29 @@ async def call_extraction(
+                 attempts.append({"model": model_name, "decision": "skip_intent_not_allowed_for_gemma"})
+                 continue
+ 
++        if consecutive_5xx >= _CONSECUTIVE_5XX_CIRCUIT_THRESHOLD:
++            logger.warning(
++                "⚡ [Extraction 5xx Circuit] %s consecutive upstream 5xx errors (intent=%s); aborting remaining fallback chain",
++                consecutive_5xx,
++                intent_type,
++            )
++            attempts.append({"model": model_name, "decision": "consecutive_5xx_circuit"})
++            break
++
++        remaining_budget = overall_deadline - time.monotonic()
++        if executed_models > 0 and remaining_budget <= 0.05:
++            logger.warning(
++                "⏱️ [Extraction Budget] Total budget %.1fs exhausted (intent=%s); skipping %s",
++                total_budget,
++                intent_type,
++                model_name,
++            )
++            attempts.append({"model": model_name, "decision": "budget_exhausted"})
++            break
++
+         timeout_sec = _get_call_timeout(intent_type, model_name=model_name)
++        effective_timeout = min(timeout_sec, max(0.05, remaining_budget))
++        executed_models += 1
+         response = None
+         text = ""
+         try:
+@@ -2366,7 +2523,7 @@ async def call_extraction(
+             if system_instruction:
+                 config.system_instruction = system_instruction
+             label = "Primary" if i == 0 else f"Fallback#{i}"
+-            print(f"[{label}] {model_name} (intent={intent_type}, timeout={timeout_sec}s)...")
++            print(f"[{label}] {model_name} (intent={intent_type}, timeout={effective_timeout:.2f}s)...")
+ 
+             async def _extract(cfg):
+                 return await client.aio.models.generate_content(
+@@ -2376,7 +2533,13 @@ async def call_extraction(
+                 )
+ 
+             response = await _execute_with_transient_retry(
+-                _extract, model_name, config, timeout_sec, f"Extraction:{intent_type}"
++                _extract,
++                model_name,
++                config,
++                effective_timeout,
++                f"Extraction:{intent_type}",
++                retry_5xx=(consecutive_5xx == 0),
++                overall_deadline=overall_deadline,
+             )
+ 
+             text = extract_clean_response_text(response)
+@@ -2387,6 +2550,7 @@ async def call_extraction(
+                     f"(finish_reason={diag['finish_reason']}, parts={diag['parts']}); triggering fallback"
+                 )
+                 record_model_error(model_name, api_key=api_key, is_rate_limit=False)
++                consecutive_5xx = 0
+                 attempts.append({"model": model_name, "decision": "empty_response", **diag})
+                 continue
+ 
+@@ -2395,18 +2559,32 @@ async def call_extraction(
+                 # 確保 JSON 可解析
+                 json.loads(text)
+ 
++            record_model_success(model_name, api_key=api_key)
+             print(f"✅ {model_name} 成功回應")
+             return text
+ 
+         except asyncio.TimeoutError:
+-            print(f"⏱️ [Extraction Timeout] {model_name} (intent={intent_type}) exceeded {timeout_sec}s; switching fallback without circuit ban")
+-            attempts.append({"model": model_name, "decision": "timeout", "timeout": timeout_sec})
++            consecutive_5xx = 0
++            print(f"⏱️ [Extraction Timeout] {model_name} (intent={intent_type}) exceeded {effective_timeout:.2f}s; switching fallback without circuit ban")
++            attempts.append({"model": model_name, "decision": "timeout", "timeout": effective_timeout})
+             continue
+         except _MODEL_API_ERRORS as e:
+             kind = classify_api_error(e)
+             err_code = _get_api_error_code(e)
+             err_msg = getattr(e, "message", None) or str(e)
+             is_429 = (err_code == 429)
++            logger.warning(
++                "⚠️ [Extraction APIError] %s (intent=%s, code=%s, kind=%s): %s",
++                model_name,
++                intent_type,
++                err_code,
++                kind,
++                str(err_msg)[:200],
++            )
++            if err_code in (500, 502, 503, 504):
++                consecutive_5xx += 1
++            else:
++                consecutive_5xx = 0
+             if kind not in ("auth_fail", "bad_request"):
+                 record_model_error(model_name, api_key=api_key, is_rate_limit=is_429)
+             attempts.append({"model": model_name, "decision": kind, "code": err_code})
+@@ -2421,6 +2599,7 @@ async def call_extraction(
+             continue
+ 
+         except json.JSONDecodeError as e:
++            consecutive_5xx = 0
+             diag = summarize_response_diagnostics(response)
+             snippet = (text or "")[:160].replace("\n", "\\n")
+             print(
+@@ -2430,6 +2609,7 @@ async def call_extraction(
+             attempts.append({"model": model_name, "decision": "json_parse_fail", "finish_reason": diag["finish_reason"]})
+             continue
+         except Exception as e:
++            consecutive_5xx = 0
+             print(f"⚠️ [Extraction Error] {model_name} (intent={intent_type}) {type(e).__name__}: {e}")
+             attempts.append({"model": model_name, "decision": "exception", "msg": str(e)})
+             continue
+@@ -2450,7 +2630,7 @@ async def call_extraction_stream(
+ ) -> str:
+     """
+     串流版統一 AI 提取/生成函數：即時回傳思考與輸出字元進度，具備 Multi-Model Fallback、
+-    asyncio.timeout 防護、thought-only 拒絕與 JSON 完整性驗證。
++    跨模型總時間預算、連續 503 快速熔斷、asyncio.timeout 防護、stream_obj.aclose()、thought-only 拒絕與 JSON 完整性驗證。
+     """
+     client = get_cached_client(api_key)
+     base_config = get_generation_config(intent_type)
+@@ -2464,6 +2644,10 @@ async def call_extraction_stream(
+         if inspect.isawaitable(res):
+             await res
+ 
++    total_budget = _get_total_extraction_budget(intent_type)
++    overall_deadline = time.monotonic() + total_budget
++    consecutive_5xx = 0
++    executed_models = 0
+     attempts: List[Dict[str, Any]] = []
+     last_failed_model: Optional[str] = None
+ 
+@@ -2484,83 +2668,142 @@ async def call_extraction_stream(
+                 attempts.append({"model": model_name, "decision": "skip_intent_not_allowed_for_gemma"})
+                 continue
+ 
++        if consecutive_5xx >= _CONSECUTIVE_5XX_CIRCUIT_THRESHOLD:
++            logger.warning(
++                "⚡ [ExtractionStream 5xx Circuit] %s consecutive upstream 5xx errors (intent=%s); aborting remaining fallback chain",
++                consecutive_5xx,
++                intent_type,
++            )
++            attempts.append({"model": model_name, "decision": "consecutive_5xx_circuit"})
++            break
++
++        remaining_budget = overall_deadline - time.monotonic()
++        if executed_models > 0 and remaining_budget <= 0.05:
++            logger.warning(
++                "⏱️ [ExtractionStream Budget] Total budget %.1fs exhausted (intent=%s); skipping %s",
++                total_budget,
++                intent_type,
++                model_name,
++            )
++            attempts.append({"model": model_name, "decision": "budget_exhausted"})
++            break
++
+         if last_failed_model is not None:
+             await _emit(on_model_fallback, last_failed_model, model_name)
+ 
+         timeout_sec = _get_call_timeout(intent_type, model_name=model_name)
++        effective_timeout = min(timeout_sec, max(0.05, remaining_budget))
++        executed_models += 1
+         config = sanitize_config_for_model(base_config, model_name, intent_type, explicit_grounding=False)
+         if system_instruction:
+             config.system_instruction = system_instruction
+ 
+         label = "Primary" if i == 0 else f"Fallback#{i}"
+-        print(f"[{label}-Stream] {model_name} (intent={intent_type}, timeout={timeout_sec}s)...")
++        print(f"[{label}-Stream] {model_name} (intent={intent_type}, timeout={effective_timeout:.2f}s)...")
+ 
++        pending_retry_kind: Optional[str] = None
++        pending_retry_code: Optional[int] = None
+         for retry_idx in range(2):
+             chunks: List[str] = []
+             thought_steps = 0
+             output_chars = 0
+             last_chunk = None
++            stream_obj = None
++            if retry_idx > 0:
++                rem_retry = overall_deadline - time.monotonic()
++                if rem_retry <= 0.05:
++                    if pending_retry_kind is not None:
++                        if pending_retry_code in (500, 502, 503, 504):
++                            consecutive_5xx += 1
++                        else:
++                            consecutive_5xx = 0
++                        if pending_retry_kind != "config_unsupported":
++                            record_model_error(
++                                model_name,
++                                api_key=api_key,
++                                is_rate_limit=(pending_retry_code == 429),
++                            )
++                        attempts.append({
++                            "model": model_name,
++                            "decision": pending_retry_kind,
++                            "code": pending_retry_code,
++                        })
++                    attempts.append({"model": model_name, "decision": "budget_exhausted_before_retry"})
++                    last_failed_model = model_name
++                    break
++                attempt_timeout = min(effective_timeout, rem_retry)
++            else:
++                attempt_timeout = effective_timeout
+ 
+             try:
+-                async with asyncio.timeout(timeout_sec):
+-                    if hasattr(client.aio.models, "generate_content_stream"):
+-                        stream_obj = client.aio.models.generate_content_stream(
+-                            model=model_name,
+-                            contents=prompt,
+-                            config=config,
+-                        )
+-                        if inspect.isawaitable(stream_obj):
+-                            stream_obj = await stream_obj
+-
+-                        async for chunk in stream_obj:
+-                            last_chunk = chunk
+-                            extracted_from_parts = False
+-                            candidates = getattr(chunk, "candidates", None)
+-                            if candidates and len(candidates) > 0:
+-                                content = getattr(candidates[0], "content", None)
+-                                parts = getattr(content, "parts", None) or []
+-                                if parts:
+-                                    extracted_from_parts = True
+-                                    for part in parts:
+-                                        if getattr(part, "thought", False):
+-                                            thought_steps += 1
+-                                            await _emit(on_thought, thought_steps)
+-                                        else:
+-                                            part_text = getattr(part, "text", None)
+-                                            if isinstance(part_text, str) and part_text:
+-                                                chunks.append(part_text)
+-                                                output_chars += len(part_text)
+-                                                await _emit(on_chunk, output_chars)
+-                                                if on_text_progress is not None:
+-                                                    await _emit(on_text_progress, "".join(chunks), output_chars)
+-
+-                            if not extracted_from_parts:
+-                                fallback_text = extract_clean_response_text(chunk)
+-                                if fallback_text:
+-                                    chunks.append(fallback_text)
+-                                    output_chars += len(fallback_text)
+-                                    await _emit(on_chunk, output_chars)
+-                                    if on_text_progress is not None:
+-                                        await _emit(on_text_progress, "".join(chunks), output_chars)
+-                    else:
+-                        # Fallback cleanly if SDK client only provides non-streaming generate_content
+-                        async def _non_stream(cfg):
+-                            return await client.aio.models.generate_content(
++                try:
++                    async with asyncio.timeout(attempt_timeout):
++                        if hasattr(client.aio.models, "generate_content_stream"):
++                            stream_obj = client.aio.models.generate_content_stream(
+                                 model=model_name,
+                                 contents=prompt,
+-                                config=cfg,
++                                config=config,
+                             )
+-
+-                        last_chunk = await _execute_with_transient_retry(
+-                            _non_stream, model_name, config, timeout_sec, "ExtractionStreamFallback"
+-                        )
+-                        fallback_text = extract_clean_response_text(last_chunk)
+-                        if fallback_text:
+-                            chunks.append(fallback_text)
+-                            output_chars += len(fallback_text)
+-                            await _emit(on_chunk, output_chars)
+-                            if on_text_progress is not None:
+-                                await _emit(on_text_progress, "".join(chunks), output_chars)
++                            if inspect.isawaitable(stream_obj):
++                                stream_obj = await stream_obj
++
++                            async for chunk in stream_obj:
++                                last_chunk = chunk
++                                extracted_from_parts = False
++                                candidates = getattr(chunk, "candidates", None)
++                                if candidates and len(candidates) > 0:
++                                    content = getattr(candidates[0], "content", None)
++                                    parts = getattr(content, "parts", None) or []
++                                    if parts:
++                                        extracted_from_parts = True
++                                        for part in parts:
++                                            if getattr(part, "thought", False):
++                                                thought_steps += 1
++                                                await _emit(on_thought, thought_steps)
++                                            else:
++                                                part_text = getattr(part, "text", None)
++                                                if isinstance(part_text, str) and part_text:
++                                                    chunks.append(part_text)
++                                                    output_chars += len(part_text)
++                                                    await _emit(on_chunk, output_chars)
++                                                    if on_text_progress is not None:
++                                                        await _emit(on_text_progress, "".join(chunks), output_chars)
++
++                                if not extracted_from_parts:
++                                    fallback_text = extract_clean_response_text(chunk)
++                                    if fallback_text:
++                                        chunks.append(fallback_text)
++                                        output_chars += len(fallback_text)
++                                        await _emit(on_chunk, output_chars)
++                                        if on_text_progress is not None:
++                                            await _emit(on_text_progress, "".join(chunks), output_chars)
++                        else:
++                            # Fallback cleanly if SDK client only provides non-streaming generate_content
++                            async def _non_stream(cfg):
++                                return await client.aio.models.generate_content(
++                                    model=model_name,
++                                    contents=prompt,
++                                    config=cfg,
++                                )
++
++                            last_chunk = await _execute_with_transient_retry(
++                                _non_stream,
++                                model_name,
++                                config,
++                                attempt_timeout,
++                                "ExtractionStreamFallback",
++                                retry_5xx=(consecutive_5xx == 0),
++                                overall_deadline=overall_deadline,
++                            )
++                            fallback_text = extract_clean_response_text(last_chunk)
++                            if fallback_text:
++                                chunks.append(fallback_text)
++                                output_chars += len(fallback_text)
++                                await _emit(on_chunk, output_chars)
++                                if on_text_progress is not None:
++                                    await _emit(on_text_progress, "".join(chunks), output_chars)
++                finally:
++                    await _safe_aclose_stream_obj(stream_obj)
+ 
+                 text = "".join(chunks)
+                 if not text or not text.strip():
+@@ -2570,6 +2813,7 @@ async def call_extraction_stream(
+                         f"returned empty visible text (finish_reason={diag['finish_reason']}, parts={diag['parts']}); triggering fallback"
+                     )
+                     record_model_error(model_name, api_key=api_key, is_rate_limit=False)
++                    consecutive_5xx = 0
+                     attempts.append({"model": model_name, "decision": "empty_response", **diag})
+                     last_failed_model = model_name
+                     break
+@@ -2578,12 +2822,14 @@ async def call_extraction_stream(
+                     text = _clean_json_text(text)
+                     json.loads(text)
+ 
++                record_model_success(model_name, api_key=api_key)
+                 print(f"✅ {model_name} 串流生成完成 ({len(text)} chars)")
+                 return text
+ 
+             except asyncio.TimeoutError:
+-                print(f"⏱️ [ExtractionStream Timeout] {model_name} (intent={intent_type}) exceeded {timeout_sec}s; switching fallback")
+-                attempts.append({"model": model_name, "decision": "timeout", "timeout": timeout_sec})
++                consecutive_5xx = 0
++                print(f"⏱️ [ExtractionStream Timeout] {model_name} (intent={intent_type}) exceeded {attempt_timeout:.2f}s; switching fallback")
++                attempts.append({"model": model_name, "decision": "timeout", "timeout": attempt_timeout})
+                 last_failed_model = model_name
+                 break
+             except _MODEL_API_ERRORS as e:
+@@ -2594,23 +2840,44 @@ async def call_extraction_stream(
+                     f"⚠️ [ExtractionStream APIError] {model_name} (intent={intent_type}, "
+                     f"code={err_code}, kind={kind}, retry={retry_idx}, chars={output_chars}): {str(err_msg)[:200]}"
+                 )
++                logger.warning(
++                    "⚠️ [ExtractionStream APIError] %s (intent=%s, code=%s, kind=%s, retry=%s, chars=%s): %s",
++                    model_name,
++                    intent_type,
++                    err_code,
++                    kind,
++                    retry_idx,
++                    output_chars,
++                    str(err_msg)[:200],
++                )
+                 if kind == "auth_fail":
+                     raise NonRetryableAuthError(f"Auth Failed: {err_msg}") from e
+                 if kind == "bad_request":
+                     raise NonRetryableRequestError(f"Bad Request: {err_msg}")
+-                if kind == "config_unsupported" and retry_idx == 0 and output_chars == 0:
++                if kind == "config_unsupported" and retry_idx == 0 and output_chars == 0 and (overall_deadline - time.monotonic()) > 0.1:
++                    pending_retry_kind = kind
++                    pending_retry_code = err_code
+                     config = build_degraded_config_on_400(config, e)
+                     continue
+-                if output_chars == 0 and retry_idx == 0 and err_code in (429, 500, 502, 503, 504):
+-                    await asyncio.sleep(0.15 + random.uniform(0.01, 0.05))
+-                    continue
++                if output_chars == 0 and retry_idx == 0 and (err_code == 429 or (err_code in (500, 502, 503, 504) and consecutive_5xx == 0)):
++                    retry_sleep = 0.15 + random.uniform(0.01, 0.05)
++                    if (overall_deadline - time.monotonic() - retry_sleep) > 0.1:
++                        pending_retry_kind = kind
++                        pending_retry_code = err_code
++                        await asyncio.sleep(retry_sleep)
++                        continue
++                if err_code in (500, 502, 503, 504):
++                    consecutive_5xx += 1
++                else:
++                    consecutive_5xx = 0
+                 record_model_error(model_name, api_key=api_key, is_rate_limit=(err_code == 429))
+                 attempts.append({"model": model_name, "decision": kind, "code": err_code})
+-                if err_code == 429:
++                if err_code == 429 and (overall_deadline - time.monotonic()) > 0.25:
+                     await asyncio.sleep(0.15 + random.uniform(0.01, 0.05))
+                 last_failed_model = model_name
+                 break
+             except json.JSONDecodeError as e:
++                consecutive_5xx = 0
+                 diag = summarize_response_diagnostics(last_chunk)
+                 snippet = ("".join(chunks))[:160].replace("\n", "\\n")
+                 print(
+@@ -2621,6 +2888,7 @@ async def call_extraction_stream(
+                 last_failed_model = model_name
+                 break
+             except Exception as e:
++                consecutive_5xx = 0
+                 print(f"⚠️ [ExtractionStream Error] {model_name} (intent={intent_type}) {type(e).__name__}: {e}")
+                 attempts.append({"model": model_name, "decision": "exception", "msg": str(e)})
+                 last_failed_model = model_name
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index 41dcb4b..e2762ff 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -148,6 +148,8 @@ def _isolate_web_search_and_gas_caches():
+     from routers.travel_data import __reset_travel_data_cache_for_testing
+     from services.poi_service import __reset_overpass_state_for_testing
+     from routers.route import __reset_route_state_for_testing
++    from routers.users import __reset_user_profile_rate_limits_for_testing
++    from services.model_manager import __reset_circuit_state_for_testing
+     from services import geocode_service
+     from utils.limiter import limiter
+ 
+@@ -163,6 +165,8 @@ def _isolate_web_search_and_gas_caches():
+     __reset_travel_data_cache_for_testing()
+     __reset_overpass_state_for_testing()
+     __reset_route_state_for_testing()
++    __reset_user_profile_rate_limits_for_testing()
++    __reset_circuit_state_for_testing()
+     geocode_service._DEAD_URL_CACHE.clear()
+     _reset_limiter_buckets()
+     yield
+@@ -172,5 +176,7 @@ def _isolate_web_search_and_gas_caches():
+     __reset_travel_data_cache_for_testing()
+     __reset_overpass_state_for_testing()
+     __reset_route_state_for_testing()
++    __reset_user_profile_rate_limits_for_testing()
++    __reset_circuit_state_for_testing()
+     geocode_service._DEAD_URL_CACHE.clear()
+     _reset_limiter_buckets()
+diff --git a/backend/tests/test_bug_hunter_remediation_t1_to_t9.py b/backend/tests/test_bug_hunter_remediation_t1_to_t9.py
+index 15c0368..50f2ce3 100644
+--- a/backend/tests/test_bug_hunter_remediation_t1_to_t9.py
++++ b/backend/tests/test_bug_hunter_remediation_t1_to_t9.py
+@@ -500,6 +500,7 @@ def test_t7_users_profile_uses_limit_1_for_legacy_fallback(clean_overrides):
+     mock_sb = MagicMock()
+     mock_sb.table.side_effect = lambda name: users_tbl if name == "users" else itin_tbl
+ 
++    app.dependency_overrides[get_verified_user] = lambda: uid
+     app.dependency_overrides[get_supabase] = lambda: mock_sb
+     client = TestClient(app)
+ 
+diff --git a/backend/tests/test_ig_resilient_funnel_sentinel.py b/backend/tests/test_ig_resilient_funnel_sentinel.py
+index ede17e2..19b401b 100644
+--- a/backend/tests/test_ig_resilient_funnel_sentinel.py
++++ b/backend/tests/test_ig_resilient_funnel_sentinel.py
+@@ -861,10 +861,30 @@ async def test_hot_read_endpoints_do_not_block_event_loop():
+     assert len(exp_res) == 1 and exp_res[0]["title"] == "Ramen"
+ 
+     # 5. GET /api/users/{user_id}/profile
++    from starlette.requests import Request
++    from starlette.responses import Response
++
+     supa_user = _build_slow_supabase_mock({
+-        "users": [{"id": uid, "name": "Ryan", "avatar_url": None, "email": "r@example.com"}],
++        "users": [{"id": uid, "name": "Ryan", "avatar_url": None}],
++    })
++    profile_req = Request({
++        "type": "http",
++        "method": "GET",
++        "path": f"/api/users/{uid}/profile",
++        "headers": [],
++        "client": ("127.0.0.1", 12345),
+     })
+-    user_res = await _assert_non_blocking(users_router.get_user_profile(uid, supabase=supa_user))
++    profile_req.state.verified_user_id = uid
++    profile_resp = Response()
++    user_res = await _assert_non_blocking(
++        users_router.get_user_profile(
++            profile_req,
++            profile_resp,
++            uid,
++            caller_user_id=uid,
++            supabase=supa_user,
++        )
++    )
+     assert user_res["name"] == "Ryan"
+ 
+ 
+diff --git a/backend/tests/test_orjson_removal_sentinel.py b/backend/tests/test_orjson_removal_sentinel.py
+index 9098b50..e074fde 100644
+--- a/backend/tests/test_orjson_removal_sentinel.py
++++ b/backend/tests/test_orjson_removal_sentinel.py
+@@ -21,15 +21,33 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
+ _ORJSON_IMPORT_RE = re.compile(r"^\s*(?:import\s+orjson\b|from\s+orjson\b)", re.MULTILINE)
+ 
+ 
++def _assert_min_package_version(req_lines: list[str], package_name: str, min_version: tuple[int, ...]) -> None:
++    """Assert requirements.txt specifies a semantic floor >= min_version (allows Dependabot upgrades, blocks downgrades)."""
++    pattern = re.compile(rf"^{re.escape(package_name)}(?:\[[^\]]+\])?\s*(?:>=|==)\s*(\d+(?:\.\d+)*)\b", re.IGNORECASE)
++    for line in req_lines:
++        m = pattern.match(line.strip())
++        if m:
++            parsed = tuple(int(part) for part in m.group(1).split("."))
++            # Pad tuples to equal length for safe comparison
++            max_len = max(len(parsed), len(min_version))
++            padded_parsed = parsed + (0,) * (max_len - len(parsed))
++            padded_min = min_version + (0,) * (max_len - len(min_version))
++            assert padded_parsed >= padded_min, (
++                f"{package_name} floor {m.group(1)} is below required security minimum {'.'.join(map(str, min_version))}"
++            )
++            return
++    raise AssertionError(f"{package_name} with version floor >= {'.'.join(map(str, min_version))} missing from requirements.txt")
++
++
+ def test_requirements_and_dockerfile_exclude_orjson_and_pin_security_floors():
+     req_text = (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8")
+     req_lines = [line.strip() for line in req_text.splitlines() if line.strip() and not line.strip().startswith("#")]
+     assert not any(re.match(r"^orjson\b", line, re.IGNORECASE) for line in req_lines), (
+         "orjson must not appear in backend/requirements.txt"
+     )
+-    assert "google-genai>=3.7.0" in req_lines
+-    assert "rapidfuzz>=3.14.7" in req_lines
+-    assert "cryptography>=51.0.1" in req_lines
++    _assert_min_package_version(req_lines, "google-genai", (3, 7, 0))
++    _assert_min_package_version(req_lines, "rapidfuzz", (3, 14, 7))
++    _assert_min_package_version(req_lines, "cryptography", (51, 0, 1))
+ 
+     dockerfile_text = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
+     assert "orjson" not in dockerfile_text.lower()
+diff --git a/backend/utils/ai_config.py b/backend/utils/ai_config.py
+index ac9ea37..94d1591 100644
+--- a/backend/utils/ai_config.py
++++ b/backend/utils/ai_config.py
+@@ -5,9 +5,9 @@ Centralized AI model configuration with intelligent multi-tier routing.
+ 
+ Routing Strategies:
+ - DAILY_ROUTING:  日常對話、意圖解析、記憶萃取、POI 推薦、驗證
+-  → 首選 gemini-3.5-flash-lite (0.7s) → gemini-3.6-flash → gemini-3.1-flash-lite
++  → 首選 gemini-3.5-flash-lite (0.7s) → gemini-3.1-flash-lite → gemini-3.6-flash
+ - HEAVY_ROUTING:  行程生成、Markdown 重構、深度規劃
+-  → 首選 gemini-3.5-flash-lite → gemini-3.6-flash → gemini-3.1-flash-lite → gemini-3.8-flash
++  → 首選 gemini-3.5-flash-lite → gemini-3.1-flash-lite → gemini-3.6-flash → gemini-3.8-flash
+ - WORKHORSE_MODEL: 地理引擎（翻譯、國家判斷、摘要）
+   → 首選 gemini-3.5-flash-lite (0.7s) → gemini-3.6-flash → gemini-3.1-flash-lite
+ 
+@@ -23,8 +23,8 @@ from typing import List
+ 
+ DAILY_ROUTING: List[str] = [
+     "gemini-3.5-flash-lite",          # 🆕 首選實測最穩定 (0.7s, 500 RPD Map Grounding)
+-    "gemini-3.6-flash",               # 🚀 次選穩定旗艦，具備 Grounding (取代已棄用別名 gemini-3.5-flash)
+-    "gemini-3.1-flash-lite",          # 500 RPD, GA — 極速、支援思考/結構化
++    "gemini-3.1-flash-lite",          # ⚡ 500 RPD, GA — 極速次選（對齊 PLANNING_ROUTING，避開慢思考 3.6-flash 首字長停頓）
++    "gemini-3.6-flash",               # 🚀 穩定旗艦備援，具備 Grounding (取代已棄用別名 gemini-3.5-flash)
+     "gemini-4-hydrogen",              # 🚀 次世代旗艦備援（低 RPM 保護，Flash-Lite 優先後接入）
+     "gemini-3.8-flash",               # 🚀 1M tokens 超長上下文 / 64K 輸出 SOTA 推論旗艦 (取代別名 gemini-3.7-flash)
+     "gemini-3-flash-preview",         # 20 RPD, 全能型
+@@ -32,8 +32,8 @@ DAILY_ROUTING: List[str] = [
+ 
+ HEAVY_ROUTING: List[str] = [
+     "gemini-3.5-flash-lite",          # 🆕 3.5 Lite: 快速低延遲首選 (0.7s)
+-    "gemini-3.6-flash",               # 3.6 穩定次選 (取代已棄用別名 gemini-3.5-flash)
+-    "gemini-3.1-flash-lite",          # 500 RPD, 高額度優先
++    "gemini-3.1-flash-lite",          # ⚡ 500 RPD, 高額度極速次選
++    "gemini-3.6-flash",               # 3.6 穩定備援 (取代已棄用別名 gemini-3.5-flash)
+     "gemini-4-hydrogen",              # 🚀 次世代旗艦推論備援（避免 Free Tier 同步阻塞）
+     "gemini-3.8-flash",               # 🚀 3.8: 1M Tokens 超長上下文 / 64K 輸出 (取代別名 gemini-3.7-flash)
+     "gemini-3-flash-preview",         # 20 RPD
+@@ -57,8 +57,8 @@ QUERY_REWRITE_ROUTING: List[str] = [
+ # 🧾 收據解析與 OCR 專屬極速視覺路由 (優先 500 RPD Flash-Lite，杜絕 1M Context 逾時)
+ EXTRACTION_ROUTING: List[str] = [
+     "gemini-3.5-flash-lite",          # 🆕 500 RPD, 首選極速視覺結構化提取 (0.7s)
+-    "gemini-3.6-flash",               # 快速備援
+-    "gemini-3.1-flash-lite",          # 500 RPD, 快速備援
++    "gemini-3.1-flash-lite",          # ⚡ 500 RPD, 極速次選
++    "gemini-3.6-flash",               # 穩定備援
+     "gemini-3.8-flash",               # 次世代 SOTA 旗艦備援 (取代別名 gemini-3.7-flash)
+ ]
+ 
+@@ -85,7 +85,7 @@ GEOCODE_ROUTING: List[str] = WORKHORSE_ROUTING
+ 
+ PRIMARY_MODEL = DAILY_ROUTING[0]
+ CREATIVE_MODEL = HEAVY_ROUTING[0]
+-SEARCH_MODEL = DAILY_ROUTING[1]        # gemini-3.6-flash
++SEARCH_MODEL = "gemini-3.6-flash"      # 顯式鎖定搜尋備援旗艦別名，不隨 DAILY_ROUTING 順位漂移
+ LITE_MODEL = DAILY_ROUTING[0]          # gemini-3.5-flash-lite
+ SMART_NO_TOOL_MODEL = DAILY_ROUTING[0]
+ REASONING_MODEL = WORKHORSE_MODEL
+diff --git a/backend/utils/deps.py b/backend/utils/deps.py
+index 4aa6fba..2732c88 100644
+--- a/backend/utils/deps.py
++++ b/backend/utils/deps.py
+@@ -64,6 +64,7 @@ _COMPACT_JWS_RE = re.compile(r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\Z
+ _MAX_COMPACT_JWS_LENGTH = 16384
+ _MAX_JWT_JSON_DEPTH = 32
+ _LOCAL_JWT_ISSUERS = frozenset({"tabiji-core", "tabiji-oauth-code"})
++_AUTH_401_HEADERS = {"Cache-Control": "no-store"}
+ 
+ 
+ def _b64url_decode_segment(segment: str) -> Optional[bytes]:
+@@ -247,7 +248,11 @@ async def get_verified_user(
+         request = None
+ 
+     if not auth_header or not isinstance(auth_header, str) or not auth_header.startswith("Bearer "):
+-        raise HTTPException(status_code=401, detail="Missing or invalid authentication token")
++        raise HTTPException(
++            status_code=401,
++            detail="Missing or invalid authentication token",
++            headers=_AUTH_401_HEADERS,
++        )
+ 
+     token = auth_header[7:].rstrip(" \t")
+     # 🛡️ 快速排除非三段式 RFC 7515 Compact JWS（如 tbj_rec_* 恢復碼、UUID、空區段、尾端夾帶字元、非 base64url/代理字元、超長 token），避免白打 Supabase Auth 403 bad_jwt
+@@ -257,13 +262,21 @@ async def get_verified_user(
+         or token.count(".") != 2
+         or not _COMPACT_JWS_RE.match(token)
+     ):
+-        raise HTTPException(status_code=401, detail="Invalid or expired token")
++        raise HTTPException(
++            status_code=401,
++            detail="Invalid or expired token",
++            headers=_AUTH_401_HEADERS,
++        )
+     # 🛡️ 跨 Python 版本（含 3.14 放寬 C-stack 遞迴限制）之 O(n) JSON 巢狀深度守衛，避免深層陣列/物件消耗 GC 並穿透至 Supabase Auth
+     header_seg, payload_seg, _ = token.split(".", 2)
+     for _seg in (header_seg, payload_seg):
+         _raw = _b64url_decode_segment(_seg)
+         if _raw is not None and _json_nesting_exceeds(_raw):
+-            raise HTTPException(status_code=401, detail="Invalid or expired token")
++            raise HTTPException(
++                status_code=401,
++                detail="Invalid or expired token",
++                headers=_AUTH_401_HEADERS,
++            )
+     secret = get_session_secret()
+ 
+     # 1. 本地高速記憶體驗證 (0.05ms)
+@@ -281,7 +294,11 @@ async def get_verified_user(
+         if token_type == "device_session" and UUID_V4_REGEX.match(sub):
+             return sub
+     except RecursionError:
+-        raise HTTPException(status_code=401, detail="Invalid or expired token")
++        raise HTTPException(
++            status_code=401,
++            detail="Invalid or expired token",
++            headers=_AUTH_401_HEADERS,
++        )
+     except jwt.PyJWTError:
+         pass
+ 
+@@ -299,11 +316,19 @@ async def get_verified_user(
+         if token_type in ["device_session", "session", "mcp_session"] and UUID_V4_REGEX.match(sub):
+             return sub
+         if not payload.get("iss") or payload.get("iss") in _LOCAL_JWT_ISSUERS:
+-            raise HTTPException(status_code=401, detail="Invalid or expired token")
++            raise HTTPException(
++                status_code=401,
++                detail="Invalid or expired token",
++                headers=_AUTH_401_HEADERS,
++            )
+     except HTTPException:
+         raise
+     except RecursionError:
+-        raise HTTPException(status_code=401, detail="Invalid or expired token")
++        raise HTTPException(
++            status_code=401,
++            detail="Invalid or expired token",
++            headers=_AUTH_401_HEADERS,
++        )
+     except jwt.PyJWTError:
+         pass
+ 
+@@ -314,17 +339,29 @@ async def get_verified_user(
+         unverified_header = jwt.get_unverified_header(token)
+         alg = unverified_header.get("alg") if isinstance(unverified_header, dict) else None
+         if not isinstance(alg, str) or not alg.strip() or alg.strip().lower() == "none":
+-            raise HTTPException(status_code=401, detail="Invalid or expired token")
++            raise HTTPException(
++                status_code=401,
++                detail="Invalid or expired token",
++                headers=_AUTH_401_HEADERS,
++            )
+         unverified_payload = jwt.decode(
+             token,
+             options={"verify_signature": False, "verify_exp": False}
+         )
+         if not isinstance(unverified_payload, dict) or unverified_payload.get("iss") in _LOCAL_JWT_ISSUERS:
+-            raise HTTPException(status_code=401, detail="Invalid or expired token")
++            raise HTTPException(
++                status_code=401,
++                detail="Invalid or expired token",
++                headers=_AUTH_401_HEADERS,
++            )
+     except HTTPException:
+         raise
+     except (jwt.PyJWTError, RecursionError):
+-        raise HTTPException(status_code=401, detail="Invalid or expired token")
++        raise HTTPException(
++            status_code=401,
++            detail="Invalid or expired token",
++            headers=_AUTH_401_HEADERS,
++        )
+ 
+     try:
+         supabase: Optional[Client] = get_supabase(request)
+@@ -335,4 +372,8 @@ async def get_verified_user(
+     except Exception:
+         pass
+ 
+-    raise HTTPException(status_code=401, detail="Invalid or expired token")
++    raise HTTPException(
++        status_code=401,
++        detail="Invalid or expired token",
++        headers=_AUTH_401_HEADERS,
++    )
+diff --git a/cloudflare/edge-shield/worker.js b/cloudflare/edge-shield/worker.js
+index 8ac7d96..460d684 100644
+--- a/cloudflare/edge-shield/worker.js
++++ b/cloudflare/edge-shield/worker.js
+@@ -14,6 +14,14 @@ const GEOCODE_ALLOWED_ORIGINS = new Set([
+   'http://127.0.0.1:3000',
+ ]);
+ 
++function isClientAbort(request, err) {
++  return Boolean(request?.signal?.aborted || err?.name === 'AbortError');
++}
++
++function abortedResponse() {
++  return new Response(null, { status: 499 });
++}
++
+ // Web Crypto API helper to verify HS256 JWT in Cloudflare Worker
+ async function verifyJwtSub(authHeader, secret) {
+   if (!authHeader || !authHeader.startsWith("Bearer ") || !secret) {
+@@ -110,13 +118,19 @@ export default {
+       }
+ 
+       try {
+-        const serviceReq = new Request(request, { headers });
++        const serviceReq = new Request(request, { headers, signal: request.signal });
+         const resp = await env.POI_SERVICE.fetch(serviceReq);
++        if (request.signal?.aborted) {
++          return abortedResponse();
++        }
+         if (resp.ok || resp.status < 500) {
+           return resp;
+         }
+         console.warn(`[Edge-Shield] POI Service returned status ${resp.status}`);
+       } catch (err) {
++        if (isClientAbort(request, err)) {
++          return abortedResponse();
++        }
+         console.error('[Edge-Shield] POI Service unreachable:', err);
+       }
+       // 🛡️ 邊緣閉環守護 (Fail-Closed)：杜絕轉發至 Cloud Run 導致記憶體丟失，回傳 503 激發 PWA 離線同步佇列
+@@ -138,6 +152,9 @@ export default {
+       try {
+         const clonedReq = request.clone();
+         const bodyJson = await clonedReq.json().catch(() => ({}));
++        if (request.signal?.aborted) {
++          return abortedResponse();
++        }
+         const hasGeminiKey = Boolean(
+           (request.headers.get('X-Gemini-Key') || request.headers.get('X-Gemini-API-Key') || '').trim()
+         );
+@@ -232,12 +249,16 @@ export default {
+           method: 'POST',
+           headers: originHeaders,
+           body: JSON.stringify(bodyJson),
++          signal: request.signal,
+         });
+ 
+         // 僅對無 Gemini Key、成功有內容、且非 ArcGIS 來源的公共結果以純淨標頭寫入 7 天邊緣快取（杜絕殘留 Content-Encoding: gzip 解碼損壞）
+         if (!hasGeminiKey && backendResp.ok) {
+           const cloneResp = backendResp.clone();
+           const data = await cloneResp.json().catch(() => null);
++          if (request.signal?.aborted) {
++            return abortedResponse();
++          }
+           const isArcgisResult = Boolean(
+             data && (
+               String(data.source || '').toLowerCase() === 'arcgis' ||
+@@ -265,6 +286,9 @@ export default {
+           headers: outHeaders,
+         });
+       } catch (e) {
++        if (isClientAbort(request, e)) {
++          return abortedResponse();
++        }
+         // 若快取邏輯遭遇任何異常，平滑退回既有代理，絕不中斷連線
+       }
+     }
+@@ -298,6 +322,7 @@ export default {
+             method: 'GET',
+             headers: originHeaders,
+             redirect: 'manual',
++            signal: request.signal,
+           });
+ 
+           const rawCt = (backendResp.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+@@ -339,7 +364,10 @@ export default {
+             headers: passHeaders,
+           });
+         }
+-      } catch {
++      } catch (err) {
++        if (isClientAbort(request, err)) {
++          return abortedResponse();
++        }
+         // 異常退回一般代理
+       }
+     }
+@@ -349,6 +377,9 @@ export default {
+       try {
+         const clonedReq = request.clone();
+         const bodyJson = await clonedReq.json().catch(() => null);
++        if (request.signal?.aborted) {
++          return abortedResponse();
++        }
+         const stops = Array.isArray(bodyJson?.stops) ? bodyJson.stops : [];
+         const hasValidStops =
+           stops.length >= 2 &&
+@@ -410,11 +441,15 @@ export default {
+             method: 'POST',
+             headers: originHeaders,
+             body: JSON.stringify(bodyJson),
++            signal: request.signal,
+           });
+ 
+           if (backendResp.ok) {
+             const cloneResp = backendResp.clone();
+             const data = await cloneResp.json().catch(() => null);
++            if (request.signal?.aborted) {
++              return abortedResponse();
++            }
+             const src = String(data?.source || '').trim().toLowerCase();
+             if (data && data.route && src && src !== 'straight-line') {
+               const cacheHeaders = new Headers({
+@@ -438,7 +473,10 @@ export default {
+             headers: outHeaders,
+           });
+         }
+-      } catch {
++      } catch (err) {
++        if (isClientAbort(request, err)) {
++          return abortedResponse();
++        }
+         // 異常退回一般代理
+       }
+     }
+@@ -457,6 +495,7 @@ export default {
+       headers: newHeaders,
+       redirect: 'manual', // 🛡️ 嚴禁在邊緣代理層跟隨 302 重定向，必須將 OAuth / 外部跳轉直接回傳用戶端瀏覽器
+       body: isBodyAllowed ? request.body : undefined,
++      signal: request.signal,
+     };
+ 
+     if (isBodyAllowed && request.body) {
+@@ -486,6 +525,9 @@ export default {
+         headers: responseHeaders,
+       });
+     } catch (err) {
++      if (isClientAbort(request, err)) {
++        return abortedResponse();
++      }
+       return new Response(JSON.stringify({
+         error: "Backend Edge Proxy Error",
+         detail: "Upstream service temporarily unavailable"
+diff --git a/cloudflare/edge-shield/wrangler.jsonc b/cloudflare/edge-shield/wrangler.jsonc
+index 33b1749..1d3f26e 100644
+--- a/cloudflare/edge-shield/wrangler.jsonc
++++ b/cloudflare/edge-shield/wrangler.jsonc
+@@ -3,6 +3,7 @@
+   "name": "tabijiapp-edge-shield",
+   "main": "worker.js",
+   "compatibility_date": "2026-03-01",
++  "compatibility_flags": ["enable_request_signal"],
+   "workers_dev": false,
+   "preview_urls": false,
+   "routes": [
+diff --git a/cloudflare/search-proxy/worker.js b/cloudflare/search-proxy/worker.js
+index 5ea4f28..7d47307 100644
+--- a/cloudflare/search-proxy/worker.js
++++ b/cloudflare/search-proxy/worker.js
+@@ -12,8 +12,53 @@ const MAX_QUERY_ANALYZE_LEN = 500;
+ const RSS_SUPPLEMENT_MAX = 2;
+ const RSS_GRACE_AFTER_DDG_MS = 600;
+ const RSS_TOTAL_BUDGET_WHEN_DDG_OK_MS = 1800;
++const TOTAL_SEARCH_BUDGET_MS = 3800;
++const MIN_STEP_BUDGET_MS = 250;
++const COOLDOWN_429_MS = 60_000;
++const COOLDOWN_QUOTA_AUTH_MS = 3_600_000;
+ const GRACE_TIMEOUT = Symbol("grace_timeout");
+ 
++const _providerCooldownUntil = new Map();
++
++function __resetProviderCooldownsForTesting() {
++  _providerCooldownUntil.clear();
++}
++
++function isProviderInCooldown(providerName) {
++  const until = _providerCooldownUntil.get(providerName) || 0;
++  if (until > Date.now()) {
++    return true;
++  }
++  if (until > 0) {
++    _providerCooldownUntil.delete(providerName);
++  }
++  return false;
++}
++
++function markProviderCooldown(providerName, status) {
++  if (status === 429) {
++    _providerCooldownUntil.set(providerName, Date.now() + COOLDOWN_429_MS);
++  } else if (status === 401 || status === 402 || status === 403) {
++    _providerCooldownUntil.set(providerName, Date.now() + COOLDOWN_QUOTA_AUTH_MS);
++  }
++}
++
++function isProviderAvailable(providerName, apiKey) {
++  return Boolean((apiKey || "").trim()) && !isProviderInCooldown(providerName);
++}
++
++async function withCleanTimeout(timeoutMs, fn) {
++  const controller = new AbortController();
++  const timerId = setTimeout(() => {
++    controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
++  }, timeoutMs);
++  try {
++    return await fn(controller.signal);
++  } finally {
++    clearTimeout(timerId);
++  }
++}
++
+ const TEMPORAL_KEYWORD_RE =
+   /(?:營業時間|開放時間|休館|公休|票價|門票|價錢|價格|費用|預約|訂位|購票|最新|今天|明天|今年|公告|停駛|暫停|活動|祭典|櫻花|楓葉|天氣|匯率|営業時間|開館時間|定休日|休業|入場料|料金|予約|チケット|最新情報|天気|為替|開催|영업시간|휴무|입장료|가격|예약|티켓|최신|축제|날씨|환율|เวลาเปิดปิด|ราคา|ตั๋ว|จอง|ล่าสุด|เทศกาล|สภาพอากาศ|\b(?:ticket|tickets|price|prices|hours|opening|open|close|closed|reservation|booking|schedule|status|news|event|forecast|2025|2026|2027|2028|horaires?|billets?|tarifs?|prix|offnungszeiten|eintritt|horarios?|entradas?|precios?|orari|biglietti)\b)/i;
+ const TEMPORAL_KEYWORD_STRIP_RE = new RegExp(TEMPORAL_KEYWORD_RE.source, "gi");
+@@ -463,74 +508,90 @@ function jsonResponse(payload, status = 200) {
+   });
+ }
+ 
+-async function fetchTavily(q, limit, apiKey) {
++async function fetchTavily(q, limit, apiKey, timeoutMs = 1500) {
+   const key = (apiKey || "").trim();
+-  if (!key) return [];
++  if (!key || timeoutMs < MIN_STEP_BUDGET_MS || isProviderInCooldown("tavily")) return [];
+   try {
+-    const resp = await fetch("https://api.tavily.com/search", {
+-      method: "POST",
+-      headers: {
+-        "Content-Type": "application/json",
+-        "User-Agent": OUTBOUND_USER_AGENT,
+-      },
+-      body: JSON.stringify({
+-        api_key: key,
+-        query: q,
+-        max_results: limit,
+-        search_depth: "basic",
+-      }),
+-      signal: AbortSignal.timeout(2800),
++    return await withCleanTimeout(timeoutMs, async (signal) => {
++      const resp = await fetch("https://api.tavily.com/search", {
++        method: "POST",
++        headers: {
++          "Content-Type": "application/json",
++          Authorization: `Bearer ${key}`,
++          "User-Agent": OUTBOUND_USER_AGENT,
++        },
++        body: JSON.stringify({
++          query: q,
++          max_results: limit,
++          search_depth: "basic",
++        }),
++        signal,
++      });
++      if (resp.status === 401 || resp.status === 402 || resp.status === 403 || resp.status === 429) {
++        markProviderCooldown("tavily", resp.status);
++        resp.body?.cancel?.()?.catch?.(() => {});
++        return [];
++      }
++      if (resp.status >= 500 || !resp.ok) {
++        resp.body?.cancel?.()?.catch?.(() => {});
++        return [];
++      }
++      const data = await resp.json();
++      const items = Array.isArray(data?.results) ? data.results : [];
++      return items
++        .filter((item) => item && typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()))
++        .slice(0, limit)
++        .map((item) => ({
++          title: String(item.title || "").trim(),
++          snippet: String(item.content || "").trim().slice(0, 400),
++          url: item.url.trim(),
++        }));
+     });
+-    if (resp.status === 402 || resp.status === 429 || resp.status >= 500 || !resp.ok) {
+-      resp.body?.cancel?.()?.catch?.(() => {});
+-      return [];
+-    }
+-    const data = await resp.json();
+-    const items = Array.isArray(data?.results) ? data.results : [];
+-    return items
+-      .filter((item) => item && typeof item.url === "string" && item.url.startsWith("http"))
+-      .slice(0, limit)
+-      .map((item) => ({
+-        title: String(item.title || "").trim(),
+-        snippet: String(item.content || "").trim().slice(0, 400),
+-        url: item.url.trim(),
+-      }));
+   } catch {
+     return [];
+   }
+ }
+ 
+-async function fetchFirecrawl(q, limit, apiKey) {
++async function fetchFirecrawl(q, limit, apiKey, timeoutMs = 1500) {
+   const key = (apiKey || "").trim();
+-  if (!key) return [];
++  if (!key || timeoutMs < MIN_STEP_BUDGET_MS || isProviderInCooldown("firecrawl")) return [];
+   try {
+-    const resp = await fetch("https://api.firecrawl.dev/v1/search", {
+-      method: "POST",
+-      headers: {
+-        "Content-Type": "application/json",
+-        Authorization: `Bearer ${key}`,
+-        "User-Agent": OUTBOUND_USER_AGENT,
+-      },
+-      body: JSON.stringify({
+-        query: q,
+-        limit,
+-      }),
+-      signal: AbortSignal.timeout(2800),
++    return await withCleanTimeout(timeoutMs, async (signal) => {
++      const resp = await fetch("https://api.firecrawl.dev/v2/search", {
++        method: "POST",
++        headers: {
++          "Content-Type": "application/json",
++          Authorization: `Bearer ${key}`,
++          "User-Agent": OUTBOUND_USER_AGENT,
++        },
++        body: JSON.stringify({
++          query: q,
++          limit,
++        }),
++        signal,
++      });
++      if (resp.status === 401 || resp.status === 402 || resp.status === 403 || resp.status === 429) {
++        markProviderCooldown("firecrawl", resp.status);
++        resp.body?.cancel?.()?.catch?.(() => {});
++        return [];
++      }
++      if (resp.status >= 500 || !resp.ok) {
++        resp.body?.cancel?.()?.catch?.(() => {});
++        return [];
++      }
++      const data = await resp.json();
++      const items = Array.isArray(data?.data?.web)
++        ? data.data.web
++        : (Array.isArray(data?.data) ? data.data : []);
++      return items
++        .filter((item) => item && typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()))
++        .slice(0, limit)
++        .map((item) => ({
++          title: String(item.title || "").trim(),
++          snippet: String(item.description || item.markdown || "").trim().slice(0, 400),
++          url: item.url.trim(),
++        }));
+     });
+-    if (resp.status === 402 || resp.status === 429 || resp.status >= 500 || !resp.ok) {
+-      resp.body?.cancel?.()?.catch?.(() => {});
+-      return [];
+-    }
+-    const data = await resp.json();
+-    const items = Array.isArray(data?.data) ? data.data : [];
+-    return items
+-      .filter((item) => item && typeof item.url === "string" && item.url.startsWith("http"))
+-      .slice(0, limit)
+-      .map((item) => ({
+-        title: String(item.title || "").trim(),
+-        snippet: String(item.description || item.markdown || "").trim().slice(0, 400),
+-        url: item.url.trim(),
+-      }));
+   } catch {
+     return [];
+   }
+@@ -612,30 +673,34 @@ async function fetchGoogleNewsRSS(q, limit, timeoutMs = 2800, externalSignal = n
+ }
+ 
+ async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null, diag = null) {
++  let activeSignal = null;
+   try {
+     const effectiveLocale = locale || resolveNewsLocale(q);
+     const acceptLanguage = Object.prototype.hasOwnProperty.call(ACCEPT_LANG_BY_HL, effectiveLocale.hl)
+       ? ACCEPT_LANG_BY_HL[effectiveLocale.hl]
+       : ACCEPT_LANG_BY_HL["en-US"];
+-    const resp = await fetch("https://lite.duckduckgo.com/lite/", {
+-      method: "POST",
+-      headers: {
+-        "Content-Type": "application/x-www-form-urlencoded",
+-        "User-Agent": BROWSER_USER_AGENT,
+-        "Accept-Language": acceptLanguage,
+-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+-      },
+-      body: new URLSearchParams({ q }).toString(),
+-      signal: AbortSignal.timeout(timeoutMs),
++    const html = await withCleanTimeout(timeoutMs, async (signal) => {
++      activeSignal = signal;
++      const resp = await fetch("https://lite.duckduckgo.com/lite/", {
++        method: "POST",
++        headers: {
++          "Content-Type": "application/x-www-form-urlencoded",
++          "User-Agent": BROWSER_USER_AGENT,
++          "Accept-Language": acceptLanguage,
++          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
++        },
++        body: new URLSearchParams({ q }).toString(),
++        signal,
++      });
++      if (diag) diag.ddgStatus = resp.status;
++      // Strictly require HTTP 200 (reject HTTP 202 anti-bot CAPTCHA pages)
++      if (resp.status !== 200) {
++        resp.body?.cancel?.()?.catch?.(() => {});
++        return null;
++      }
++      return await resp.text();
+     });
+-    if (diag) diag.ddgStatus = resp.status;
+-    // Strictly require HTTP 200 (reject HTTP 202 anti-bot CAPTCHA pages)
+-    if (resp.status !== 200) {
+-      resp.body?.cancel?.()?.catch?.(() => {});
+-      return [];
+-    }
+-
+-    const html = await resp.text();
++    if (!html) return [];
+     const anchorRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+     const singleSnippetRegex = /<td[^>]+class=["'][^"']*result-snippet[^"']*["'][^>]*>([\s\S]*?)<\/td>/i;
+ 
+@@ -700,32 +765,39 @@ async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null, diag = nu
+     return list;
+   } catch (err) {
+     if (diag && diag.ddgStatus === "not_run") {
+-      diag.ddgStatus = err?.name === "TimeoutError" ? "timeout" : "error";
++      const isTimeout =
++        err?.name === "TimeoutError" ||
++        activeSignal?.reason?.name === "TimeoutError" ||
++        Boolean(activeSignal?.aborted);
++      diag.ddgStatus = isTimeout ? "timeout" : "error";
+     }
+     return [];
+   }
+ }
+ 
+-async function fetchConditionalWiki(q, limit, locale = null) {
+-  if (hasTemporalKeyword(q)) return [];
++async function fetchConditionalWiki(q, limit, locale = null, timeoutMs = 1200) {
++  if (hasTemporalKeyword(q) || timeoutMs < MIN_STEP_BUDGET_MS) return [];
+   try {
+     const effectiveLocale = locale || resolveNewsLocale(q);
+     const wikiLang = Object.prototype.hasOwnProperty.call(WIKI_LANG_BY_HL, effectiveLocale.hl)
+       ? WIKI_LANG_BY_HL[effectiveLocale.hl]
+       : "en";
+     const wikiUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=${Math.min(limit + 2, 10)}&format=json`;
+-    const resp = await fetch(wikiUrl, {
+-      headers: {
+-        "User-Agent": OUTBOUND_USER_AGENT,
+-        Accept: "application/json",
+-      },
+-      signal: AbortSignal.timeout(1200),
++    const data = await withCleanTimeout(timeoutMs, async (signal) => {
++      const resp = await fetch(wikiUrl, {
++        headers: {
++          "User-Agent": OUTBOUND_USER_AGENT,
++          Accept: "application/json",
++        },
++        signal,
++      });
++      if (resp.status !== 200) {
++        resp.body?.cancel?.()?.catch?.(() => {});
++        return null;
++      }
++      return await resp.json();
+     });
+-    if (resp.status !== 200) {
+-      resp.body?.cancel?.()?.catch?.(() => {});
+-      return [];
+-    }
+-    const data = await resp.json();
++    if (!data) return [];
+     const items = data?.query?.search || [];
+     const list = [];
+     for (const item of items) {
+@@ -754,6 +826,7 @@ export {
+   extractCoreTokens,
+   isRelevantNewsItem,
+   mergeDualSourceResults,
++  __resetProviderCooldownsForTesting,
+ };
+ 
+ export default {
+@@ -783,22 +856,19 @@ export default {
+         return jsonResponse({ error: "Missing query" }, 400);
+       }
+ 
+-      // 優先鏈 1: Tavily -> Firecrawl (選配每月重置免費額度)
+-      const tavilyResults = await fetchTavily(q, limit, env?.TAVILY_API_KEY);
+-      if (tavilyResults.length > 0) {
+-        return jsonResponse({ results: tavilyResults, source: "tavily" });
+-      }
+-
+-      const firecrawlResults = await fetchFirecrawl(q, limit, env?.FIRECRAWL_API_KEY);
+-      if (firecrawlResults.length > 0) {
+-        return jsonResponse({ results: firecrawlResults, source: "firecrawl" });
+-      }
++      // 單一共享總預算守衛 (<= 3.8s，嚴格小於 Cloud Run 4.5s 超時上限)
++      const requestDeadlineMs = Date.now() + TOTAL_SEARCH_BUDGET_MS;
++      const getRemainingBudgetMs = () => Math.max(0, requestDeadlineMs - Date.now());
++      const hasApiFallback =
++        isProviderAvailable("tavily", env?.TAVILY_API_KEY) ||
++        isProviderAvailable("firecrawl", env?.FIRECRAWL_API_KEY);
+ 
+       // 單次解析語系並共用至 DDG、Google News RSS 與條件維基
+       const locale = resolveNewsLocale(q);
+ 
+-      // 優先鏈 2: 免 Key 並行競速 + 短寬限窗雙源合併 (DDG Lite 200-only 2500ms || Google News RSS 2800ms)
+-      // 選項 A：DDG 前 limit 筆為主 + RSS 補最多 2 筆不重複新聞；DDG 早歸最多再等 RSS 600ms（總預算 1800ms）防隊頭阻塞
++      // 優先鏈 1: 免 Key 並行競速 + 短寬限窗雙源合併 (節省免費月額度；若配置備援 API Key 則縮短首輪上限預留 >=2.0s 給備援)
++      const ddgTimeoutMs = hasApiFallback ? 1600 : 2500;
++      const rssTimeoutMs = hasApiFallback ? 1800 : 2800;
+       const raceStartMs = Date.now();
+       const rssController = new AbortController();
+       const rssFetchLimit = Math.min(limit + RSS_SUPPLEMENT_MAX, 10);
+@@ -806,8 +876,8 @@ export default {
+       let rssOutcome = [];
+       const diag = { ddgStatus: "not_run", ddgCount: 0, rssCount: 0, wikiCount: 0 };
+ 
+-      const ddgPromise = fetchDDGLite(q, limit, 2500, locale, diag);
+-      const rssTracked = fetchGoogleNewsRSS(q, rssFetchLimit, 2800, rssController.signal, locale)
++      const ddgPromise = fetchDDGLite(q, limit, ddgTimeoutMs, locale, diag);
++      const rssTracked = fetchGoogleNewsRSS(q, rssFetchLimit, rssTimeoutMs, rssController.signal, locale)
+         .then((res) => {
+           rssSettled = true;
+           rssOutcome = Array.isArray(res) ? res : [];
+@@ -866,11 +936,33 @@ export default {
+         }
+       }
+ 
+-      // 優先鏈 4: 條件維基 (含時效詞禁走 + 嚴格標題相關性門檻；未達標回空)
+-      const wikiResults = await fetchConditionalWiki(q, limit, locale);
+-      diag.wikiCount = wikiResults.length;
+-      if (wikiResults.length > 0) {
+-        return jsonResponse({ results: wikiResults, source: "wikipedia" });
++      // 優先鏈 2: DDG+RSS 空回或 202 時立即觸發 Tavily (Bearer) -> Firecrawl (/v2/search) 備援（嚴守總預算與 402/429 冷卻）
++      const remForTavily = getRemainingBudgetMs();
++      if (remForTavily >= MIN_STEP_BUDGET_MS && isProviderAvailable("tavily", env?.TAVILY_API_KEY)) {
++        const tavilyTimeout = Math.min(1500, remForTavily);
++        const tavilyResults = await fetchTavily(q, limit, env?.TAVILY_API_KEY, tavilyTimeout);
++        if (tavilyResults.length > 0) {
++          return jsonResponse({ results: tavilyResults, source: "tavily" });
++        }
++      }
++
++      const remForFirecrawl = getRemainingBudgetMs();
++      if (remForFirecrawl >= MIN_STEP_BUDGET_MS && isProviderAvailable("firecrawl", env?.FIRECRAWL_API_KEY)) {
++        const firecrawlTimeout = Math.min(1500, remForFirecrawl);
++        const firecrawlResults = await fetchFirecrawl(q, limit, env?.FIRECRAWL_API_KEY, firecrawlTimeout);
++        if (firecrawlResults.length > 0) {
++          return jsonResponse({ results: firecrawlResults, source: "firecrawl" });
++        }
++      }
++
++      // 優先鏈 3: 條件維基 (含時效詞禁走 + 嚴格標題相關性門檻；未達標回空)
++      const remForWiki = getRemainingBudgetMs();
++      if (remForWiki >= MIN_STEP_BUDGET_MS) {
++        const wikiResults = await fetchConditionalWiki(q, limit, locale, Math.min(1200, remForWiki));
++        diag.wikiCount = wikiResults.length;
++        if (wikiResults.length > 0) {
++          return jsonResponse({ results: wikiResults, source: "wikipedia" });
++        }
+       }
+ 
+       console.warn(
+diff --git a/frontend/components/itinerary/TripDialogs.tsx b/frontend/components/itinerary/TripDialogs.tsx
+index 7d69d02..514bbaf 100644
+--- a/frontend/components/itinerary/TripDialogs.tsx
++++ b/frontend/components/itinerary/TripDialogs.tsx
+@@ -1,6 +1,6 @@
+ "use client"
+ 
+-import { useState, useEffect } from "react"
++import { useState, useEffect, useRef } from "react"
+ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+ import { Button } from "@/components/ui/button"
+ import { Input } from "@/components/ui/input"
+@@ -134,6 +134,7 @@ export function CreateTripModal({
+     const [aiPrompt, setAiPrompt] = useState("")
+     const [isAiLoading, setIsAiLoading] = useState(false)
+     const [aiProgress, setAiProgress] = useState<string | null>(null)
++    const aiGenerateAbortRef = useRef<AbortController | null>(null)
+     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+     const [aiResult, setAiResult] = useState<any | null>(null)
+     const [aiCoverImage, setAiCoverImage] = useState<string>("")
+@@ -161,6 +162,23 @@ export function CreateTripModal({
+         }
+     }, [isOpen, initialPrompt])
+ 
++    // 🛡️ 關閉視窗或卸載時主動中止進行中的 AI 行程生成串流，阻斷後端孤兒算力空轉
++    useEffect(() => {
++        if (!isOpen && aiGenerateAbortRef.current) {
++            aiGenerateAbortRef.current.abort()
++            aiGenerateAbortRef.current = null
++        }
++    }, [isOpen])
++
++    useEffect(() => {
++        return () => {
++            if (aiGenerateAbortRef.current) {
++                aiGenerateAbortRef.current.abort()
++                aiGenerateAbortRef.current = null
++            }
++        }
++    }, [])
++
+     // 🆕 跨模組監聽：接收 ChatWidget 傳送之 AI 行程結構
+     useEffect(() => {
+         const handleGlobalAiImport = (e: Event) => {
+@@ -227,6 +245,12 @@ export function CreateTripModal({
+         setAiProgress(t('ai_generating_step'))
+         const activeUserId = localStorage.getItem("user_uuid") || userId
+ 
++        if (aiGenerateAbortRef.current) {
++            aiGenerateAbortRef.current.abort()
++        }
++        const controller = new AbortController()
++        aiGenerateAbortRef.current = controller
++
+         try {
+             let response: unknown
+             try {
+@@ -234,12 +258,19 @@ export function CreateTripModal({
+                     prompt: promptToSend,
+                     user_id: activeUserId,
+                     locale: lang,
++                    signal: controller.signal,
+                     onProgress: (p) => {
+-                        setAiProgress(`${p.message} (${p.percent}%)`)
++                        if (!controller.signal.aborted) {
++                            setAiProgress(`${p.message} (${p.percent}%)`)
++                        }
+                     }
+                 })
+             } catch (streamErr) {
+-                const errObj = streamErr as { status?: number; code?: string } | null
++                const errObj = streamErr as { name?: string; status?: number; code?: string } | null
++                // 🛡️ Mantis Block G 負向控制：使用者主動關閉／中止串流（AbortError）絕不可落入同步重跑
++                if (controller.signal.aborted || errObj?.name === "AbortError") {
++                    return
++                }
+                 if (
+                     errObj?.status === 401 ||
+                     errObj?.status === 400 ||
+@@ -252,9 +283,11 @@ export function CreateTripModal({
+                 response = await aiApi.generateTrip({
+                     prompt: promptToSend,
+                     user_id: activeUserId,
+-                    locale: lang
++                    locale: lang,
++                    signal: controller.signal
+                 })
+             }
++            if (controller.signal.aborted) return
+             setAiProgress(t('ai_geocoding_step'))
+ 
+             // eslint-disable-next-line @typescript-eslint/no-explicit-any
+@@ -270,13 +303,23 @@ export function CreateTripModal({
+             haptic.success()
+             toast.success(t('tv_ai_generated', { count: String(itineraryData.items?.length || 0) }))
+         } catch (error) {
++            const errObj = error as { name?: string } | null
++            if (controller.signal.aborted || errObj?.name === "AbortError") {
++                return
++            }
+             haptic.error()
+             const msg = error instanceof Error ? error.message : "生成失敗"
+             toast.error(`生成失敗: ${msg}`)
+             setAiResult(null)
+         } finally {
+-            setIsAiLoading(false)
+-            setAiProgress(null)
++            const isCurrent = aiGenerateAbortRef.current === controller
++            if (isCurrent) {
++                aiGenerateAbortRef.current = null
++            }
++            if (isCurrent || aiGenerateAbortRef.current === null) {
++                setIsAiLoading(false)
++                setAiProgress(null)
++            }
+         }
+     }
+ 
+diff --git a/frontend/components/views/app-shell.tsx b/frontend/components/views/app-shell.tsx
+index 7830c1b..4dca99b 100644
+--- a/frontend/components/views/app-shell.tsx
++++ b/frontend/components/views/app-shell.tsx
+@@ -145,14 +145,13 @@ export function AppShell() {
+         }
+     }, [handleTabChange])
+ 
+-    // 🕵️‍♂️ [Stealth Preheat] 隱形預熱機制 (Idle-Until-Urgent)
++    // 🕵️‍♂️ [Stealth Preheat] 隱形預熱機制 (Idle-Until-Urgent；3.5s 錯開首幀並落於 SWR 8s 去重窗內)
+     useEffect(() => {
++        if (shouldPreheat) return
+         const preheatTimer = setTimeout(() => {
+-            if (!shouldPreheat) {
+-                setShouldPreheat(true)
+-                debugLog("🚀 [AppShell] Stealth preheat initiated (Background)")
+-            }
+-        }, 2000)
++            setShouldPreheat(true)
++            debugLog("🚀 [AppShell] Stealth preheat initiated (Background)")
++        }, 3500)
+ 
+         // 使用類型安全的方式檢查並執行 idle callback
+         if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+diff --git a/frontend/lib/api.ts b/frontend/lib/api.ts
+index 9c640fd..c55a326 100644
+--- a/frontend/lib/api.ts
++++ b/frontend/lib/api.ts
+@@ -242,6 +242,7 @@ export interface AiGenerateParams {
+     prompt: string
+     user_id?: string
+     locale?: string
++    signal?: AbortSignal
+ }
+ 
+ export interface StreamProgressEvent {
+@@ -371,55 +372,63 @@ export async function consumeTripStream(
+     const decoder = new TextDecoder("utf-8")
+     let buffer = ""
+     let finalResult: unknown = null
++    let streamDone = false
+ 
+-    while (true) {
+-        const { done, value } = await reader.read()
+-        if (done) {
+-            buffer += decoder.decode() // 🛡️ 刷新清空解碼器內殘餘的 UTF-8 位元組
+-            break
+-        }
++    try {
++        while (true) {
++            const { done, value } = await reader.read()
++            if (done) {
++                streamDone = true
++                buffer += decoder.decode() // 🛡️ 刷新清空解碼器內殘餘的 UTF-8 位元組
++                break
++            }
+ 
+-        buffer += decoder.decode(value, { stream: true })
+-        const parts = buffer.split("\n\n")
+-        buffer = parts.pop() || "" // 保留未完成的尾端碎片
++            buffer += decoder.decode(value, { stream: true })
++            const parts = buffer.split("\n\n")
++            buffer = parts.pop() || "" // 保留未完成的尾端碎片
+ 
+-        for (const block of parts) {
+-            const trimmed = block.trim()
+-            if (!trimmed) continue
++            for (const block of parts) {
++                const trimmed = block.trim()
++                if (!trimmed) continue
+ 
+-            let eventType = "message"
+-            let dataStr = ""
++                let eventType = "message"
++                let dataStr = ""
+ 
+-            for (const line of trimmed.split("\n")) {
+-                const trimmedLine = line.trim()
+-                if (!trimmedLine || trimmedLine.startsWith(":")) continue // 略過逐行連線探針與心跳註解
+-                if (trimmedLine.startsWith("event:")) {
+-                    eventType = trimmedLine.slice(6).trim()
+-                } else if (trimmedLine.startsWith("data:")) {
+-                    dataStr = trimmedLine.slice(5).trim()
++                for (const line of trimmed.split("\n")) {
++                    const trimmedLine = line.trim()
++                    if (!trimmedLine || trimmedLine.startsWith(":")) continue // 略過逐行連線探針與心跳註解
++                    if (trimmedLine.startsWith("event:")) {
++                        eventType = trimmedLine.slice(6).trim()
++                    } else if (trimmedLine.startsWith("data:")) {
++                        dataStr = trimmedLine.slice(5).trim()
++                    }
+                 }
+-            }
+ 
+-            if (dataStr) {
+-                try {
+-                    const payload = JSON.parse(dataStr)
+-                    if (eventType === "progress" && onProgress) {
+-                        onProgress(payload)
+-                    } else if (eventType === "complete") {
+-                        finalResult = payload
+-                    } else if (eventType === "error") {
+-                        throw Object.assign(
+-                            new Error(payload.detail || "AI 行程生成失敗"),
+-                            { status: payload.status_code, code: payload.error_code }
+-                        )
+-                    }
+-                } catch (parseErr) {
+-                    if (eventType === "error" || eventType === "complete") {
+-                        throw parseErr
++                if (dataStr) {
++                    try {
++                        const payload = JSON.parse(dataStr)
++                        if (eventType === "progress" && onProgress) {
++                            onProgress(payload)
++                        } else if (eventType === "complete") {
++                            finalResult = payload
++                        } else if (eventType === "error") {
++                            throw Object.assign(
++                                new Error(payload.detail || "AI 行程生成失敗"),
++                                { status: payload.status_code, code: payload.error_code }
++                            )
++                        }
++                    } catch (parseErr) {
++                        if (eventType === "error" || eventType === "complete") {
++                            throw parseErr
++                        }
+                     }
+                 }
+             }
+         }
++    } finally {
++        if (!streamDone) {
++            await reader.cancel().catch(() => {})
++        }
+     }
+ 
+     // 🛡️ 尾端保護：若串流結束且未帶尾端 \n\n，嘗試解析剩餘殘留區塊（逐行過濾註解）
+@@ -925,7 +934,8 @@ export const aiApi = {
+         const res = await fetch(API.GENERATE_TRIP, {
+             method: "POST",
+             headers,
+-            body: JSON.stringify({ prompt: params.prompt, locale: params.locale || "zh" })
++            body: JSON.stringify({ prompt: params.prompt, locale: params.locale || "zh" }),
++            signal: params.signal
+         })
+         if (!res.ok) {
+             const errMsg = await extractError(res, "AI 生成失敗")
+diff --git a/frontend/lib/hooks.ts b/frontend/lib/hooks.ts
+index 5eb7b51..24274fc 100644
+--- a/frontend/lib/hooks.ts
++++ b/frontend/lib/hooks.ts
+@@ -155,7 +155,7 @@ export function useTripDetail(
+             revalidateOnFocus: false,
+             revalidateOnMount: true,
+             refreshInterval, // 🆕 Hyper-Heuristics Injection
+-            dedupingInterval: 2000, // Prevent spam
++            dedupingInterval: 8000, // Prevent cold-start + 3.5s preheat + slow mobile chunk-load duplicate fetches
+             onSuccess: (freshData) => {
+                 // ⚡ 雲端獲取最新資料後，同步更新 L1 記憶體與 L2 IndexedDB
+                 if (safeTripId && freshData) {
+@@ -186,18 +186,8 @@ export function useTripDetail(
+         }
+     }, [safeTripId, data, mutate])
+ 
+-            // 🔧 FIX: 當 userId 從 Zustand hydration 準備好後，依模組級雙鍵跨元件去重 (避免多實例重複觸發)
+-    useEffect(() => {
+-        if (safeUserId && safeTripId && mutate) {
+-            const dedupeKey = `${safeTripId}:${safeUserId}`
+-            const now = Date.now()
+-            const lastAt = lastTripDetailMutateMap.get(dedupeKey) ?? 0
+-            if (now - lastAt > 2000) {
+-                lastTripDetailMutateMap.set(dedupeKey, now)
+-                mutate()
+-            }
+-        }
+-    }, [safeUserId, safeTripId, mutate])
++    // ⚡ Wave 2 (PERF-1): swrKey 已內嵌 [safeTripId, safeUserId] 且 revalidateOnMount: true 會於
++    // hydration 完成或 key 變更時自動觸發單次抓取，移除重複無條件 mutate() 以杜絕繞過 SWR 去重窗。
+ 
+     return {
+         trip: data,

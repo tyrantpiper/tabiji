@@ -75,7 +75,7 @@ from services.geocode_service import HTTPX_CLIENT
 from services.model_manager import (
     call_with_fallback, call_verifier, call_extraction, 
     get_generation_config, sanitize_config_for_model,
-    build_effective_routing, record_model_error, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
+    build_effective_routing, record_model_error, record_model_success, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
     enforce_strict_alternating_turns,
     classify_api_error, is_confirmed_key_auth_failure, get_cached_client, close_all_cached_clients, extract_clean_response_text,
     ADD_ITINERARY_DECL, ADD_ITINERARY_FLAT_DECL, REMOVE_ITINERARY_DECL, get_tools_for_model,
@@ -153,6 +153,41 @@ _URL_DETECT_RE = re.compile(
 _STREAM_IDLE_CHUNK_TIMEOUT = 25.0
 _STREAM_ACTIVE_TOTAL_CAP = 95.0
 _STREAM_PRESERVE_PARTIAL_MIN_CHARS = 140
+_STREAM_DISCONNECT_POLL_INTERVAL = 2.0
+_STREAM_HEARTBEAT_INTERVAL = 12.0
+_STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET = 55.0
+_STREAM_PRIMARY_FIRST_OUTPUT_CAP = 25.0
+_STREAM_FALLBACK_FIRST_OUTPUT_CAP = 20.0
+_CONVERSATIONAL_REWRITE_CUE_RE = re.compile(
+    r"(?:有什麼|什麼|哪裡|哪家|哪間|今年|最近|近期|最火|熱門|新開|推薦|必吃|必去|怎麼樣|[?？]|"
+    r"\b(?:what(?:'s| is| are)?|any|recommend\w*|best|top|trending|popular|new|recently)\b)",
+    re.IGNORECASE,
+)
+
+
+async def _is_client_disconnected(http_request: Any) -> bool:
+    """Safely check FastAPI/Starlette Request.is_disconnected() when available."""
+    if http_request is None:
+        return False
+    check_fn = getattr(http_request, "is_disconnected", None)
+    if not callable(check_fn):
+        return False
+    try:
+        return bool(await check_fn())
+    except Exception:
+        return False
+
+
+async def _safe_close_stream(stream_obj: Any) -> None:
+    """Best-effort async stream cleanup (prevents leaked upstream httpx connections on timeout/abort)."""
+    if stream_obj is None:
+        return
+    aclose_fn = getattr(stream_obj, "aclose", None)
+    if callable(aclose_fn):
+        try:
+            await asyncio.wait_for(aclose_fn(), timeout=1.0)
+        except BaseException:
+            pass
 # 🛡️ 純事實 SEARCH 防誤觸行程工具正則（嚴格限定明確加入／排程／移除／附近推薦動作詞，避免誤傷拉麵／餐廳營業時間、班次表、取消政策等純事實問答）
 _SEARCH_ACTION_OR_RECOMMEND_RE = re.compile(
     r"(?:加入|新增|加進|幫我排|排進|排入|排到|幫我安排|安排(?:行程|路線|一下|進去|到|在|Day|第)|排行程|排個|"
@@ -346,7 +381,30 @@ app = FastAPI(
     openapi_url=None if _IS_PROD_STARTUP else "/openapi.json",
 )
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+def _hardened_rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> Response:
+    """Wrap SlowAPI's 429 handler to guarantee Cache-Control: no-store and RFC 9110 Retry-After."""
+    response = _rate_limit_exceeded_handler(request, exc)
+    response.headers.setdefault("Cache-Control", "no-store")
+    if "retry-after" not in response.headers:
+        retry_after = 60
+        try:
+            view_rate_limit = getattr(request.state, "view_rate_limit", None)
+            if view_rate_limit is not None:
+                window_stats = request.app.state.limiter.limiter.get_window_stats(
+                    view_rate_limit[0], *view_rate_limit[1]
+                )
+                retry_after = max(1, int(math.ceil(window_stats[0] - time.time())))
+            elif exc.limit is not None and getattr(exc.limit, "limit", None) is not None:
+                retry_after = max(1, int(exc.limit.limit.get_expiry()))
+        except Exception:
+            retry_after = 60
+        response.headers["Retry-After"] = str(retry_after)
+    return response
+
+
+app.add_exception_handler(RateLimitExceeded, _hardened_rate_limit_exceeded_handler)
 
 
 def _sanitize_validation_value(value: Any, _depth: int = 0) -> Any:
@@ -1760,6 +1818,7 @@ async def stream_chat_generator(
     intent_hint: Optional[str] = None,
     itinerary_for_pricing: Optional[dict] = None,
     http_client: Any = None,
+    http_request: Any = None,
 ):
     """
     SSE Generator for streaming AI responses
@@ -1780,6 +1839,9 @@ async def stream_chat_generator(
     summary_geo_ms: Optional[int] = None
     summary_pre_stream_ms: Optional[int] = None
     summary_first_token_ttft_ms: Optional[int] = None
+    summary_first_chunk_ms: Optional[int] = None
+    summary_model_used: Optional[str] = None
+    summary_tool_call_count = 0
     summary_fallback_count = 0
     summary_citations_final = 0
     api_key_present = bool(isinstance(api_key, str) and api_key.strip())
@@ -1829,8 +1891,8 @@ async def stream_chat_generator(
         chat_history = enforce_strict_alternating_turns(build_chat_history(history))
         
         # 設定心跳任務
-        last_heartbeat = asyncio.get_event_loop().time()
-        heartbeat_interval = 15  # 15秒心跳
+        last_heartbeat = asyncio.get_running_loop().time()
+        heartbeat_interval = _STREAM_HEARTBEAT_INTERVAL  # <= 12 秒主動保活心跳
         
         # 1. 初始化模型與安全配置
         model_name = DAILY_ROUTING[0]
@@ -2063,9 +2125,25 @@ async def stream_chat_generator(
                 and raw_choice != "other"
                 and not conf_too_low
             )
+            subjectless_conversational = (
+                bool(dest_meta.get("destination_from_trip_context"))
+                and (
+                    bool(dest_meta.get("is_exploratory"))
+                    or bool(_CONVERSATIONAL_REWRITE_CUE_RE.search(clean_search_eval[:300]))
+                )
+            )
+            raw_rewrite_prob = meta_dict.get("rewrite_prob")
+            grey_zone_rewrite = (
+                isinstance(raw_rewrite_prob, (int, float))
+                and not isinstance(raw_rewrite_prob, bool)
+                and math.isfinite(raw_rewrite_prob)
+                and raw_rewrite_prob >= 0.35
+            )
             needs_lite_rewrite = (
                 bool(meta_dict.get("needs_query_rewrite"))
                 or bool(meta_dict.get("is_specific_landmark_inquiry"))
+                or grey_zone_rewrite
+                or subjectless_conversational
                 or is_vague_search_query(clean_q)
                 or bool(real_hist)
                 or (not stage2a_decided and (bool(trip_context_hint) or len(clean_q) >= 12))
@@ -2586,8 +2664,25 @@ Live geographic coordinates have been verified above. When recommending nearby r
         collected_function_calls = []  # 🟢 準備收集所有 Function Calls
         prefetched_sources = copy.deepcopy(sources)
         prefetched_contents = copy.deepcopy(contents)
+        interactive_first_output_deadline = asyncio.get_running_loop().time() + _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET
         for i, candidate_model in enumerate(effective_routing):
-            stream_timeout = _get_call_timeout(detected_intent, model_name=candidate_model)
+            if await _is_client_disconnected(http_request):
+                summary_outcome = "client_disconnected"
+                return
+            loop_now = asyncio.get_running_loop().time()
+            rem_interactive_budget = interactive_first_output_deadline - loop_now
+            if i > 0 and rem_interactive_budget <= 0.1:
+                logger.warning(
+                    "⏱️ [Stream Budget] Interactive first-output budget (%.1fs) exhausted before %s",
+                    _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET,
+                    candidate_model,
+                )
+                break
+            raw_stream_timeout = _get_call_timeout(detected_intent, model_name=candidate_model)
+            per_model_first_cap = _STREAM_PRIMARY_FIRST_OUTPUT_CAP if i == 0 else _STREAM_FALLBACK_FIRST_OUTPUT_CAP
+            stream_timeout = min(raw_stream_timeout, per_model_first_cap)
+            if rem_interactive_budget > 0.05:
+                stream_timeout = min(stream_timeout, rem_interactive_budget)
             emitted_any_output = False
             try:
                 safe_config = sanitize_config_for_model(stream_config, candidate_model, intent_type=detected_intent, explicit_grounding=False)
@@ -2624,24 +2719,65 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 retried_5xx = False
                 retried_config = False
                 current_config = safe_config
+                last_retryable_api_error: Optional[Exception] = None
+                model_first_output_deadline = min(
+                    asyncio.get_running_loop().time() + stream_timeout,
+                    interactive_first_output_deadline,
+                )
 
                 while True:
                     sanitizer = StreamLookaheadSanitizer(window_size=30)
                     stream_start_ts = asyncio.get_running_loop().time()
-                    first_output_deadline = stream_start_ts + stream_timeout
+                    first_output_deadline = model_first_output_deadline
+                    if first_output_deadline - stream_start_ts <= 0:
+                        if last_retryable_api_error is not None:
+                            raise last_retryable_api_error
+                        raise asyncio.TimeoutError(
+                            f"Stream open deadline exceeded ({stream_timeout:.2f}s) for {candidate_model}"
+                        )
                     active_total_cap = max(stream_timeout, _STREAM_ACTIVE_TOTAL_CAP)
                     active_total_deadline = stream_start_ts + active_total_cap
+                    stream_obj = None
+                    stream_iter = None
+                    pending_task: Optional[asyncio.Task] = None
+                    opening_stream = False
                     try:
-                        rem_open = max(0.05, first_output_deadline - asyncio.get_running_loop().time())
-                        stream_obj = await asyncio.wait_for(
-                            client.aio.models.generate_content_stream(
+                        # 1. Open upstream stream with active 2s disconnect polling + <=12s mid-wait heartbeat
+                        #    Defer coroutine instantiation inside _open_upstream_stream so early task cancellation
+                        #    never leaks an unawaited generate_content_stream coroutine.
+                        opening_stream = True
+                        async def _open_upstream_stream():
+                            return await client.aio.models.generate_content_stream(
                                 model=candidate_model,
                                 contents=contents,
                                 config=current_config,
-                            ),
-                            timeout=rem_open,
-                        )
+                            )
 
+                        pending_task = asyncio.create_task(_open_upstream_stream())
+                        while not pending_task.done():
+                            now_ts = asyncio.get_running_loop().time()
+                            rem_open = first_output_deadline - now_ts
+                            if rem_open <= 0:
+                                raise asyncio.TimeoutError(
+                                    f"Stream open deadline exceeded ({stream_timeout:.2f}s) for {candidate_model}"
+                                )
+                            wait_slice = min(_STREAM_DISCONNECT_POLL_INTERVAL, rem_open)
+                            done_set, _ = await asyncio.wait({pending_task}, timeout=wait_slice)
+                            if done_set:
+                                break
+                            if await _is_client_disconnected(http_request):
+                                summary_outcome = "client_disconnected"
+                                return
+                            now_hb = asyncio.get_running_loop().time()
+                            if now_hb - last_heartbeat >= heartbeat_interval:
+                                yield ": heartbeat\n\n"
+                                last_heartbeat = now_hb
+                                await asyncio.sleep(0)
+                        stream_obj = pending_task.result()
+                        opening_stream = False
+                        pending_task = None
+
+                        # 2. Consume stream chunks with non-cancelling poll wait (preserves stream across polls)
                         stream_iter = stream_obj.__aiter__()
                         while True:
                             now_ts = asyncio.get_running_loop().time()
@@ -2651,26 +2787,54 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                     raise asyncio.TimeoutError(
                                         f"Active stream total cap exceeded ({active_total_cap}s) for {candidate_model}"
                                     )
-                                rem_chunk = min(_STREAM_IDLE_CHUNK_TIMEOUT, rem_total)
-                                timeout_label = f"Stream idle/cap timeout ({rem_chunk:.1f}s) for {candidate_model}"
+                                chunk_deadline = now_ts + min(_STREAM_IDLE_CHUNK_TIMEOUT, rem_total)
+                                timeout_label = f"Stream idle/cap timeout ({min(_STREAM_IDLE_CHUNK_TIMEOUT, rem_total):.1f}s) for {candidate_model}"
                             else:
-                                rem_chunk = first_output_deadline - now_ts
-                                if rem_chunk <= 0:
+                                rem_first = first_output_deadline - now_ts
+                                if rem_first <= 0:
                                     raise asyncio.TimeoutError(
-                                        f"Stream first-output deadline exceeded ({stream_timeout}s) for {candidate_model}"
+                                        f"Stream first-output deadline exceeded ({stream_timeout:.2f}s) for {candidate_model}"
                                     )
-                                timeout_label = f"Stream first-output timeout ({stream_timeout}s) for {candidate_model}"
+                                chunk_deadline = first_output_deadline
+                                timeout_label = f"Stream first-output timeout ({stream_timeout:.2f}s) for {candidate_model}"
+
+                            async def _next_stream_chunk():
+                                return await stream_iter.__anext__()
+
+                            pending_task = asyncio.create_task(_next_stream_chunk())
+                            while not pending_task.done():
+                                poll_now = asyncio.get_running_loop().time()
+                                rem_chunk = chunk_deadline - poll_now
+                                if rem_chunk <= 0:
+                                    raise asyncio.TimeoutError(timeout_label)
+                                wait_slice = min(_STREAM_DISCONNECT_POLL_INTERVAL, rem_chunk)
+                                done_set, _ = await asyncio.wait({pending_task}, timeout=wait_slice)
+                                if done_set:
+                                    break
+                                if await _is_client_disconnected(http_request):
+                                    summary_outcome = "client_disconnected"
+                                    return
+                                now_hb = asyncio.get_running_loop().time()
+                                if now_hb - last_heartbeat >= heartbeat_interval:
+                                    yield ": heartbeat\n\n"
+                                    last_heartbeat = now_hb
+                                    await asyncio.sleep(0)
+
                             try:
-                                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=rem_chunk)
+                                chunk = pending_task.result()
                             except StopAsyncIteration:
+                                pending_task = None
                                 break
-                            except asyncio.TimeoutError:
-                                raise asyncio.TimeoutError(timeout_label) from None
+                            finally:
+                                pending_task = None
+
+                            if summary_first_chunk_ms is None:
+                                summary_first_chunk_ms = int(round((time.monotonic() - req_start_mono) * 1000))
                             last_chunk = chunk  # 持續記錄最後 chunk（含 grounding_metadata）
 
                             # 心跳檢查
                             current_time = asyncio.get_running_loop().time()
-                            if current_time - last_heartbeat > heartbeat_interval:
+                            if current_time - last_heartbeat >= heartbeat_interval:
                                 yield ": heartbeat\n\n"
                                 last_heartbeat = current_time
 
@@ -2731,8 +2895,10 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         if not emitted_any_output and not full_text and not collected_function_calls:
                             err_code = _get_api_error_code(api_err)
                             err_kind = classify_api_error(api_err)
-                            if err_kind == "config_unsupported" and not retried_config:
+                            rem_for_retry = model_first_output_deadline - asyncio.get_running_loop().time()
+                            if err_kind == "config_unsupported" and not retried_config and rem_for_retry > 0.15:
                                 retried_config = True
+                                last_retryable_api_error = api_err
                                 print(f"🛠️ [Stream 400 Self-Heal] {candidate_model} config_unsupported ({api_err}); stripping thinking/schema & retrying once...")
                                 current_config = build_degraded_config_on_400(current_config, api_err)
                                 continue
@@ -2740,19 +2906,52 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                 meta = parse_429_metadata(api_err)
                                 retry_delay = meta.get("retry_delay", 0.0)
                                 is_daily = meta.get("is_daily", False)
-                                if not is_daily and retry_delay <= 1.5:
+                                sleep_sec = retry_delay if retry_delay > 0.0 else 0.1
+                                if not is_daily and retry_delay <= 1.5 and (rem_for_retry - sleep_sec) > 0.15:
                                     retried_429 = True
-                                    sleep_sec = retry_delay if retry_delay > 0.0 else 0.1
+                                    last_retryable_api_error = api_err
                                     print(f"⏳ [Stream 429 Quick Retry] {candidate_model} rate limit throttled, waiting {sleep_sec:.2f}s before retry...")
                                     await asyncio.sleep(sleep_sec)
+                                    if await _is_client_disconnected(http_request):
+                                        summary_outcome = "client_disconnected"
+                                        return
                                     continue
                             if err_code in (500, 502, 503, 504) and not retried_5xx:
-                                retried_5xx = True
                                 sleep_sec = 0.8 + random.uniform(0.05, 0.25)
-                                print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
-                                await asyncio.sleep(sleep_sec)
-                                continue
+                                if (rem_for_retry - sleep_sec) > 0.15:
+                                    retried_5xx = True
+                                    last_retryable_api_error = api_err
+                                    print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
+                                    await asyncio.sleep(sleep_sec)
+                                    if await _is_client_disconnected(http_request):
+                                        summary_outcome = "client_disconnected"
+                                        return
+                                    continue
                         raise
+                    finally:
+                        if pending_task is not None:
+                            if not pending_task.done():
+                                pending_task.cancel()
+                                try:
+                                    await asyncio.wait_for(
+                                        asyncio.gather(pending_task, return_exceptions=True),
+                                        timeout=1.0,
+                                    )
+                                except BaseException:
+                                    pass
+                            if pending_task.done() and not pending_task.cancelled():
+                                try:
+                                    # Always consume any finished task exception to avoid
+                                    # "Task exception was never retrieved" on disconnect/GeneratorExit races
+                                    task_exc = pending_task.exception()
+                                    if task_exc is None and opening_stream and stream_obj is None:
+                                        stream_obj = pending_task.result()
+                                except BaseException:
+                                    pass
+                            pending_task = None
+                        if stream_iter is not None and stream_iter is not stream_obj:
+                            await _safe_close_stream(stream_iter)
+                        await _safe_close_stream(stream_obj)
 
                 # 串流結束，Flush 剩餘緩衝區文字並解析中段截獲之 JSON 協定
                 tail_texts, intercepted_json = sanitizer.flush()
@@ -2794,6 +2993,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         summary_fallback_count += 1
                     yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                     full_text = ""
+                    summary_first_chunk_ms = None
                     sources = copy.deepcopy(prefetched_sources)
                     contents = copy.deepcopy(prefetched_contents)
                     collected_thought_signature = None
@@ -2802,6 +3002,9 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     continue
 
                 stream_success = True
+                summary_model_used = candidate_model
+                summary_tool_call_count = len(collected_function_calls)
+                record_model_success(candidate_model, api_key=api_key)
                 break  # 成功，跳出降級迴圈
                 
             except (*_MODEL_API_ERRORS, asyncio.TimeoutError, Exception) as gen_error:
@@ -2833,7 +3036,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         yield f'event: error\ndata: {json.dumps({"message": bad_detail, "code": 400, "detail": bad_detail})}\n\n'
                         return
 
-                # 🛡️ 429 速率限制平滑降級與多租戶熔斷記錄
+                # 🛡️ 429 速率限制平滑降級與多租戶熔斷記錄（嚴格遵守不對 asyncio.TimeoutError 觸發熔斷鐵律）
                 if isinstance(gen_error, _MODEL_API_ERRORS):
                     gen_code = _get_api_error_code(gen_error)
                     is_429 = (gen_code == 429)
@@ -2841,8 +3044,6 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         record_model_error(candidate_model, api_key=api_key, is_rate_limit=is_429)
                     if is_429:
                         await asyncio.sleep(0.15 + random.uniform(0.01, 0.05))
-                elif isinstance(gen_error, asyncio.TimeoutError):
-                    record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
 
                 # 🛡️ 已輸出實質回覆內容 (>= _STREAM_PRESERVE_PARTIAL_MIN_CHARS) 時，
                 # 保留使用者已讀內容並回傳中斷錯誤，禁止送出 event: reset 抹除畫面重跑備援鏈
@@ -2877,6 +3078,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     summary_fallback_count += 1
                 yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                 full_text = ""  # 重置，避免拼接到殘片
+                summary_first_chunk_ms = None
                 sources = copy.deepcopy(prefetched_sources)  # 🛡️ 還原 prefetched sources，杜絕失敗輪次污染下一個模型
                 contents = copy.deepcopy(prefetched_contents)  # 🛡️ 還原 prefetched contents
                 collected_thought_signature = None
@@ -3014,8 +3216,11 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     "search_ms": summary_search_ms,
                     "geo_ms": summary_geo_ms,
                     "pre_stream_ms": summary_pre_stream_ms,
+                    "first_chunk_ms": summary_first_chunk_ms,
                     "first_token_ttft_ms": summary_first_token_ttft_ms,
                     "total_ms": int(round((time.monotonic() - req_start_mono) * 1000)),
+                    "model_used": summary_model_used,
+                    "tool_call_count": summary_tool_call_count,
                     "fallback_count": summary_fallback_count,
                     "citations_final": summary_citations_final,
                     "api_key_present": api_key_present,
@@ -3369,10 +3574,11 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
             intent_hint=body.intent_hint,
             itinerary_for_pricing=body.current_itinerary,
             http_client=shared_client,
+            http_request=request,
         ),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no"  # Disable nginx buffering
         }

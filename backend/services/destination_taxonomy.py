@@ -142,10 +142,10 @@ _DUMMY_HISTORY_PREFIXES = (
 
 _VAGUE_QUERY_STRIP_RE = re.compile(
     r"(?:但是|不過|可是|對了|那麼|那|請問|而且|還有|順便|可以嗎|會不會|"
-    r"最新的?|最新|資訊|消息|詳細|內容|情況|狀況|怎麼樣|如何|呢|嗎|的|"
+    r"今年|最近|近期|最火|熱門|最新的?|最新|資訊|消息|詳細|內容|情況|狀況|怎麼樣|如何|呢|嗎|的|"
     r"這家店?|這間店?|這個|這裡|那家店?|那間店?|那個|那裡|它|他|"
     r"推薦|哪家|哪間|營業時間|幾點開|幾點關|公休|門票|票價|"
-    r"\b(?:what\s+about|how\s+about|latest|recent|info|information|news|update|updates|more|details|this|that|it|there|here|please|hours|price)\b|[\s\W_]+)",
+    r"\b(?:what\s+about|how\s+about|latest|recent|trending|popular|info|information|news|update|updates|more|details|this|that|it|there|here|please|hours|price)\b|[\s\W_]+)",
     re.IGNORECASE,
 )
 
@@ -555,18 +555,101 @@ _TAXONOMY_ZH_TO_EN: Dict[str, str] = {
 }
 
 
+_TAXONOMY_EN_TO_ZH: Dict[str, str] = {}
+for _zh_k, _en_v in _TAXONOMY_ZH_TO_EN.items():
+    _en_low = _en_v.lower()
+    if _en_low not in _TAXONOMY_EN_TO_ZH:
+        _TAXONOMY_EN_TO_ZH[_en_low] = _zh_k
+_TAXONOMY_EN_TO_ZH.update({
+    "hk": "香港",
+    "sg": "新加坡",
+    "united states": "美國",
+    "us": "美國",
+    "ho chi minh": "胡志明市",
+    "chiang mai": "清邁",
+})
+
+
 def _localize_taxonomy_dest(matched_name: str, code: str, is_en: bool) -> str:
-    if not is_en or not matched_name or not _HAS_CJK_RE.search(matched_name):
+    if not matched_name:
         return matched_name
-    mapped = _TAXONOMY_ZH_TO_EN.get(matched_name)
-    if mapped:
-        return mapped
-    tax = DESTINATION_TAXONOMY.get(code)
-    if tax:
-        for candidate in tax.get("names", []):
-            if candidate.isascii():
-                return candidate
+    if is_en:
+        if not _HAS_CJK_RE.search(matched_name):
+            return matched_name
+        mapped = _TAXONOMY_ZH_TO_EN.get(matched_name)
+        if mapped:
+            return mapped
+        tax = DESTINATION_TAXONOMY.get(code)
+        if tax:
+            for candidate in tax.get("names", []):
+                if candidate.isascii():
+                    return candidate
+        return matched_name
+    # Bidirectional EN -> ZH localization when UI locale is Chinese (e.g. "Taipei" -> "台北")
+    if matched_name.isascii():
+        zh_mapped = _TAXONOMY_EN_TO_ZH.get(matched_name.strip().lower())
+        if zh_mapped:
+            return zh_mapped
     return matched_name
+
+
+_PURE_LATIN_ASCII_RE = re.compile(r"^[\x20-\x7E\u00C0-\u024F]+$")
+_MAX_GLOBAL_TOPIC_INPUT_LEN = 500
+
+
+def _extract_ascii_global_topic(clean_text: str) -> str:
+    """Extract Latin/ASCII-only topic tokens for the English global search track, preventing CJK/Thai/emoji/control leakage."""
+    if not clean_text or not isinstance(clean_text, str):
+        return ""
+    stripped = clean_text.strip()[:_MAX_GLOBAL_TOPIC_INPUT_LEN]
+    if not stripped:
+        return ""
+    if _PURE_LATIN_ASCII_RE.fullmatch(stripped) and not _HAS_CJK_RE.search(stripped):
+        return re.sub(r"\s+", " ", stripped).strip()
+    latin_tokens = re.findall(r"[A-Za-z0-9\u00C0-\u024F][A-Za-z0-9\u00C0-\u024F'&.-]{1,32}", stripped)
+    return " ".join(latin_tokens).strip()
+
+
+def _compose_global_query(global_dest: str, topic_text: str, global_terms: str) -> str:
+    """Assemble deduplicated English global_query without repeating destination or leaking non-Latin scripts/emoji."""
+    parts: List[str] = []
+    dest_clean = _extract_ascii_global_topic(global_dest)
+    terms_clean = _extract_ascii_global_topic(global_terms)
+    topic_clean = _extract_ascii_global_topic(topic_text)
+    # Deduplicate destination across global_dest, repeated mentions inside topic_clean, and global_terms
+    if dest_clean:
+        dest_re = re.compile(
+            r"(?<![A-Za-z0-9_\u00C0-\u024F])" + re.escape(dest_clean) + r"(?![A-Za-z0-9_\u00C0-\u024F])",
+            re.IGNORECASE,
+        )
+
+        def _dedupe_first_dest(text: str) -> str:
+            seen_dest = False
+
+            def _keep_first_dest(match: re.Match) -> str:
+                nonlocal seen_dest
+                if not seen_dest:
+                    seen_dest = True
+                    return match.group(0)
+                return ""
+
+            return re.sub(r"\s+", " ", dest_re.sub(_keep_first_dest, text)).strip()
+
+        if topic_clean:
+            topic_clean = _dedupe_first_dest(topic_clean)
+        in_topic = bool(dest_re.search(topic_clean))
+        in_terms = bool(dest_re.search(terms_clean))
+        if in_topic and in_terms:
+            terms_clean = re.sub(r"\s+", " ", dest_re.sub("", terms_clean)).strip()
+        elif in_terms:
+            terms_clean = _dedupe_first_dest(terms_clean)
+        elif not in_topic:
+            parts.append(dest_clean)
+    if topic_clean:
+        parts.append(topic_clean)
+    if terms_clean:
+        parts.append(terms_clean)
+    return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
 
 _TAXONOMY_BROAD_ZH_KEYS = frozenset({
@@ -626,19 +709,27 @@ def generate_dual_queries(
     # 優先從當前查詢與近期對話歷史辨識目的地（涵蓋 190+ 長尾國家），避免過期行程背景反向覆蓋
     dest_info = detect_destination(query, history=history, locale=locale, trip_destination=None)
     dynamic_country: Optional[Tuple[str, str]] = None
+    dest_from_trip_context = False
     if dest_info["code"] == "GLOBAL":
         dynamic_country = detect_global_country_entity(query, history=history, trip_destination=None)
         if not dynamic_country and trip_destination:
             trip_dest_info = detect_destination("", history=None, locale=locale, trip_destination=trip_destination)
             if trip_dest_info["code"] != "GLOBAL":
                 dest_info = trip_dest_info
+                dest_from_trip_context = True
             else:
                 dynamic_country = detect_global_country_entity("", history=None, trip_destination=trip_destination)
+                if dynamic_country:
+                    dest_from_trip_context = True
 
     code = dest_info["code"]
     tax = dest_info.get("taxonomy")
 
     local_reg, global_reg = resolve_destination_regions(code, query)
+
+    is_vague = is_vague_search_query(clean_text)
+    is_exploratory = bool(_EXPLORATORY_QUERY_RE.search(query[:500]) or _EXPLORATORY_QUERY_RE.search(clean_text[:500]))
+    should_append_tail = is_vague or is_exploratory
 
     localized_matched_dest = _localize_taxonomy_dest(dest_info["matched_name"], code, is_en) if code != "GLOBAL" else dest_info["matched_name"]
     metadata = {
@@ -647,21 +738,20 @@ def generate_dual_queries(
         "clean_query": clean_text,
         "local_region": local_reg,
         "global_region": global_reg,
+        "destination_from_trip_context": dest_from_trip_context,
+        "is_exploratory": is_exploratory,
     }
-
-    is_vague = is_vague_search_query(clean_text)
-    is_exploratory = bool(_EXPLORATORY_QUERY_RE.search(query[:500]) or _EXPLORATORY_QUERY_RE.search(clean_text[:500]))
-    should_append_tail = is_vague or is_exploratory
 
     if code != "GLOBAL" and tax:
         matched_dest = localized_matched_dest
+        global_dest = _localize_taxonomy_dest(dest_info["matched_name"], code, True)
         local_terms = "local travel tips" if is_en else tax["local_keywords"]
         global_terms = tax["global_reddit_terms"]
 
         if is_vague:
             latest_word = "latest" if is_en else "最新"
             local_query = f"{matched_dest} {latest_word} {local_terms}".strip()
-            global_query = f"{matched_dest} {global_terms}".strip()
+            global_query = _compose_global_query(global_dest, "", global_terms)
         else:
             # 在地軌：中／英文皆僅於模糊或探索型查詢附加在地論壇尾詞（食べログ/ptt/dcard 等），操作／確認型查詢乾淨 Pass-through
             tail = f" {local_terms}" if should_append_tail else ""
@@ -670,8 +760,8 @@ def generate_dual_queries(
             else:
                 local_query = f"{clean_text}{tail}".strip()
 
-            # 全球軌：注入 Reddit 英文詞彙
-            global_query = f"{matched_dest} {clean_text} {global_terms}".strip()
+            # 全球軌：永遠使用英文目的地並過濾 CJK，避免把全球軌拖回中文新聞區或重複目的地
+            global_query = _compose_global_query(global_dest, clean_text, global_terms)
     else:
         # 🌐 智能全域實體補強：若命中 190+ 國中任一長尾國家（如冰島、埃及、秘魯、紐西蘭、土耳其）
         if dynamic_country:
@@ -695,7 +785,7 @@ def generate_dual_queries(
                     local_query = f"{clean_text}{tail}".strip() if c_zh in clean_text else f"{c_zh} {clean_text}{tail}".strip()
                 metadata["matched_destination"] = c_zh
             # 全球軌動態注入地道英文國名，直接擊中 Reddit 國際旅人版！
-            global_query = f"{c_en} travel reddit recommendations tips hidden gems".strip()
+            global_query = _compose_global_query(c_en, "", "travel reddit recommendations tips hidden gems")
         else:
             # 通用全球目的地：僅在模糊或探索意圖時附加尾詞，操作/確認型查詢乾淨 Pass-through
             if is_en:
@@ -703,7 +793,7 @@ def generate_dual_queries(
                 metadata["matched_destination"] = "Local"
             else:
                 local_query = f"{clean_text} 旅遊 推薦".strip() if should_append_tail else clean_text
-            global_query = f"{clean_text} travel reddit recommendations tips".strip()
+            global_query = _compose_global_query("", clean_text, "travel reddit recommendations tips")
 
     return local_query, global_query, metadata
 

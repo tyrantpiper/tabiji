@@ -88,6 +88,7 @@ from services.model_manager import (
     extract_clean_response_text,
     get_cached_client,
     record_model_error,
+    record_model_success,
     sanitize_config_for_model,
     summarize_response_diagnostics,
     _execute_with_transient_retry,
@@ -1359,6 +1360,7 @@ async def _execute_flash_fallback_task(
                     record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
                     last_error = ValueError(f"{candidate_model} empty output ({diag})")
                     continue
+                record_model_success(candidate_model, api_key=api_key)
                 if await run_in_threadpool(_is_fallback_task_cancelled, supabase, task_id):
                     return
                 aligned_sources = (
@@ -1915,6 +1917,7 @@ async def stream_deep_research(
                     response = task.result()
                     clean_text = _strip_leaked_tracking_marker(extract_clean_response_text(response))
                     if clean_text and clean_text.strip():
+                        record_model_success(candidate_model, api_key=api_key)
                         final_text = clean_text
                         used_engine = candidate_model
                         break

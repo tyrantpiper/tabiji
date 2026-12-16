@@ -71,6 +71,7 @@ blob-report/
 
 backend/migrations/20260308_security_hardening.sql
 *.json
+!/frontend/vercel.json
 !docs/security/**/*.json
 !/.agents/skills/security-sentinel/**/*.json
 # Sentinel 中間產物排除 (避免追蹤臨時 scan findings)

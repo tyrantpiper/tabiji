@@ -242,6 +242,7 @@ export interface AiGenerateParams {
     prompt: string
     user_id?: string
     locale?: string
+    signal?: AbortSignal
 }
 
 export interface StreamProgressEvent {
@@ -371,54 +372,62 @@ export async function consumeTripStream(
     const decoder = new TextDecoder("utf-8")
     let buffer = ""
     let finalResult: unknown = null
+    let streamDone = false
 
-    while (true) {
-        const { done, value } = await reader.read()
-        if (done) {
-            buffer += decoder.decode() // 🛡️ 刷新清空解碼器內殘餘的 UTF-8 位元組
-            break
+    try {
+        while (true) {
+            const { done, value } = await reader.read()
+            if (done) {
+                streamDone = true
+                buffer += decoder.decode() // 🛡️ 刷新清空解碼器內殘餘的 UTF-8 位元組
+                break
+            }
+
+            buffer += decoder.decode(value, { stream: true })
+            const parts = buffer.split("\n\n")
+            buffer = parts.pop() || "" // 保留未完成的尾端碎片
+
+            for (const block of parts) {
+                const trimmed = block.trim()
+                if (!trimmed) continue
+
+                let eventType = "message"
+                let dataStr = ""
+
+                for (const line of trimmed.split("\n")) {
+                    const trimmedLine = line.trim()
+                    if (!trimmedLine || trimmedLine.startsWith(":")) continue // 略過逐行連線探針與心跳註解
+                    if (trimmedLine.startsWith("event:")) {
+                        eventType = trimmedLine.slice(6).trim()
+                    } else if (trimmedLine.startsWith("data:")) {
+                        dataStr = trimmedLine.slice(5).trim()
+                    }
+                }
+
+                if (dataStr) {
+                    try {
+                        const payload = JSON.parse(dataStr)
+                        if (eventType === "progress" && onProgress) {
+                            onProgress(payload)
+                        } else if (eventType === "complete") {
+                            finalResult = payload
+                        } else if (eventType === "error") {
+                            throw Object.assign(
+                                new Error(payload.detail || "AI 行程生成失敗"),
+                                { status: payload.status_code, code: payload.error_code }
+                            )
+                        }
+                    } catch (parseErr) {
+                        if (eventType === "error" || eventType === "complete") {
+                            throw parseErr
+                        }
+                    }
+                }
+            }
         }
-
-        buffer += decoder.decode(value, { stream: true })
-        const parts = buffer.split("\n\n")
-        buffer = parts.pop() || "" // 保留未完成的尾端碎片
-
-        for (const block of parts) {
-            const trimmed = block.trim()
-            if (!trimmed) continue
-
-            let eventType = "message"
-            let dataStr = ""
-
-            for (const line of trimmed.split("\n")) {
-                const trimmedLine = line.trim()
-                if (!trimmedLine || trimmedLine.startsWith(":")) continue // 略過逐行連線探針與心跳註解
-                if (trimmedLine.startsWith("event:")) {
-                    eventType = trimmedLine.slice(6).trim()
-                } else if (trimmedLine.startsWith("data:")) {
-                    dataStr = trimmedLine.slice(5).trim()
-                }
-            }
-
-            if (dataStr) {
-                try {
-                    const payload = JSON.parse(dataStr)
-                    if (eventType === "progress" && onProgress) {
-                        onProgress(payload)
-                    } else if (eventType === "complete") {
-                        finalResult = payload
-                    } else if (eventType === "error") {
-                        throw Object.assign(
-                            new Error(payload.detail || "AI 行程生成失敗"),
-                            { status: payload.status_code, code: payload.error_code }
-                        )
-                    }
-                } catch (parseErr) {
-                    if (eventType === "error" || eventType === "complete") {
-                        throw parseErr
-                    }
-                }
-            }
+    } finally {
+        if (!streamDone) {
+            await reader.cancel().catch(() => {})
         }
     }
 
@@ -925,7 +934,8 @@ export const aiApi = {
         const res = await fetch(API.GENERATE_TRIP, {
             method: "POST",
             headers,
-            body: JSON.stringify({ prompt: params.prompt, locale: params.locale || "zh" })
+            body: JSON.stringify({ prompt: params.prompt, locale: params.locale || "zh" }),
+            signal: params.signal
         })
         if (!res.ok) {
             const errMsg = await extractError(res, "AI 生成失敗")

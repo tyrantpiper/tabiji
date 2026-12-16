@@ -1683,10 +1683,43 @@ class AllModelsFailedError(AIProtocolError):
 # 🚦 Circuit Breaker (多租戶隔離熔斷器與 429 中繼資料解析)
 # ═══════════════════════════════════════════════════════════════
 
-_CIRCUIT_STATE = {}  # {key: {"errors": int, "cooldown_until": float}}
+_CIRCUIT_STATE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # {key: {"errors": int, "cooldown_until": float, "last_error_at": float}}
+MAX_CIRCUIT_STATE_ENTRIES = 2048
+ERROR_DECAY_WINDOW = 300    # 5 分鐘滑動衰減窗：過期孤立錯誤自動歸零，杜絕長存活容器累積誤熔斷
 ERROR_THRESHOLD = 3
 COOLDOWN_PERIOD = 300       # 5 分鐘 (伺服器故障 500/503)
 RATE_LIMIT_COOLDOWN = 12    # 12 秒 (429 速率限制專用短冷卻期，10~15s 區間)
+_CONSECUTIVE_5XX_CIRCUIT_THRESHOLD = 3
+
+
+def __reset_circuit_state_for_testing() -> None:
+    """Explicit test reset hook for module-level circuit breaker state (prevents cross-test leakage)."""
+    _CIRCUIT_STATE.clear()
+
+
+def _trim_circuit_state() -> None:
+    """Enforce bounded LRU size on _CIRCUIT_STATE to prevent unbounded memory growth in long-lived containers."""
+    while len(_CIRCUIT_STATE) > MAX_CIRCUIT_STATE_ENTRIES:
+        _CIRCUIT_STATE.popitem(last=False)
+
+
+def _decay_stale_circuit_entry(state: Dict[str, Any], now: float) -> bool:
+    """Return True if state was expired/decayed and reset to clean zero errors."""
+    if now < state.get("cooldown_until", 0):
+        return False
+    last_err_at = state.get("last_error_at")
+    is_post_cooldown = state.get("errors", 0) >= ERROR_THRESHOLD
+    is_stale_errors = (
+        isinstance(last_err_at, (int, float))
+        and last_err_at > 0
+        and (now - last_err_at) >= ERROR_DECAY_WINDOW
+    )
+    if is_post_cooldown or is_stale_errors:
+        state["errors"] = 0
+        state["cooldown_until"] = 0
+        state["last_error_at"] = 0.0
+        return True
+    return False
 
 
 def parse_429_metadata(err: Union[errors.APIError, Exception]) -> Dict[str, Any]:
@@ -1803,36 +1836,71 @@ def parse_429_metadata(err: Union[errors.APIError, Exception]) -> Dict[str, Any]
     }
 
 
+def _normalize_circuit_api_key(api_key: Optional[str]) -> Optional[str]:
+    if isinstance(api_key, str):
+        cleaned = api_key.strip()
+        return cleaned or None
+    return None
+
+
 def _get_circuit_key(model_name: str, api_key: Optional[str] = None) -> str:
     """以 (hash(api_key), model_name) 為鍵進行多租戶物理隔離，杜絕全域污染"""
-    if api_key:
-        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+    clean_key = _normalize_circuit_api_key(api_key)
+    if clean_key:
+        key_hash = hashlib.sha256(clean_key.encode("utf-8")).hexdigest()[:16]
         return f"{key_hash}:{model_name}"
     return f"global:{model_name}"
 
 
 def is_model_circuit_broken(model_name: str, api_key: Optional[str] = None) -> bool:
-    """檢查模型在特定 API Key 上是否處於熔斷冷卻期"""
-    key = _get_circuit_key(model_name, api_key)
+    """檢查模型在特定 API Key 上是否處於熔斷冷卻期（含冷卻期滿重置與 300s 滑動衰減）"""
+    clean_key = _normalize_circuit_api_key(api_key)
+    key = _get_circuit_key(model_name, clean_key)
+    matched_key = key
     state = _CIRCUIT_STATE.get(key)
-    if not state and api_key:
+    if not state and clean_key:
         # 向後相容檢查無 key 的全域狀態
-        state = _CIRCUIT_STATE.get(model_name) or _CIRCUIT_STATE.get(f"global:{model_name}")
+        if model_name in _CIRCUIT_STATE:
+            matched_key = model_name
+            state = _CIRCUIT_STATE.get(model_name)
+        elif f"global:{model_name}" in _CIRCUIT_STATE:
+            matched_key = f"global:{model_name}"
+            state = _CIRCUIT_STATE.get(matched_key)
     elif not state:
+        matched_key = model_name
         state = _CIRCUIT_STATE.get(model_name)
 
     if not state:
         return False
 
-    if time.time() < state.get("cooldown_until", 0):
+    now = time.time()
+    if now < state.get("cooldown_until", 0):
+        if matched_key in _CIRCUIT_STATE:
+            _CIRCUIT_STATE.move_to_end(matched_key)
         return True
 
-    # 超過冷卻時間，重置狀態 (半開狀態)
-    if state.get("errors", 0) >= ERROR_THRESHOLD:
-        _CIRCUIT_STATE[key] = {"errors": 0, "cooldown_until": 0}
-        if model_name in _CIRCUIT_STATE:
-            _CIRCUIT_STATE[model_name] = {"errors": 0, "cooldown_until": 0}
+    # 超過冷卻時間或累積錯誤逾 300s 滑動衰減窗，立即移除過期紀錄避免佔用 2048 LRU 配額
+    if _decay_stale_circuit_entry(state, now):
+        _CIRCUIT_STATE.pop(matched_key, None)
+        if not clean_key:
+            _CIRCUIT_STATE.pop(key, None)
+            _CIRCUIT_STATE.pop(model_name, None)
+        elif matched_key in (model_name, f"global:{model_name}"):
+            _CIRCUIT_STATE.pop(model_name, None)
+            _CIRCUIT_STATE.pop(f"global:{model_name}", None)
     return False
+
+
+def record_model_success(
+    model_name: str,
+    api_key: Optional[str] = None,
+) -> None:
+    """模型成功回應後立即清零該租戶/模型的累積錯誤計數，杜絕跨小時偶發錯誤堆積。"""
+    clean_key = _normalize_circuit_api_key(api_key)
+    key = _get_circuit_key(model_name, clean_key)
+    _CIRCUIT_STATE.pop(key, None)
+    if not clean_key:
+        _CIRCUIT_STATE.pop(model_name, None)
 
 
 def record_model_error(
@@ -1840,19 +1908,33 @@ def record_model_error(
     api_key: Optional[str] = None,
     is_rate_limit: bool = False
 ):
-    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s）"""
-    key = _get_circuit_key(model_name, api_key)
-    state = _CIRCUIT_STATE.get(key, {"errors": 0, "cooldown_until": 0})
-    state["errors"] += 1
+    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s，含 300s 滑動衰減與有界 LRU）"""
+    clean_key = _normalize_circuit_api_key(api_key)
+    key = _get_circuit_key(model_name, clean_key)
+    now = time.time()
+    existing = _CIRCUIT_STATE.get(key)
+    if existing is None and not clean_key:
+        existing = _CIRCUIT_STATE.get(model_name)
+    if existing is None:
+        state: Dict[str, Any] = {"errors": 0, "cooldown_until": 0, "last_error_at": 0.0}
+    else:
+        state = dict(existing)
+        _decay_stale_circuit_entry(state, now)
+
+    state["errors"] = int(state.get("errors", 0)) + 1
+    state["last_error_at"] = now
 
     cooldown = RATE_LIMIT_COOLDOWN if is_rate_limit else COOLDOWN_PERIOD
     if state["errors"] >= ERROR_THRESHOLD:
-        state["cooldown_until"] = time.time() + cooldown
+        state["cooldown_until"] = now + cooldown
 
     _CIRCUIT_STATE[key] = state
+    _CIRCUIT_STATE.move_to_end(key)
     # 若無 api_key，同步相容舊版直接以 model_name 為 key 之單元測試
-    if not api_key:
+    if not clean_key:
         _CIRCUIT_STATE[model_name] = state
+        _CIRCUIT_STATE.move_to_end(model_name)
+    _trim_circuit_state()
 
 
 def _get_api_error_code(err: Any) -> Optional[int]:
@@ -2086,23 +2168,36 @@ async def _execute_with_transient_retry(
     timeout_sec: float,
     tag: str,
     retry_5xx: bool = True,
+    overall_deadline: Optional[float] = None,
 ):
-    """執行單一模型請求，具備 429 快速重試、可選 5xx 短退避單次重試、及 400 config_unsupported 原地自癒降階重試。"""
+    """執行單一模型請求，具備 429 快速重試、可選 5xx 短退避單次重試、及 400 config_unsupported 原地自癒降階重試（嚴守 overall_deadline 總預算）。"""
     retried_429 = False
     retried_5xx = False
     retried_config = False
     current_config = config
+    last_retryable_error: Optional[Exception] = None
     fast_fail = (timeout_sec <= 3.0) or ("GEOCODE" in str(tag).upper())
 
     while True:
+        attempt_timeout = timeout_sec
+        if overall_deadline is not None:
+            rem = overall_deadline - time.monotonic()
+            if rem <= 0.05:
+                if last_retryable_error is not None:
+                    raise last_retryable_error
+                raise asyncio.TimeoutError(f"[{tag}] overall budget exhausted before retrying {model_name}")
+            attempt_timeout = min(timeout_sec, rem)
         try:
-            return await asyncio.wait_for(invoke_fn(current_config), timeout=timeout_sec)
+            return await asyncio.wait_for(invoke_fn(current_config), timeout=attempt_timeout)
         except _MODEL_API_ERRORS as e:
             code = _get_api_error_code(e)
             kind = classify_api_error(e)
 
             if kind == "config_unsupported" and not retried_config:
+                if overall_deadline is not None and (overall_deadline - time.monotonic()) <= 0.1:
+                    raise
                 retried_config = True
+                last_retryable_error = e
                 logger.warning(f"🛠️ [{tag} 400 Self-Heal] {model_name} config_unsupported ({e}); stripping thinking/schema & retrying once...")
                 current_config = build_degraded_config_on_400(current_config, e)
                 continue
@@ -2112,15 +2207,21 @@ async def _execute_with_transient_retry(
                 retry_delay = meta.get("retry_delay", 0.0)
                 is_daily = meta.get("is_daily", False)
                 if not is_daily and retry_delay <= 1.5:
-                    retried_429 = True
                     sleep_sec = retry_delay if retry_delay > 0.0 else 0.1
+                    if overall_deadline is not None and (overall_deadline - time.monotonic() - sleep_sec) <= 0.1:
+                        raise
+                    retried_429 = True
+                    last_retryable_error = e
                     logger.warning(f"⏳ [{tag} 429 Quick Retry] {model_name} rate limit throttled, waiting {sleep_sec:.2f}s before retry...")
                     await asyncio.sleep(sleep_sec)
                     continue
 
             if retry_5xx and not fast_fail and code in (500, 502, 503, 504) and not retried_5xx:
-                retried_5xx = True
                 sleep_sec = 0.8 + random.uniform(0.05, 0.25)
+                if overall_deadline is not None and (overall_deadline - time.monotonic() - sleep_sec) <= 0.1:
+                    raise
+                retried_5xx = True
+                last_retryable_error = e
                 logger.warning(f"⏳ [{tag} {code} Short Retry] {model_name} transient server error, waiting {sleep_sec:.2f}s before retry...")
                 await asyncio.sleep(sleep_sec)
                 continue
@@ -2196,6 +2297,7 @@ async def call_with_fallback(
                 attempts.append({"model": model_name, "decision": "empty_response", **diag})
                 continue
 
+            record_model_success(model_name, api_key=api_key)
             print(f"✅ {model_name} 成功回應")
             return extracted
 
@@ -2282,6 +2384,7 @@ async def call_verifier(
                 attempts.append({"model": model_name, "decision": "empty_output", "finish_reason": diag["finish_reason"]})
                 continue
 
+            record_model_success(model_name, api_key=api_key)
             return {
                 "verified_data": verified_data,
                 "grounding_metadata": _extract_grounding_metadata(response),
@@ -2312,6 +2415,34 @@ async def call_verifier(
     raise AllModelsFailedError(attempts)
 
 
+def _get_total_extraction_budget(intent_type: str) -> float:
+    """跨模型抽取總時間預算（PLANNING/PARSE_MD=120s、PLANNING_SSE=150s、GEOCODE=2.5s、意圖/改寫=6.0s、其餘=25.0s）。"""
+    override = _TIMEOUT_OVERRIDE_CTX.get()
+    if override == "PLANNING_SSE":
+        return 150.0
+    if isinstance(override, (int, float)) and override > 0:
+        return max(float(override) * 3.0, float(override) + 1.0)
+    if intent_type in ("PLANNING", "PARSE_MD"):
+        return 120.0
+    if intent_type == "GEOCODE":
+        return 2.5
+    if intent_type in ("INTENT_PARSE", "UNIFIED_INTENT_REWRITE", "QUERY_REWRITE"):
+        return 6.0
+    return 25.0
+
+
+async def _safe_aclose_stream_obj(stream_obj: Any) -> None:
+    """Best-effort close of an upstream async generator/stream without masking caller exceptions."""
+    if stream_obj is None:
+        return
+    aclose_fn = getattr(stream_obj, "aclose", None)
+    if callable(aclose_fn):
+        try:
+            await asyncio.wait_for(aclose_fn(), timeout=1.0)
+        except BaseException:
+            pass
+
+
 # ═══════════════════════════════════════════════════════════════
 # 🤖 call_extraction — 統一調度核心 (v21)
 # ═══════════════════════════════════════════════════════════════
@@ -2326,13 +2457,17 @@ async def call_extraction(
     """
     統一的 AI 提取/生成函數 (v21 版)
     
-    具備 Fail-Fast, Capability Gating, 以及實體化 Gemma 備援。
+    具備 Fail-Fast, Capability Gating, 跨模型總時間預算、連續 503 快速熔斷以及實體化 Gemma 備援。
     """
     client = get_cached_client(api_key)
     base_config = get_generation_config(intent_type)
     routing = build_effective_routing(intent_type, routing_strategy, api_key=api_key)
     require_json = intent_type in INTENTS_REQUIRING_JSON
 
+    total_budget = _get_total_extraction_budget(intent_type)
+    overall_deadline = time.monotonic() + total_budget
+    consecutive_5xx = 0
+    executed_models = 0
     attempts = []
 
     for i, model_name in enumerate(routing):
@@ -2358,7 +2493,29 @@ async def call_extraction(
                 attempts.append({"model": model_name, "decision": "skip_intent_not_allowed_for_gemma"})
                 continue
 
+        if consecutive_5xx >= _CONSECUTIVE_5XX_CIRCUIT_THRESHOLD:
+            logger.warning(
+                "⚡ [Extraction 5xx Circuit] %s consecutive upstream 5xx errors (intent=%s); aborting remaining fallback chain",
+                consecutive_5xx,
+                intent_type,
+            )
+            attempts.append({"model": model_name, "decision": "consecutive_5xx_circuit"})
+            break
+
+        remaining_budget = overall_deadline - time.monotonic()
+        if executed_models > 0 and remaining_budget <= 0.05:
+            logger.warning(
+                "⏱️ [Extraction Budget] Total budget %.1fs exhausted (intent=%s); skipping %s",
+                total_budget,
+                intent_type,
+                model_name,
+            )
+            attempts.append({"model": model_name, "decision": "budget_exhausted"})
+            break
+
         timeout_sec = _get_call_timeout(intent_type, model_name=model_name)
+        effective_timeout = min(timeout_sec, max(0.05, remaining_budget))
+        executed_models += 1
         response = None
         text = ""
         try:
@@ -2366,7 +2523,7 @@ async def call_extraction(
             if system_instruction:
                 config.system_instruction = system_instruction
             label = "Primary" if i == 0 else f"Fallback#{i}"
-            print(f"[{label}] {model_name} (intent={intent_type}, timeout={timeout_sec}s)...")
+            print(f"[{label}] {model_name} (intent={intent_type}, timeout={effective_timeout:.2f}s)...")
 
             async def _extract(cfg):
                 return await client.aio.models.generate_content(
@@ -2376,7 +2533,13 @@ async def call_extraction(
                 )
 
             response = await _execute_with_transient_retry(
-                _extract, model_name, config, timeout_sec, f"Extraction:{intent_type}"
+                _extract,
+                model_name,
+                config,
+                effective_timeout,
+                f"Extraction:{intent_type}",
+                retry_5xx=(consecutive_5xx == 0),
+                overall_deadline=overall_deadline,
             )
 
             text = extract_clean_response_text(response)
@@ -2387,6 +2550,7 @@ async def call_extraction(
                     f"(finish_reason={diag['finish_reason']}, parts={diag['parts']}); triggering fallback"
                 )
                 record_model_error(model_name, api_key=api_key, is_rate_limit=False)
+                consecutive_5xx = 0
                 attempts.append({"model": model_name, "decision": "empty_response", **diag})
                 continue
 
@@ -2395,18 +2559,32 @@ async def call_extraction(
                 # 確保 JSON 可解析
                 json.loads(text)
 
+            record_model_success(model_name, api_key=api_key)
             print(f"✅ {model_name} 成功回應")
             return text
 
         except asyncio.TimeoutError:
-            print(f"⏱️ [Extraction Timeout] {model_name} (intent={intent_type}) exceeded {timeout_sec}s; switching fallback without circuit ban")
-            attempts.append({"model": model_name, "decision": "timeout", "timeout": timeout_sec})
+            consecutive_5xx = 0
+            print(f"⏱️ [Extraction Timeout] {model_name} (intent={intent_type}) exceeded {effective_timeout:.2f}s; switching fallback without circuit ban")
+            attempts.append({"model": model_name, "decision": "timeout", "timeout": effective_timeout})
             continue
         except _MODEL_API_ERRORS as e:
             kind = classify_api_error(e)
             err_code = _get_api_error_code(e)
             err_msg = getattr(e, "message", None) or str(e)
             is_429 = (err_code == 429)
+            logger.warning(
+                "⚠️ [Extraction APIError] %s (intent=%s, code=%s, kind=%s): %s",
+                model_name,
+                intent_type,
+                err_code,
+                kind,
+                str(err_msg)[:200],
+            )
+            if err_code in (500, 502, 503, 504):
+                consecutive_5xx += 1
+            else:
+                consecutive_5xx = 0
             if kind not in ("auth_fail", "bad_request"):
                 record_model_error(model_name, api_key=api_key, is_rate_limit=is_429)
             attempts.append({"model": model_name, "decision": kind, "code": err_code})
@@ -2421,6 +2599,7 @@ async def call_extraction(
             continue
 
         except json.JSONDecodeError as e:
+            consecutive_5xx = 0
             diag = summarize_response_diagnostics(response)
             snippet = (text or "")[:160].replace("\n", "\\n")
             print(
@@ -2430,6 +2609,7 @@ async def call_extraction(
             attempts.append({"model": model_name, "decision": "json_parse_fail", "finish_reason": diag["finish_reason"]})
             continue
         except Exception as e:
+            consecutive_5xx = 0
             print(f"⚠️ [Extraction Error] {model_name} (intent={intent_type}) {type(e).__name__}: {e}")
             attempts.append({"model": model_name, "decision": "exception", "msg": str(e)})
             continue
@@ -2450,7 +2630,7 @@ async def call_extraction_stream(
 ) -> str:
     """
     串流版統一 AI 提取/生成函數：即時回傳思考與輸出字元進度，具備 Multi-Model Fallback、
-    asyncio.timeout 防護、thought-only 拒絕與 JSON 完整性驗證。
+    跨模型總時間預算、連續 503 快速熔斷、asyncio.timeout 防護、stream_obj.aclose()、thought-only 拒絕與 JSON 完整性驗證。
     """
     client = get_cached_client(api_key)
     base_config = get_generation_config(intent_type)
@@ -2464,6 +2644,10 @@ async def call_extraction_stream(
         if inspect.isawaitable(res):
             await res
 
+    total_budget = _get_total_extraction_budget(intent_type)
+    overall_deadline = time.monotonic() + total_budget
+    consecutive_5xx = 0
+    executed_models = 0
     attempts: List[Dict[str, Any]] = []
     last_failed_model: Optional[str] = None
 
@@ -2484,83 +2668,142 @@ async def call_extraction_stream(
                 attempts.append({"model": model_name, "decision": "skip_intent_not_allowed_for_gemma"})
                 continue
 
+        if consecutive_5xx >= _CONSECUTIVE_5XX_CIRCUIT_THRESHOLD:
+            logger.warning(
+                "⚡ [ExtractionStream 5xx Circuit] %s consecutive upstream 5xx errors (intent=%s); aborting remaining fallback chain",
+                consecutive_5xx,
+                intent_type,
+            )
+            attempts.append({"model": model_name, "decision": "consecutive_5xx_circuit"})
+            break
+
+        remaining_budget = overall_deadline - time.monotonic()
+        if executed_models > 0 and remaining_budget <= 0.05:
+            logger.warning(
+                "⏱️ [ExtractionStream Budget] Total budget %.1fs exhausted (intent=%s); skipping %s",
+                total_budget,
+                intent_type,
+                model_name,
+            )
+            attempts.append({"model": model_name, "decision": "budget_exhausted"})
+            break
+
         if last_failed_model is not None:
             await _emit(on_model_fallback, last_failed_model, model_name)
 
         timeout_sec = _get_call_timeout(intent_type, model_name=model_name)
+        effective_timeout = min(timeout_sec, max(0.05, remaining_budget))
+        executed_models += 1
         config = sanitize_config_for_model(base_config, model_name, intent_type, explicit_grounding=False)
         if system_instruction:
             config.system_instruction = system_instruction
 
         label = "Primary" if i == 0 else f"Fallback#{i}"
-        print(f"[{label}-Stream] {model_name} (intent={intent_type}, timeout={timeout_sec}s)...")
+        print(f"[{label}-Stream] {model_name} (intent={intent_type}, timeout={effective_timeout:.2f}s)...")
 
+        pending_retry_kind: Optional[str] = None
+        pending_retry_code: Optional[int] = None
         for retry_idx in range(2):
             chunks: List[str] = []
             thought_steps = 0
             output_chars = 0
             last_chunk = None
+            stream_obj = None
+            if retry_idx > 0:
+                rem_retry = overall_deadline - time.monotonic()
+                if rem_retry <= 0.05:
+                    if pending_retry_kind is not None:
+                        if pending_retry_code in (500, 502, 503, 504):
+                            consecutive_5xx += 1
+                        else:
+                            consecutive_5xx = 0
+                        if pending_retry_kind != "config_unsupported":
+                            record_model_error(
+                                model_name,
+                                api_key=api_key,
+                                is_rate_limit=(pending_retry_code == 429),
+                            )
+                        attempts.append({
+                            "model": model_name,
+                            "decision": pending_retry_kind,
+                            "code": pending_retry_code,
+                        })
+                    attempts.append({"model": model_name, "decision": "budget_exhausted_before_retry"})
+                    last_failed_model = model_name
+                    break
+                attempt_timeout = min(effective_timeout, rem_retry)
+            else:
+                attempt_timeout = effective_timeout
 
             try:
-                async with asyncio.timeout(timeout_sec):
-                    if hasattr(client.aio.models, "generate_content_stream"):
-                        stream_obj = client.aio.models.generate_content_stream(
-                            model=model_name,
-                            contents=prompt,
-                            config=config,
-                        )
-                        if inspect.isawaitable(stream_obj):
-                            stream_obj = await stream_obj
-
-                        async for chunk in stream_obj:
-                            last_chunk = chunk
-                            extracted_from_parts = False
-                            candidates = getattr(chunk, "candidates", None)
-                            if candidates and len(candidates) > 0:
-                                content = getattr(candidates[0], "content", None)
-                                parts = getattr(content, "parts", None) or []
-                                if parts:
-                                    extracted_from_parts = True
-                                    for part in parts:
-                                        if getattr(part, "thought", False):
-                                            thought_steps += 1
-                                            await _emit(on_thought, thought_steps)
-                                        else:
-                                            part_text = getattr(part, "text", None)
-                                            if isinstance(part_text, str) and part_text:
-                                                chunks.append(part_text)
-                                                output_chars += len(part_text)
-                                                await _emit(on_chunk, output_chars)
-                                                if on_text_progress is not None:
-                                                    await _emit(on_text_progress, "".join(chunks), output_chars)
-
-                            if not extracted_from_parts:
-                                fallback_text = extract_clean_response_text(chunk)
-                                if fallback_text:
-                                    chunks.append(fallback_text)
-                                    output_chars += len(fallback_text)
-                                    await _emit(on_chunk, output_chars)
-                                    if on_text_progress is not None:
-                                        await _emit(on_text_progress, "".join(chunks), output_chars)
-                    else:
-                        # Fallback cleanly if SDK client only provides non-streaming generate_content
-                        async def _non_stream(cfg):
-                            return await client.aio.models.generate_content(
+                try:
+                    async with asyncio.timeout(attempt_timeout):
+                        if hasattr(client.aio.models, "generate_content_stream"):
+                            stream_obj = client.aio.models.generate_content_stream(
                                 model=model_name,
                                 contents=prompt,
-                                config=cfg,
+                                config=config,
                             )
+                            if inspect.isawaitable(stream_obj):
+                                stream_obj = await stream_obj
 
-                        last_chunk = await _execute_with_transient_retry(
-                            _non_stream, model_name, config, timeout_sec, "ExtractionStreamFallback"
-                        )
-                        fallback_text = extract_clean_response_text(last_chunk)
-                        if fallback_text:
-                            chunks.append(fallback_text)
-                            output_chars += len(fallback_text)
-                            await _emit(on_chunk, output_chars)
-                            if on_text_progress is not None:
-                                await _emit(on_text_progress, "".join(chunks), output_chars)
+                            async for chunk in stream_obj:
+                                last_chunk = chunk
+                                extracted_from_parts = False
+                                candidates = getattr(chunk, "candidates", None)
+                                if candidates and len(candidates) > 0:
+                                    content = getattr(candidates[0], "content", None)
+                                    parts = getattr(content, "parts", None) or []
+                                    if parts:
+                                        extracted_from_parts = True
+                                        for part in parts:
+                                            if getattr(part, "thought", False):
+                                                thought_steps += 1
+                                                await _emit(on_thought, thought_steps)
+                                            else:
+                                                part_text = getattr(part, "text", None)
+                                                if isinstance(part_text, str) and part_text:
+                                                    chunks.append(part_text)
+                                                    output_chars += len(part_text)
+                                                    await _emit(on_chunk, output_chars)
+                                                    if on_text_progress is not None:
+                                                        await _emit(on_text_progress, "".join(chunks), output_chars)
+
+                                if not extracted_from_parts:
+                                    fallback_text = extract_clean_response_text(chunk)
+                                    if fallback_text:
+                                        chunks.append(fallback_text)
+                                        output_chars += len(fallback_text)
+                                        await _emit(on_chunk, output_chars)
+                                        if on_text_progress is not None:
+                                            await _emit(on_text_progress, "".join(chunks), output_chars)
+                        else:
+                            # Fallback cleanly if SDK client only provides non-streaming generate_content
+                            async def _non_stream(cfg):
+                                return await client.aio.models.generate_content(
+                                    model=model_name,
+                                    contents=prompt,
+                                    config=cfg,
+                                )
+
+                            last_chunk = await _execute_with_transient_retry(
+                                _non_stream,
+                                model_name,
+                                config,
+                                attempt_timeout,
+                                "ExtractionStreamFallback",
+                                retry_5xx=(consecutive_5xx == 0),
+                                overall_deadline=overall_deadline,
+                            )
+                            fallback_text = extract_clean_response_text(last_chunk)
+                            if fallback_text:
+                                chunks.append(fallback_text)
+                                output_chars += len(fallback_text)
+                                await _emit(on_chunk, output_chars)
+                                if on_text_progress is not None:
+                                    await _emit(on_text_progress, "".join(chunks), output_chars)
+                finally:
+                    await _safe_aclose_stream_obj(stream_obj)
 
                 text = "".join(chunks)
                 if not text or not text.strip():
@@ -2570,6 +2813,7 @@ async def call_extraction_stream(
                         f"returned empty visible text (finish_reason={diag['finish_reason']}, parts={diag['parts']}); triggering fallback"
                     )
                     record_model_error(model_name, api_key=api_key, is_rate_limit=False)
+                    consecutive_5xx = 0
                     attempts.append({"model": model_name, "decision": "empty_response", **diag})
                     last_failed_model = model_name
                     break
@@ -2578,12 +2822,14 @@ async def call_extraction_stream(
                     text = _clean_json_text(text)
                     json.loads(text)
 
+                record_model_success(model_name, api_key=api_key)
                 print(f"✅ {model_name} 串流生成完成 ({len(text)} chars)")
                 return text
 
             except asyncio.TimeoutError:
-                print(f"⏱️ [ExtractionStream Timeout] {model_name} (intent={intent_type}) exceeded {timeout_sec}s; switching fallback")
-                attempts.append({"model": model_name, "decision": "timeout", "timeout": timeout_sec})
+                consecutive_5xx = 0
+                print(f"⏱️ [ExtractionStream Timeout] {model_name} (intent={intent_type}) exceeded {attempt_timeout:.2f}s; switching fallback")
+                attempts.append({"model": model_name, "decision": "timeout", "timeout": attempt_timeout})
                 last_failed_model = model_name
                 break
             except _MODEL_API_ERRORS as e:
@@ -2594,23 +2840,44 @@ async def call_extraction_stream(
                     f"⚠️ [ExtractionStream APIError] {model_name} (intent={intent_type}, "
                     f"code={err_code}, kind={kind}, retry={retry_idx}, chars={output_chars}): {str(err_msg)[:200]}"
                 )
+                logger.warning(
+                    "⚠️ [ExtractionStream APIError] %s (intent=%s, code=%s, kind=%s, retry=%s, chars=%s): %s",
+                    model_name,
+                    intent_type,
+                    err_code,
+                    kind,
+                    retry_idx,
+                    output_chars,
+                    str(err_msg)[:200],
+                )
                 if kind == "auth_fail":
                     raise NonRetryableAuthError(f"Auth Failed: {err_msg}") from e
                 if kind == "bad_request":
                     raise NonRetryableRequestError(f"Bad Request: {err_msg}")
-                if kind == "config_unsupported" and retry_idx == 0 and output_chars == 0:
+                if kind == "config_unsupported" and retry_idx == 0 and output_chars == 0 and (overall_deadline - time.monotonic()) > 0.1:
+                    pending_retry_kind = kind
+                    pending_retry_code = err_code
                     config = build_degraded_config_on_400(config, e)
                     continue
-                if output_chars == 0 and retry_idx == 0 and err_code in (429, 500, 502, 503, 504):
-                    await asyncio.sleep(0.15 + random.uniform(0.01, 0.05))
-                    continue
+                if output_chars == 0 and retry_idx == 0 and (err_code == 429 or (err_code in (500, 502, 503, 504) and consecutive_5xx == 0)):
+                    retry_sleep = 0.15 + random.uniform(0.01, 0.05)
+                    if (overall_deadline - time.monotonic() - retry_sleep) > 0.1:
+                        pending_retry_kind = kind
+                        pending_retry_code = err_code
+                        await asyncio.sleep(retry_sleep)
+                        continue
+                if err_code in (500, 502, 503, 504):
+                    consecutive_5xx += 1
+                else:
+                    consecutive_5xx = 0
                 record_model_error(model_name, api_key=api_key, is_rate_limit=(err_code == 429))
                 attempts.append({"model": model_name, "decision": kind, "code": err_code})
-                if err_code == 429:
+                if err_code == 429 and (overall_deadline - time.monotonic()) > 0.25:
                     await asyncio.sleep(0.15 + random.uniform(0.01, 0.05))
                 last_failed_model = model_name
                 break
             except json.JSONDecodeError as e:
+                consecutive_5xx = 0
                 diag = summarize_response_diagnostics(last_chunk)
                 snippet = ("".join(chunks))[:160].replace("\n", "\\n")
                 print(
@@ -2621,6 +2888,7 @@ async def call_extraction_stream(
                 last_failed_model = model_name
                 break
             except Exception as e:
+                consecutive_5xx = 0
                 print(f"⚠️ [ExtractionStream Error] {model_name} (intent={intent_type}) {type(e).__name__}: {e}")
                 attempts.append({"model": model_name, "decision": "exception", "msg": str(e)})
                 last_failed_model = model_name

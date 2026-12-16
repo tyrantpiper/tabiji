@@ -971,40 +971,97 @@ async def get_trip_by_id(
     """
     try:
         _guard_resource_id(supabase, trip_id, allow_creator_bypass=True, not_found_detail="Trip not found")
-        def _fetch_trip_detail():
-            # 1. 查詢指定的行程
-            trip_res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
-            
-            if not trip_res.data or len(trip_res.data) == 0:
-                print(f"ℹ️ [Trips] Trip {trip_id} not found for user {user_id}. Returning 404 for client self-healing.")
-                raise HTTPException(status_code=404, detail="Trip not found")
-                
-            trip_row = trip_res.data[0]
-            
+
+        def _maybe_automigrate_public_id(trip_row: dict) -> None:
             # 🆕 Auto-Migration: If public_id is missing, generate and save it
             if not trip_row.get("public_id"):
-                # generate_public_id is now at top level
                 new_public_id = generate_public_id()
                 try:
-                    # 僅在此處嘗試更新，若 column 不存在會失敗但會被 catch
                     supabase.table("itineraries").update({"public_id": new_public_id}).eq("id", trip_id).execute()
                     trip_row["public_id"] = new_public_id
                     print(f"🪄 Auto-Migrated Legacy Trip: Generated public_id={new_public_id}")
                 except Exception as e:
                     print(f"⚠️ Failed to auto-migrate public_id: {e} (Maybe column missing?)")
 
+        def _fetch_trip_detail():
+            # ⚡ Wave 2 (PERF-1): Single-RTT authorized Postgres RPC fast-path (eliminates 3x cross-ocean queries)
+            clean_tid = str(trip_id or "").strip()
+            clean_uid = str(user_id or "").strip()
+            if _can_use_atomic_rpc(supabase) and UUID_V4_REGEX.fullmatch(clean_tid):
+                try:
+                    rpc_res = supabase.rpc(
+                        "get_trip_detail_authorized",
+                        {"p_trip_id": clean_tid, "p_user_id": clean_uid},
+                    ).execute()
+                    raw_rpc = getattr(rpc_res, "data", None)
+                    payload = (
+                        raw_rpc[0]
+                        if isinstance(raw_rpc, list) and raw_rpc and isinstance(raw_rpc[0], dict)
+                        else (raw_rpc if isinstance(raw_rpc, dict) else None)
+                    )
+                    rpc_status = payload.get("status") if isinstance(payload, dict) else None
+                    if rpc_status == "not_found":
+                        raise HTTPException(status_code=404, detail="Trip not found")
+                    if rpc_status == "forbidden":
+                        raise HTTPException(status_code=403, detail="您不是此行程的成員，無法存取詳細資訊")
+                    if rpc_status == "ok" and isinstance(payload.get("trip"), dict):
+                        trip_row = dict(payload["trip"])
+                        member_rows = payload.get("members") if isinstance(payload.get("members"), list) else []
+                        item_rows = payload.get("items") if isinstance(payload.get("items"), list) else []
+                        trip_created_by = str(trip_row.get("created_by") or "").strip()
+                        # 🛡️ Zero-RTT Defense-in-Depth BOLA parity check (guards against SQL RPC drift & empty/null uid)
+                        owner_flag = (clean_uid != "" and clean_uid == trip_created_by)
+                        member_flag = owner_flag or (
+                            clean_uid != ""
+                            and any(
+                                str(m.get("user_id") or "").strip() == clean_uid
+                                for m in member_rows
+                                if isinstance(m, dict)
+                            )
+                        )
+                        if not member_flag:
+                            raise HTTPException(status_code=403, detail="您不是此行程的成員，無法存取詳細資訊")
+                        _maybe_automigrate_public_id(trip_row)
+                        items_box = type("_RpcItemsResult", (), {"data": item_rows})()
+                        return trip_row, member_rows, trip_created_by, member_flag, items_box
+                except HTTPException:
+                    raise
+                except Exception as rpc_exc:
+                    pg_code = _extract_pg_error_code(rpc_exc)
+                    if pg_code == "PGRST202" or "Could not find the function" in str(rpc_exc):
+                        print("⚠️ [AtomicRPC] get_trip_detail_authorized unavailable (PGRST202); falling back to 3-query path")
+                    else:
+                        print(f"⚠️ [AtomicRPC] get_trip_detail_authorized fallback ({type(rpc_exc).__name__}); using 3-query path")
+
+            # 1. 查詢指定的行程 (Safe fallback when RPC not yet deployed / mock client)
+            trip_res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
+            
+            if not trip_res.data or len(trip_res.data) == 0:
+                print(f"ℹ️ [Trips] Trip {trip_id} not found for user {clean_uid}. Returning 404 for client self-healing.")
+                raise HTTPException(status_code=404, detail="Trip not found")
+                
+            trip_row = trip_res.data[0]
+
             # 🆕 取得所有成員 (整合查詢：一次性抓取全員包含記錄主鍵 id，並在記憶體完成「成員 + 創立者」雙重核驗)
             all_members_res = supabase.table("trip_members").select("id, user_id, user_name, user_avatar").eq("itinerary_id", trip_id).execute()
             member_rows = all_members_res.data or []
-            trip_created_by = str(trip_row.get("created_by") or "")
+            trip_created_by = str(trip_row.get("created_by") or "").strip()
             
-            owner_flag = (user_id == trip_created_by)
-            member_flag = owner_flag or any(str(m.get("user_id") or "") == user_id for m in member_rows)
-            print(f"🔍 [Trips] user_id={user_id}, is_creator={owner_flag}, is_member={member_flag}")
+            owner_flag = (clean_uid != "" and clean_uid == trip_created_by)
+            member_flag = owner_flag or (
+                clean_uid != ""
+                and any(
+                    str(m.get("user_id") or "").strip() == clean_uid
+                    for m in member_rows
+                    if isinstance(m, dict)
+                )
+            )
+            print(f"🔍 [Trips] user_id={clean_uid}, is_creator={owner_flag}, is_member={member_flag}")
             
-            # 🛡️ BOLA 物件授權防衛：非成員一律嚴格 403 阻斷，陌生人絕不可窺探整趟行程
+            # 🛡️ BOLA 物件授權防衛：非成員一律嚴格 403 阻斷，陌生人絕不可窺探整趟行程或觸發 public_id 寫入
             if not member_flag:
                 raise HTTPException(status_code=403, detail="您不是此行程的成員，無法存取詳細資訊")
+            _maybe_automigrate_public_id(trip_row)
             
             # 2. 抓該行程的所有細項 (按 time_slot 排序，確保符合時間軸)
             items_result = supabase.table("itinerary_items").select("*").eq("itinerary_id", trip_row["id"]).order("day_number").order("time_slot").order("sort_order").execute()

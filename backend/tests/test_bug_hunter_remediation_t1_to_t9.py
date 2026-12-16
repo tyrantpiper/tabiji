@@ -500,6 +500,7 @@ def test_t7_users_profile_uses_limit_1_for_legacy_fallback(clean_overrides):
     mock_sb = MagicMock()
     mock_sb.table.side_effect = lambda name: users_tbl if name == "users" else itin_tbl
 
+    app.dependency_overrides[get_verified_user] = lambda: uid
     app.dependency_overrides[get_supabase] = lambda: mock_sb
     client = TestClient(app)
 

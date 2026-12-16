@@ -64,6 +64,7 @@ _COMPACT_JWS_RE = re.compile(r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\Z
 _MAX_COMPACT_JWS_LENGTH = 16384
 _MAX_JWT_JSON_DEPTH = 32
 _LOCAL_JWT_ISSUERS = frozenset({"tabiji-core", "tabiji-oauth-code"})
+_AUTH_401_HEADERS = {"Cache-Control": "no-store"}
 
 
 def _b64url_decode_segment(segment: str) -> Optional[bytes]:
@@ -247,7 +248,11 @@ async def get_verified_user(
         request = None
 
     if not auth_header or not isinstance(auth_header, str) or not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or invalid authentication token")
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid authentication token",
+            headers=_AUTH_401_HEADERS,
+        )
 
     token = auth_header[7:].rstrip(" \t")
     # 🛡️ 快速排除非三段式 RFC 7515 Compact JWS（如 tbj_rec_* 恢復碼、UUID、空區段、尾端夾帶字元、非 base64url/代理字元、超長 token），避免白打 Supabase Auth 403 bad_jwt
@@ -257,13 +262,21 @@ async def get_verified_user(
         or token.count(".") != 2
         or not _COMPACT_JWS_RE.match(token)
     ):
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers=_AUTH_401_HEADERS,
+        )
     # 🛡️ 跨 Python 版本（含 3.14 放寬 C-stack 遞迴限制）之 O(n) JSON 巢狀深度守衛，避免深層陣列/物件消耗 GC 並穿透至 Supabase Auth
     header_seg, payload_seg, _ = token.split(".", 2)
     for _seg in (header_seg, payload_seg):
         _raw = _b64url_decode_segment(_seg)
         if _raw is not None and _json_nesting_exceeds(_raw):
-            raise HTTPException(status_code=401, detail="Invalid or expired token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired token",
+                headers=_AUTH_401_HEADERS,
+            )
     secret = get_session_secret()
 
     # 1. 本地高速記憶體驗證 (0.05ms)
@@ -281,7 +294,11 @@ async def get_verified_user(
         if token_type == "device_session" and UUID_V4_REGEX.match(sub):
             return sub
     except RecursionError:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers=_AUTH_401_HEADERS,
+        )
     except jwt.PyJWTError:
         pass
 
@@ -299,11 +316,19 @@ async def get_verified_user(
         if token_type in ["device_session", "session", "mcp_session"] and UUID_V4_REGEX.match(sub):
             return sub
         if not payload.get("iss") or payload.get("iss") in _LOCAL_JWT_ISSUERS:
-            raise HTTPException(status_code=401, detail="Invalid or expired token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired token",
+                headers=_AUTH_401_HEADERS,
+            )
     except HTTPException:
         raise
     except RecursionError:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers=_AUTH_401_HEADERS,
+        )
     except jwt.PyJWTError:
         pass
 
@@ -314,17 +339,29 @@ async def get_verified_user(
         unverified_header = jwt.get_unverified_header(token)
         alg = unverified_header.get("alg") if isinstance(unverified_header, dict) else None
         if not isinstance(alg, str) or not alg.strip() or alg.strip().lower() == "none":
-            raise HTTPException(status_code=401, detail="Invalid or expired token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired token",
+                headers=_AUTH_401_HEADERS,
+            )
         unverified_payload = jwt.decode(
             token,
             options={"verify_signature": False, "verify_exp": False}
         )
         if not isinstance(unverified_payload, dict) or unverified_payload.get("iss") in _LOCAL_JWT_ISSUERS:
-            raise HTTPException(status_code=401, detail="Invalid or expired token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired token",
+                headers=_AUTH_401_HEADERS,
+            )
     except HTTPException:
         raise
     except (jwt.PyJWTError, RecursionError):
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers=_AUTH_401_HEADERS,
+        )
 
     try:
         supabase: Optional[Client] = get_supabase(request)
@@ -335,4 +372,8 @@ async def get_verified_user(
     except Exception:
         pass
 
-    raise HTTPException(status_code=401, detail="Invalid or expired token")
+    raise HTTPException(
+        status_code=401,
+        detail="Invalid or expired token",
+        headers=_AUTH_401_HEADERS,
+    )

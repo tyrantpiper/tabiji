@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -134,6 +134,7 @@ export function CreateTripModal({
     const [aiPrompt, setAiPrompt] = useState("")
     const [isAiLoading, setIsAiLoading] = useState(false)
     const [aiProgress, setAiProgress] = useState<string | null>(null)
+    const aiGenerateAbortRef = useRef<AbortController | null>(null)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const [aiResult, setAiResult] = useState<any | null>(null)
     const [aiCoverImage, setAiCoverImage] = useState<string>("")
@@ -160,6 +161,23 @@ export function CreateTripModal({
             setAiPrompt(initialPrompt.trim())
         }
     }, [isOpen, initialPrompt])
+
+    // 🛡️ 關閉視窗或卸載時主動中止進行中的 AI 行程生成串流，阻斷後端孤兒算力空轉
+    useEffect(() => {
+        if (!isOpen && aiGenerateAbortRef.current) {
+            aiGenerateAbortRef.current.abort()
+            aiGenerateAbortRef.current = null
+        }
+    }, [isOpen])
+
+    useEffect(() => {
+        return () => {
+            if (aiGenerateAbortRef.current) {
+                aiGenerateAbortRef.current.abort()
+                aiGenerateAbortRef.current = null
+            }
+        }
+    }, [])
 
     // 🆕 跨模組監聽：接收 ChatWidget 傳送之 AI 行程結構
     useEffect(() => {
@@ -227,6 +245,12 @@ export function CreateTripModal({
         setAiProgress(t('ai_generating_step'))
         const activeUserId = localStorage.getItem("user_uuid") || userId
 
+        if (aiGenerateAbortRef.current) {
+            aiGenerateAbortRef.current.abort()
+        }
+        const controller = new AbortController()
+        aiGenerateAbortRef.current = controller
+
         try {
             let response: unknown
             try {
@@ -234,12 +258,19 @@ export function CreateTripModal({
                     prompt: promptToSend,
                     user_id: activeUserId,
                     locale: lang,
+                    signal: controller.signal,
                     onProgress: (p) => {
-                        setAiProgress(`${p.message} (${p.percent}%)`)
+                        if (!controller.signal.aborted) {
+                            setAiProgress(`${p.message} (${p.percent}%)`)
+                        }
                     }
                 })
             } catch (streamErr) {
-                const errObj = streamErr as { status?: number; code?: string } | null
+                const errObj = streamErr as { name?: string; status?: number; code?: string } | null
+                // 🛡️ Mantis Block G 負向控制：使用者主動關閉／中止串流（AbortError）絕不可落入同步重跑
+                if (controller.signal.aborted || errObj?.name === "AbortError") {
+                    return
+                }
                 if (
                     errObj?.status === 401 ||
                     errObj?.status === 400 ||
@@ -252,9 +283,11 @@ export function CreateTripModal({
                 response = await aiApi.generateTrip({
                     prompt: promptToSend,
                     user_id: activeUserId,
-                    locale: lang
+                    locale: lang,
+                    signal: controller.signal
                 })
             }
+            if (controller.signal.aborted) return
             setAiProgress(t('ai_geocoding_step'))
 
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -270,13 +303,23 @@ export function CreateTripModal({
             haptic.success()
             toast.success(t('tv_ai_generated', { count: String(itineraryData.items?.length || 0) }))
         } catch (error) {
+            const errObj = error as { name?: string } | null
+            if (controller.signal.aborted || errObj?.name === "AbortError") {
+                return
+            }
             haptic.error()
             const msg = error instanceof Error ? error.message : "生成失敗"
             toast.error(`生成失敗: ${msg}`)
             setAiResult(null)
         } finally {
-            setIsAiLoading(false)
-            setAiProgress(null)
+            const isCurrent = aiGenerateAbortRef.current === controller
+            if (isCurrent) {
+                aiGenerateAbortRef.current = null
+            }
+            if (isCurrent || aiGenerateAbortRef.current === null) {
+                setIsAiLoading(false)
+                setAiProgress(null)
+            }
         }
     }
 

@@ -155,7 +155,7 @@ export function useTripDetail(
             revalidateOnFocus: false,
             revalidateOnMount: true,
             refreshInterval, // 🆕 Hyper-Heuristics Injection
-            dedupingInterval: 2000, // Prevent spam
+            dedupingInterval: 8000, // Prevent cold-start + 3.5s preheat + slow mobile chunk-load duplicate fetches
             onSuccess: (freshData) => {
                 // ⚡ 雲端獲取最新資料後，同步更新 L1 記憶體與 L2 IndexedDB
                 if (safeTripId && freshData) {
@@ -186,18 +186,8 @@ export function useTripDetail(
         }
     }, [safeTripId, data, mutate])
 
-            // 🔧 FIX: 當 userId 從 Zustand hydration 準備好後，依模組級雙鍵跨元件去重 (避免多實例重複觸發)
-    useEffect(() => {
-        if (safeUserId && safeTripId && mutate) {
-            const dedupeKey = `${safeTripId}:${safeUserId}`
-            const now = Date.now()
-            const lastAt = lastTripDetailMutateMap.get(dedupeKey) ?? 0
-            if (now - lastAt > 2000) {
-                lastTripDetailMutateMap.set(dedupeKey, now)
-                mutate()
-            }
-        }
-    }, [safeUserId, safeTripId, mutate])
+    // ⚡ Wave 2 (PERF-1): swrKey 已內嵌 [safeTripId, safeUserId] 且 revalidateOnMount: true 會於
+    // hydration 完成或 key 變更時自動觸發單次抓取，移除重複無條件 mutate() 以杜絕繞過 SWR 去重窗。
 
     return {
         trip: data,

@@ -21,15 +21,33 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 _ORJSON_IMPORT_RE = re.compile(r"^\s*(?:import\s+orjson\b|from\s+orjson\b)", re.MULTILINE)
 
 
+def _assert_min_package_version(req_lines: list[str], package_name: str, min_version: tuple[int, ...]) -> None:
+    """Assert requirements.txt specifies a semantic floor >= min_version (allows Dependabot upgrades, blocks downgrades)."""
+    pattern = re.compile(rf"^{re.escape(package_name)}(?:\[[^\]]+\])?\s*(?:>=|==)\s*(\d+(?:\.\d+)*)\b", re.IGNORECASE)
+    for line in req_lines:
+        m = pattern.match(line.strip())
+        if m:
+            parsed = tuple(int(part) for part in m.group(1).split("."))
+            # Pad tuples to equal length for safe comparison
+            max_len = max(len(parsed), len(min_version))
+            padded_parsed = parsed + (0,) * (max_len - len(parsed))
+            padded_min = min_version + (0,) * (max_len - len(min_version))
+            assert padded_parsed >= padded_min, (
+                f"{package_name} floor {m.group(1)} is below required security minimum {'.'.join(map(str, min_version))}"
+            )
+            return
+    raise AssertionError(f"{package_name} with version floor >= {'.'.join(map(str, min_version))} missing from requirements.txt")
+
+
 def test_requirements_and_dockerfile_exclude_orjson_and_pin_security_floors():
     req_text = (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8")
     req_lines = [line.strip() for line in req_text.splitlines() if line.strip() and not line.strip().startswith("#")]
     assert not any(re.match(r"^orjson\b", line, re.IGNORECASE) for line in req_lines), (
         "orjson must not appear in backend/requirements.txt"
     )
-    assert "google-genai>=3.7.0" in req_lines
-    assert "rapidfuzz>=3.14.7" in req_lines
-    assert "cryptography>=51.0.1" in req_lines
+    _assert_min_package_version(req_lines, "google-genai", (3, 7, 0))
+    _assert_min_package_version(req_lines, "rapidfuzz", (3, 14, 7))
+    _assert_min_package_version(req_lines, "cryptography", (51, 0, 1))
 
     dockerfile_text = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
     assert "orjson" not in dockerfile_text.lower()

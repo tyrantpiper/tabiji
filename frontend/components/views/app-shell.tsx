@@ -145,14 +145,13 @@ export function AppShell() {
         }
     }, [handleTabChange])
 
-    // 🕵️‍♂️ [Stealth Preheat] 隱形預熱機制 (Idle-Until-Urgent)
+    // 🕵️‍♂️ [Stealth Preheat] 隱形預熱機制 (Idle-Until-Urgent；3.5s 錯開首幀並落於 SWR 8s 去重窗內)
     useEffect(() => {
+        if (shouldPreheat) return
         const preheatTimer = setTimeout(() => {
-            if (!shouldPreheat) {
-                setShouldPreheat(true)
-                debugLog("🚀 [AppShell] Stealth preheat initiated (Background)")
-            }
-        }, 2000)
+            setShouldPreheat(true)
+            debugLog("🚀 [AppShell] Stealth preheat initiated (Background)")
+        }, 3500)
 
         // 使用類型安全的方式檢查並執行 idle callback
         if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {

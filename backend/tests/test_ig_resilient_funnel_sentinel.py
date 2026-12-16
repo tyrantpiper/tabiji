@@ -861,10 +861,30 @@ async def test_hot_read_endpoints_do_not_block_event_loop():
     assert len(exp_res) == 1 and exp_res[0]["title"] == "Ramen"
 
     # 5. GET /api/users/{user_id}/profile
+    from starlette.requests import Request
+    from starlette.responses import Response
+
     supa_user = _build_slow_supabase_mock({
-        "users": [{"id": uid, "name": "Ryan", "avatar_url": None, "email": "r@example.com"}],
+        "users": [{"id": uid, "name": "Ryan", "avatar_url": None}],
     })
-    user_res = await _assert_non_blocking(users_router.get_user_profile(uid, supabase=supa_user))
+    profile_req = Request({
+        "type": "http",
+        "method": "GET",
+        "path": f"/api/users/{uid}/profile",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+    })
+    profile_req.state.verified_user_id = uid
+    profile_resp = Response()
+    user_res = await _assert_non_blocking(
+        users_router.get_user_profile(
+            profile_req,
+            profile_resp,
+            uid,
+            caller_user_id=uid,
+            supabase=supa_user,
+        )
+    )
     assert user_res["name"] == "Ryan"
 
 

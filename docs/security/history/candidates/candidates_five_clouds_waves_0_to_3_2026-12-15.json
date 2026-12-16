@@ -1,0 +1,90 @@
+[
+  {
+    "id": "backend/routers/users.py:sec1_profile_auth_bola_rate_limit",
+    "file_path": "backend/routers/users.py",
+    "start_line": 241,
+    "end_line": 486,
+    "attack_vector": "unauthenticated_profile_disclosure_bola_and_rate_limit_bypass",
+    "hypothesis": "Verify whether GET /api/users/{user_id}/profile still allows unauthenticated access, cross-user UUID lookup, email column exposure, or header-spoofed rate limit bypass after remediation."
+  },
+  {
+    "id": "backend/services/model_manager.py:rel1_bounded_circuit_breaker_and_budget",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 1838,
+    "end_line": 1935,
+    "attack_vector": "whitespace_key_phantom_tenant_and_lru_pollution",
+    "hypothesis": "Verify whether whitespace-only API keys or dual-alias global keys can pollute _CIRCUIT_STATE LRU or bypass stale-error decay."
+  },
+  {
+    "id": "backend/main.py:rel1_sse_disconnect_aclose_and_timeout_ban",
+    "file_path": "backend/main.py",
+    "start_line": 2720,
+    "end_line": 2955,
+    "attack_vector": "inner_retry_budget_overrun_swallowed_503_and_unawaited_coroutine_leak",
+    "hypothesis": "Verify whether stream_chat_generator inner 400/429/5xx retries can still reset model_first_output_deadline, sleep past interactive_first_output_deadline, spawn unawaited stream coroutines, or swallow 503/429 errors as TimeoutError."
+  },
+  {
+    "id": "cloudflare/edge-shield/worker.js:rel1_abort_signal_and_catch_guards",
+    "file_path": "cloudflare/edge-shield/worker.js",
+    "start_line": 115,
+    "end_line": 475,
+    "attack_vector": "mid_body_abort_fallthrough_and_aborted_poi_503",
+    "hypothesis": "Verify whether client abort during POI_SERVICE fetch or geocode/route cloneResp.json() body read can still emit fake 503/200 or fall through to duplicate upstream fetch."
+  },
+  {
+    "id": "cloudflare/search-proxy/worker.js:rel2_shared_budget_and_auth_header",
+    "file_path": "cloudflare/search-proxy/worker.js",
+    "start_line": 505,
+    "end_line": 605,
+    "attack_vector": "malformed_url_scheme_bypass_and_api_key_body_exposure",
+    "hypothesis": "Verify whether fetchTavily or fetchFirecrawl still accept non-http(s) URL schemes like httpjavascript:, leak API keys in JSON body, or fail to enforce timeout across body reads."
+  },
+  {
+    "id": "backend/routers/trips.py:perf1_get_trip_detail_authorized_rpc_bola",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 965,
+    "end_line": 1140,
+    "attack_vector": "cross_tenant_trip_disclosure_or_private_item_leak_via_rpc",
+    "hypothesis": "Verify whether _fetch_trip_detail RPC fast-path and 3-query fallback still allow empty/whitespace/None user_id BOLA bypass, parameter drift, or pre-auth public_id mutation."
+  },
+  {
+    "id": "backend/routers/mcp.py:gov2_mcp_pat_blocking_and_uid_log_exposure",
+    "file_path": "backend/routers/mcp.py",
+    "start_line": 630,
+    "end_line": 870,
+    "attack_vector": "pat_sync_blocking_log_injection_and_raw_uid_exposure",
+    "hypothesis": "Verify whether /api/mcp still blocks event loop on PAT lookup, allows CRLF log injection via method/tool, or emits raw 36-char user UUIDs in warning logs."
+  },
+  {
+    "id": "supabase/migrations/20261215_get_trip_detail_authorized_rpc.sql:perf1_sql_rpc_bola_and_type_safety",
+    "file_path": "supabase/migrations/20261215_get_trip_detail_authorized_rpc.sql",
+    "start_line": 1,
+    "end_line": 105,
+    "attack_vector": "security_definer_rpc_empty_uid_bola_and_type_safety",
+    "hypothesis": "Verify whether get_trip_detail_authorized enforces 403 on empty uid for existing trips, prevents pre-auth itinerary_items scan, and casts UUID/TEXT safely."
+  },
+  {
+    "id": "supabase/migrations/20261215_private_rls_helpers_0028_0029.sql:gov2_sql_private_rls_migration_safety",
+    "file_path": "supabase/migrations/20261215_private_rls_helpers_0028_0029.sql",
+    "start_line": 1,
+    "end_line": 150,
+    "attack_vector": "mixed_anon_policy_downgrade_or_rls_helper_privilege_escalation",
+    "hypothesis": "Verify whether moving is_trip_creator/is_trip_member to private schema prevents silent anon downgrade on mixed public_id/is_public policies and safely handles UUID case and SQL quoting."
+  },
+  {
+    "id": "backend/services/model_manager.py:rel1_extraction_stream_retry_budget",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 2700,
+    "end_line": 2895,
+    "attack_vector": "extraction_stream_retry_budget_overrun_and_dropped_503_circuit",
+    "hypothesis": "Verify whether call_extraction_stream inner retries can sleep past overall_deadline or drop record_model_error/consecutive_5xx when budget expires between retry_idx=0 and retry_idx=1."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:rel2_global_query_sanitization",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 590,
+    "end_line": 665,
+    "attack_vector": "non_latin_script_leakage_redos_or_destination_duplication",
+    "hypothesis": "Verify whether _extract_ascii_global_topic and _compose_global_query prevent non-Latin/emoji leakage from topic, global_dest, or global_terms, avoid ReDoS via bounded input, deduplicate repeated destinations across all (in_topic, in_terms) cases, and respect Latin-Extended word boundaries."
+  }
+]

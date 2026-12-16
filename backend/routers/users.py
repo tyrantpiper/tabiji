@@ -5,24 +5,29 @@ Handles user-related API endpoints.
 Now interacts with the dedicated `public.users` table (Phase 27).
 """
 
-from fastapi import APIRouter, HTTPException, Depends, Header
+from collections import OrderedDict, deque
+from fastapi import APIRouter, HTTPException, Depends, Header, Request, Response
 from starlette.concurrency import run_in_threadpool
 from typing import Any, Iterable, Optional, Set, Tuple
+import threading
 import uuid
 from datetime import datetime, timezone
 import hashlib
+import logging
 import re
 import time
 from urllib.parse import quote, unquote, urlparse
 import httpx
 import json
 from utils.deps import get_supabase, get_verified_user, build_supabase_rest_headers
+from utils.limiter import limiter, extract_trusted_client_ip
 from models.base import UpdateProfileRequest
 import os
 from services.geocode_service import HTTPX_CLIENT
 
 # 🆕 Standardized prefix for user endpoints
 router = APIRouter(prefix="/api/users", tags=["users"])
+logger = logging.getLogger(__name__)
 
 _SINGLE_TRANSFORM_SEGMENT_RE = re.compile(
     r"^(?:[wh]_\d+(?:\.\d+)?|c_(?:scale|fit|limit|mfit|fill|lfill|pad|lpad|mpad|fill_pad|crop|thumb|imagga_crop|imagga_scale)|q_(?:auto(?::(?:best|good|eco|low))?|\d+(?::\d+)?)|f_(?:auto|webp|avif|jpg|jpeg|png|gif|svg|pdf|mp4|webm)|dpr_(?:auto|\d+(?:\.\d+)?)|g_(?:auto(?::[a-z_]+)?|face|faces|center|north|south|east|west|north_east|north_west|south_east|south_west)|fl_[a-z0-9_.:-]+|e_[a-z0-9_.:-]+|ar_\d+(?::\d+|\.\d+)?|r_(?:max|\d+(?::\d+)*)|a_(?:-?\d+|auto_(?:right|left)|ignore|exif|hflip|vflip)|o_\d+|bo_[^,/]+|co_(?:rgb:[0-9a-fA-F]{3,8}|[a-z]+)|t_[a-zA-Z0-9_-]+|b_(?:auto(?::[a-z_]+)?|rgb:[0-9a-fA-F]{3,8}|[a-z]+))$"
@@ -233,33 +238,192 @@ def is_valid_uuid(val: str):
     except ValueError:
         return False
 
+_STRICT_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z",
+    re.IGNORECASE | re.ASCII,
+)
+
+# Pre-auth IP sliding-window rate limit shields get_verified_user() / supabase.auth.get_user()
+# fallback from unauthenticated floods without trusting spoofable CF-Connecting-IP / leftmost XFF.
+_PROFILE_PREAUTH_IP_LIMIT = 240
+_PROFILE_PREAUTH_IP_WINDOW_SECONDS = 60.0
+_PROFILE_PREAUTH_MAX_TRACKED_IPS = 4096
+_PROFILE_PREAUTH_SWEEP_INTERVAL_SECONDS = 1.0
+_PROFILE_PREAUTH_LOCK = threading.Lock()
+_PROFILE_PREAUTH_IP_HITS: "OrderedDict[str, deque]" = OrderedDict()
+_PROFILE_PREAUTH_LAST_SWEEP = 0.0
+
+
+def _normalized_client_ip(request: Request) -> str:
+    raw_ip = extract_trusted_client_ip(request)
+    if isinstance(raw_ip, str):
+        cleaned = raw_ip.strip()[:64].lower()
+        if cleaned:
+            return cleaned
+    return "unknown"
+
+
+async def _enforce_profile_preauth_ip_limit(request: Request) -> None:
+    """Pre-auth sliding-window IP limiter executed strictly before JWT verification."""
+    global _PROFILE_PREAUTH_LAST_SWEEP
+    if not limiter.enabled:
+        return
+
+    client_ip = _normalized_client_ip(request)
+    now = time.monotonic()
+    cutoff = now - _PROFILE_PREAUTH_IP_WINDOW_SECONDS
+
+    with _PROFILE_PREAUTH_LOCK:
+        bucket = _PROFILE_PREAUTH_IP_HITS.get(client_ip)
+        if bucket is not None:
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                _PROFILE_PREAUTH_IP_HITS.pop(client_ip, None)
+                bucket = None
+
+        if bucket is not None and len(bucket) >= _PROFILE_PREAUTH_IP_LIMIT:
+            _PROFILE_PREAUTH_IP_HITS.move_to_end(client_ip)
+            raise HTTPException(
+                status_code=429,
+                detail="Too many profile requests. Please try again shortly.",
+                headers={
+                    "Retry-After": str(int(_PROFILE_PREAUTH_IP_WINDOW_SECONDS)),
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        if bucket is None:
+            if len(_PROFILE_PREAUTH_IP_HITS) >= _PROFILE_PREAUTH_MAX_TRACKED_IPS:
+                # 1. O(1)-amortized head trim for normal monotonically ordered expirations
+                while _PROFILE_PREAUTH_IP_HITS:
+                    _, oldest_hits = next(iter(_PROFILE_PREAUTH_IP_HITS.items()))
+                    if not oldest_hits or oldest_hits[-1] <= cutoff:
+                        _PROFILE_PREAUTH_IP_HITS.popitem(last=False)
+                    else:
+                        break
+                # 2. Throttled full sweep (at most once per sweep interval) to reclaim
+                #    out-of-order expired 429-flooders without O(N) per-request DoS
+                if len(_PROFILE_PREAUTH_IP_HITS) >= _PROFILE_PREAUTH_MAX_TRACKED_IPS and (
+                    now - _PROFILE_PREAUTH_LAST_SWEEP >= _PROFILE_PREAUTH_SWEEP_INTERVAL_SECONDS
+                    or now < _PROFILE_PREAUTH_LAST_SWEEP
+                ):
+                    _PROFILE_PREAUTH_LAST_SWEEP = now
+                    expired_ips = [
+                        ip
+                        for ip, hits in _PROFILE_PREAUTH_IP_HITS.items()
+                        if not hits or hits[-1] <= cutoff
+                    ]
+                    for ip in expired_ips:
+                        _PROFILE_PREAUTH_IP_HITS.pop(ip, None)
+                while len(_PROFILE_PREAUTH_IP_HITS) >= _PROFILE_PREAUTH_MAX_TRACKED_IPS:
+                    _PROFILE_PREAUTH_IP_HITS.popitem(last=False)
+            bucket = deque()
+            _PROFILE_PREAUTH_IP_HITS[client_ip] = bucket
+        else:
+            _PROFILE_PREAUTH_IP_HITS.move_to_end(client_ip)
+
+        bucket.append(now)
+
+
+async def _bind_verified_user_for_profile(
+    request: Request,
+    _preauth: None = Depends(_enforce_profile_preauth_ip_limit),
+    user_id: str = Depends(get_verified_user),
+) -> str:
+    """
+    Bind verified user_id onto request.state after pre-auth IP check and
+    get_verified_user() so SlowAPI can rate-limit by uid without double decoding JWT.
+    """
+    request.state.verified_user_id = user_id
+    return user_id
+
+
+def _user_profile_rate_limit_key(request: Request) -> str:
+    """Per-user SlowAPI key_func isolated from X-Gemini-API-Key and spoofable IP headers.
+
+    Hashes the normalized UUID with SHA-256 (matching limiter.py's API-key hashing)
+    so SlowAPI's WARNING log on 429 never emits raw 36-char user UUIDs (AD-144).
+    """
+    uid = getattr(request.state, "verified_user_id", None)
+    if uid is not None:
+        cleaned = str(uid).strip().lower()
+        if cleaned:
+            digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:24]
+            return f"uid:{digest}"
+    return f"ip:{_normalized_client_ip(request)}"
+
+
+def __reset_user_profile_rate_limits_for_testing() -> None:
+    """Reset module-level pre-auth IP buckets and SlowAPI storage for deterministic tests."""
+    global _PROFILE_PREAUTH_LAST_SWEEP
+    with _PROFILE_PREAUTH_LOCK:
+        _PROFILE_PREAUTH_IP_HITS.clear()
+        _PROFILE_PREAUTH_LAST_SWEEP = 0.0
+    storage = getattr(limiter, "_storage", None)
+    if storage is not None and hasattr(storage, "reset"):
+        storage.reset()
+
+
 @router.get("/{user_id}/profile")
-async def get_user_profile(user_id: str, supabase=Depends(get_supabase)):
+@limiter.shared_limit("60/minute", scope="users_get_profile", key_func=_user_profile_rate_limit_key)
+async def get_user_profile(
+    request: Request,
+    response: Response,
+    user_id: str,
+    caller_user_id: str = Depends(_bind_verified_user_for_profile),
+    supabase=Depends(get_supabase),
+):
     """
     🔍 獲取使用者個人資料 (暱稱、頭貼)
-    
-    從 `public.users` 表取資料 (Single Source of Truth)
-    """
-    # 🛡️ Defensive Check: UUID 格式預檢
-    if not is_valid_uuid(user_id):
-        print(f"🚫 無效的 User ID 格式: {user_id}")
-        return {
-            "id": user_id,
-            "nickname": "Traveler",
-            "avatar_url": None,
-            "error": "Invalid ID format"
-        }
 
+    嚴格限定已認證之本人存取，從 `public.users` 表取資料 (Single Source of Truth)，
+    僅選取顯示欄位 (`id, name, avatar_url`)，不選取多餘 `email` 欄位。
+    """
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
+
+    # 🛡️ Defensive Check: 嚴格標準 8-4-4-4-12 UUID 格式預檢 (拒收空白、換行、非正規格式)
+    if not isinstance(user_id, str) or not _STRICT_UUID_RE.match(user_id):
+        print("🚫 無效的 User ID 格式 (profile fetch rejected)")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid User ID format",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    normalized_target_id = str(uuid.UUID(user_id))
+    normalized_caller_id = str(caller_user_id or "").strip().lower()
+
+    # 🛡️ BOLA / AD-144 Self-Only Authorization Gate:
+    # 僅允許查詢本人主檔；協同成員名稱與頭貼均透過行程端點以 mem_* 脫敏提供，
+    # 嚴禁開放跨帳號原始 UUID 查詢以免形成協同者反查明文 UUID 之 Oracle。
+    if normalized_caller_id != normalized_target_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: cannot access another user's profile",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    masked_uid = f"{normalized_target_id[:8]}..."
     try:
-        print(f"🔍 正在尋找使用者 {user_id} 的資料...")
+        print(f"🔍 正在尋找使用者 {masked_uid} 的資料...")
 
         def _fetch_profile():
-            # 1. 直接查詢 public.users (使用 .limit(1) 避免 PGRST116 0-row 例外)
-            res = supabase.table("users").select("id, name, avatar_url, email").eq("id", user_id).limit(1).execute()
+            # 1. 直接查詢 public.users (使用 .limit(1) 避免 PGRST116 0-row 例外；僅選必要顯示欄位)
+            res = (
+                supabase.table("users")
+                .select("id, name, avatar_url")
+                .eq("id", normalized_target_id)
+                .limit(1)
+                .execute()
+            )
 
             raw_user_data = getattr(res, "data", None)
-            user_row = raw_user_data[0] if isinstance(raw_user_data, list) and raw_user_data else (
-                raw_user_data if isinstance(raw_user_data, dict) else None
+            user_row = (
+                raw_user_data[0]
+                if isinstance(raw_user_data, list) and raw_user_data and isinstance(raw_user_data[0], dict)
+                else (raw_user_data if isinstance(raw_user_data, dict) else None)
             )
             if user_row:
                 return ("user", user_row)
@@ -267,12 +431,14 @@ async def get_user_profile(user_id: str, supabase=Depends(get_supabase)):
             # 2. 如果找不到 (可能是 Legacy users 或 Trigger 尚未同步)
             # Fallback: 嘗試從 itineraries table 找 (舊邏輯，作為安全網)
             print("⚠️ users 表找不到資料，嘗試使用 Legacy Fallback...")
-            res_legacy = supabase.table("itineraries")\
-                .select("creator_name")\
-                .eq("created_by", user_id)\
-                .order("created_at", desc=True)\
-                .limit(1)\
+            res_legacy = (
+                supabase.table("itineraries")
+                .select("creator_name")
+                .eq("created_by", normalized_target_id)
+                .order("created_at", desc=True)
+                .limit(1)
                 .execute()
+            )
             return ("legacy", res_legacy)
 
         source_kind, payload = await run_in_threadpool(_fetch_profile)
@@ -280,37 +446,40 @@ async def get_user_profile(user_id: str, supabase=Depends(get_supabase)):
             user = payload
             nickname = user.get("name") or "Unknown Traveler"
             avatar_url = user.get("avatar_url")
-            print(f"✅ 找到使用者: {nickname}")
+            print(f"✅ 找到使用者資料 ({masked_uid})")
 
             return {
-                "id": user_id,
+                "id": normalized_target_id,
                 "name": nickname,
                 "avatar_url": avatar_url
             }
 
         res_legacy = payload
-        if res_legacy.data and len(res_legacy.data) > 0:
-            nickname = res_legacy.data[0].get("creator_name", "Legacy Traveler")
-            print(f"✅ (Fallback) 找到暱稱: {nickname}")
+        raw_legacy_data = getattr(res_legacy, "data", None)
+        if isinstance(raw_legacy_data, list) and len(raw_legacy_data) > 0 and isinstance(raw_legacy_data[0], dict):
+            nickname = raw_legacy_data[0].get("creator_name") or "Legacy Traveler"
+            print(f"✅ (Fallback) 找到使用者暱稱 ({masked_uid})")
             return {
-                "id": user_id,
+                "id": normalized_target_id,
                 "name": nickname,
                 "avatar_url": None
             }
 
         # 3. 真的找不到
-        print("⚠️ 找不到任何記錄，回傳預設值")
+        print(f"⚠️ 找不到任何記錄 ({masked_uid})，回傳預設值")
         return {
-            "id": user_id,
-            "name": "New Traveler", 
+            "id": normalized_target_id,
+            "name": "New Traveler",
             "avatar_url": None
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        print(f"🔥 Get Profile Error: {e}")
+        logger.warning("Get Profile Error (%s): %s", masked_uid, type(e).__name__)
         # 不回傳 500，以免卡死前端，回傳預設值即可
         return {
-            "id": user_id,
+            "id": normalized_target_id,
             "name": "Traveler",
             "avatar_url": None
         }

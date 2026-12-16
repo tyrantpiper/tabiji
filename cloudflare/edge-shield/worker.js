@@ -14,6 +14,14 @@ const GEOCODE_ALLOWED_ORIGINS = new Set([
   'http://127.0.0.1:3000',
 ]);
 
+function isClientAbort(request, err) {
+  return Boolean(request?.signal?.aborted || err?.name === 'AbortError');
+}
+
+function abortedResponse() {
+  return new Response(null, { status: 499 });
+}
+
 // Web Crypto API helper to verify HS256 JWT in Cloudflare Worker
 async function verifyJwtSub(authHeader, secret) {
   if (!authHeader || !authHeader.startsWith("Bearer ") || !secret) {
@@ -110,13 +118,19 @@ export default {
       }
 
       try {
-        const serviceReq = new Request(request, { headers });
+        const serviceReq = new Request(request, { headers, signal: request.signal });
         const resp = await env.POI_SERVICE.fetch(serviceReq);
+        if (request.signal?.aborted) {
+          return abortedResponse();
+        }
         if (resp.ok || resp.status < 500) {
           return resp;
         }
         console.warn(`[Edge-Shield] POI Service returned status ${resp.status}`);
       } catch (err) {
+        if (isClientAbort(request, err)) {
+          return abortedResponse();
+        }
         console.error('[Edge-Shield] POI Service unreachable:', err);
       }
       // 🛡️ 邊緣閉環守護 (Fail-Closed)：杜絕轉發至 Cloud Run 導致記憶體丟失，回傳 503 激發 PWA 離線同步佇列
@@ -138,6 +152,9 @@ export default {
       try {
         const clonedReq = request.clone();
         const bodyJson = await clonedReq.json().catch(() => ({}));
+        if (request.signal?.aborted) {
+          return abortedResponse();
+        }
         const hasGeminiKey = Boolean(
           (request.headers.get('X-Gemini-Key') || request.headers.get('X-Gemini-API-Key') || '').trim()
         );
@@ -232,12 +249,16 @@ export default {
           method: 'POST',
           headers: originHeaders,
           body: JSON.stringify(bodyJson),
+          signal: request.signal,
         });
 
         // 僅對無 Gemini Key、成功有內容、且非 ArcGIS 來源的公共結果以純淨標頭寫入 7 天邊緣快取（杜絕殘留 Content-Encoding: gzip 解碼損壞）
         if (!hasGeminiKey && backendResp.ok) {
           const cloneResp = backendResp.clone();
           const data = await cloneResp.json().catch(() => null);
+          if (request.signal?.aborted) {
+            return abortedResponse();
+          }
           const isArcgisResult = Boolean(
             data && (
               String(data.source || '').toLowerCase() === 'arcgis' ||
@@ -265,6 +286,9 @@ export default {
           headers: outHeaders,
         });
       } catch (e) {
+        if (isClientAbort(request, e)) {
+          return abortedResponse();
+        }
         // 若快取邏輯遭遇任何異常，平滑退回既有代理，絕不中斷連線
       }
     }
@@ -298,6 +322,7 @@ export default {
             method: 'GET',
             headers: originHeaders,
             redirect: 'manual',
+            signal: request.signal,
           });
 
           const rawCt = (backendResp.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
@@ -339,7 +364,10 @@ export default {
             headers: passHeaders,
           });
         }
-      } catch {
+      } catch (err) {
+        if (isClientAbort(request, err)) {
+          return abortedResponse();
+        }
         // 異常退回一般代理
       }
     }
@@ -349,6 +377,9 @@ export default {
       try {
         const clonedReq = request.clone();
         const bodyJson = await clonedReq.json().catch(() => null);
+        if (request.signal?.aborted) {
+          return abortedResponse();
+        }
         const stops = Array.isArray(bodyJson?.stops) ? bodyJson.stops : [];
         const hasValidStops =
           stops.length >= 2 &&
@@ -410,11 +441,15 @@ export default {
             method: 'POST',
             headers: originHeaders,
             body: JSON.stringify(bodyJson),
+            signal: request.signal,
           });
 
           if (backendResp.ok) {
             const cloneResp = backendResp.clone();
             const data = await cloneResp.json().catch(() => null);
+            if (request.signal?.aborted) {
+              return abortedResponse();
+            }
             const src = String(data?.source || '').trim().toLowerCase();
             if (data && data.route && src && src !== 'straight-line') {
               const cacheHeaders = new Headers({
@@ -438,7 +473,10 @@ export default {
             headers: outHeaders,
           });
         }
-      } catch {
+      } catch (err) {
+        if (isClientAbort(request, err)) {
+          return abortedResponse();
+        }
         // 異常退回一般代理
       }
     }
@@ -457,6 +495,7 @@ export default {
       headers: newHeaders,
       redirect: 'manual', // 🛡️ 嚴禁在邊緣代理層跟隨 302 重定向，必須將 OAuth / 外部跳轉直接回傳用戶端瀏覽器
       body: isBodyAllowed ? request.body : undefined,
+      signal: request.signal,
     };
 
     if (isBodyAllowed && request.body) {
@@ -486,6 +525,9 @@ export default {
         headers: responseHeaders,
       });
     } catch (err) {
+      if (isClientAbort(request, err)) {
+        return abortedResponse();
+      }
       return new Response(JSON.stringify({
         error: "Backend Edge Proxy Error",
         detail: "Upstream service temporarily unavailable"

@@ -1,12 +1,12 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-14T08:35:00Z",
+  "last_audit_date": "2026-12-15T17:29:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 529,
-    "audited_targets": 529,
+    "total_targets": 539,
+    "audited_targets": 539,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 278,
+    "remediated_vulnerabilities": 288,
     "dismissed_hypotheses": 198
   },
   "targets": [
@@ -6967,6 +6967,163 @@
       "validator_details": "isLocalizableNameLayer protects highway ref shields; buildNonEmptyTagChain prevents empty-string OSM tag blanking; syncMapLanguage wraps MapLibre API calls in try/catch with O(1) global-state short-circuit.",
       "audited_at": "2026-12-14T08:35:00Z",
       "resolution": "Verified by agy.exe --sandbox runner.py (DISMISSED) and frontend/__tests__/map-localization.test.ts"
+    },
+    {
+      "id": "backend/routers/users.py:sec1_profile_auth_bola_rate_limit",
+      "target_type": "backend_users_router",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "unauth_profile_enumeration",
+        "cross_user_uuid_bola",
+        "email_column_disclosure",
+        "header_spoofed_rate_limit_bypass"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Enforced Depends(_bind_verified_user_for_profile) with pre-auth IP sliding window (240/60s, bounded 4096 IPs), strict 8-4-4-4-12 UUID validation + self-only BOLA 403 prior to DB queries, minimal column projection (id, name, avatar_url — zero email), Cache-Control: no-store, and post-auth SlowAPI 60/min keyed on SHA-256(verified_user_id). Cleaned real prod UUID from test_users_profile_auth_sentinel.py.",
+      "remediated_at": "2026-12-15T15:58:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py (DISMISSED), backend/tests/test_users_profile_auth_sentinel.py, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "backend/services/model_manager.py:rel1_bounded_circuit_breaker_and_budget",
+      "target_type": "backend_ai_orchestrator",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "circuit_breaker_oom_unbounded_keys",
+        "stale_error_counter_false_lockout",
+        "extraction_unbounded_fallback_latency"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Converted _CIRCUIT_STATE to bounded OrderedDict (MAX_CIRCUIT_STATE_ENTRIES=2048 LRU) with _normalize_circuit_api_key whitespace normalization, 300s ERROR_DECAY_WINDOW sliding decay, dual global-alias cleanup on BYOK decay checks (zero zombie LRU entries), record_model_success() eviction across all call/stream paths, non-silent logger.warning on extraction errors, cross-model total extraction budgets enforced inside _execute_with_transient_retry(overall_deadline=...) and call_extraction_stream (checking budget BEFORE retry sleep and flushing pending_retry_kind/code on scheduling overshoot), consecutive 5xx (>=3) fast-break, and outer-finally _safe_aclose_stream_obj().",
+      "remediated_at": "2026-12-15T17:29:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R1–R4 (R2 CONFIRMED global-alias zombie LRU + R3 CONFIRMED sleep-overshoot dropped 503 -> fixed -> re-verified DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "backend/main.py:rel1_sse_disconnect_aclose_and_timeout_ban",
+      "target_type": "backend_sse_chat_route",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "timeout_induced_model_lockout",
+        "orphan_sse_compute_leak",
+        "stream_obj_socket_leak_open_race",
+        "inner_retry_budget_overrun_and_unawaited_coroutine"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Removed TimeoutError -> record_model_error() ban, anchored model_first_output_deadline outside inner retry loop (55s interactive / Primary 25s / Fallback 20s), gated inner 400/429/5xx retries on (rem_for_retry - sleep_sec) > 0.15 with post-sleep disconnect checks and last_retryable_api_error re-raise, deferred stream coroutine creation inside _open_upstream_stream/_next_stream_chunk (zero unawaited coroutine leaks), added non-cancelling asyncio.wait 2s is_disconnected() polling + <=12s mid-wait ': heartbeat' emission, unified finally block cancelling pending_task + consuming finished task exceptions + reclaiming race-resolved stream_obj + closing stream_iter & stream_obj with 1.0s bounded aclose(), and Cache-Control: no-cache, no-transform.",
+      "remediated_at": "2026-12-15T17:29:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R1–R4 (R3 fixed -> R4 DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "cloudflare/edge-shield/worker.js:rel1_abort_signal_and_catch_guards",
+      "target_type": "cloudflare_edge_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "client_abort_fake_503",
+        "cache_catch_duplicate_upstream_fallthrough",
+        "mid_body_abort_fallthrough"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Enabled compatibility_flags=['enable_request_signal'] in wrangler.jsonc, propagated signal: request.signal on POI_SERVICE Request + all 4 upstream fetch() calls, added post-fetch POI_SERVICE abort guard + post-request-body & post-response-body cloneResp.json() abort checks on geocode & route paths, and guarded all 5 catch blocks with isClientAbort(request, err) -> HTTP 499 before any 503/502 error or proxy fallthrough.",
+      "remediated_at": "2026-12-15T17:29:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R1–R3 (DISMISSED), frontend/__tests__/five-clouds-waves-1-to-3-sentinel.test.tsx, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "cloudflare/search-proxy/worker.js:rel2_shared_budget_and_auth_header",
+      "target_type": "cloudflare_search_worker",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "api_key_in_json_body",
+        "deprecated_firecrawl_v1_endpoint",
+        "serial_search_budget_exhaustion",
+        "malformed_url_scheme_bypass"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Migrated Tavily auth to Authorization: Bearer header (removed api_key from JSON body), upgraded Firecrawl to /v2/search (data.data.web), tightened result URL filters to /^https?:\\/\\//i (blocking httpjavascript: bypass), prioritized free DDG+RSS (dynamically capped 1600/1800ms when API fallback is available) under single TOTAL_SEARCH_BUDGET_MS=3800 shared deadline, added 401/402/403 (1h) & 429 (60s) provider cooldowns, and wrapped full fetch+body consumption in withCleanTimeout() with guaranteed timer cleanup.",
+      "remediated_at": "2026-12-15T17:29:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R1–R3 (DISMISSED), frontend/__tests__/five-clouds-waves-1-to-3-sentinel.test.tsx, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "backend/routers/trips.py:perf1_get_trip_detail_authorized_rpc_bola",
+      "target_type": "backend_trips_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "cross_tenant_trip_disclosure_via_rpc",
+        "private_item_leak_via_rpc",
+        "member_uuid_masking_regression",
+        "empty_uid_bola_parity_and_preauth_mutation"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Added service_role-only SECURITY DEFINER RPC public.get_trip_detail_authorized paired with unified clean_uid normalization, zero-RTT Python defense-in-depth BOLA parity checks enforcing clean_uid != '' on BOTH owner_flag and member_flag across RPC fast-path and 3-query fallback, post-403 _maybe_automigrate_public_id, PGRST202 fallback, and shared _is_day_item_visible_to_user / mask_member_id serialization.",
+      "remediated_at": "2026-12-15T16:43:27Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R1+R2 (CONFIRMED empty-uid BOLA parity -> fixed -> re-verified DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "backend/routers/mcp.py:gov2_mcp_pat_blocking_and_uid_log_exposure",
+      "target_type": "backend_oauth_mcp_router",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "pat_sync_db_event_loop_blocking",
+        "raw_user_uuid_warning_log_disclosure",
+        "crlf_log_injection"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Offloaded synchronous PAT get_user_record_by_key_id lookup to run_in_threadpool, added CRLF/control-char sanitized & 64-char capped structured JSON-RPC method/tool INFO logging, and masked raw 36-char user_id to {uid[:8]}... + type(e).__name__ across all 3 list_user_trips warning logs.",
+      "remediated_at": "2026-12-15T16:43:27Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R1+R2 (DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "supabase/migrations/20261215_get_trip_detail_authorized_rpc.sql:perf1_sql_rpc_bola_and_type_safety",
+      "target_type": "supabase_sql_migration",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "security_definer_rpc_privilege_escalation",
+        "preauth_itinerary_items_scan",
+        "uuid_text_type_mismatch"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Pinned SECURITY DEFINER search_path TO 'public', 'pg_temp', enforced REVOKE ALL FROM PUBLIC/anon/authenticated and GRANT EXECUTE TO service_role only, bounded lock_timeout=3000ms & statement_timeout=8000ms, preserved 404-before-403 parity (empty v_clean_uid returns 'forbidden' on existing trip), and verified creator/member auth via case-insensitive lower(btrim(COALESCE(...::text, ''))) strictly before jsonb_agg(trip_members) or public.itinerary_items scan.",
+      "remediated_at": "2026-12-15T17:29:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R2+R3 (DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and supabase/migrations/20261215_get_trip_detail_authorized_rpc.sql"
+    },
+    {
+      "id": "supabase/migrations/20261215_private_rls_helpers_0028_0029.sql:gov2_sql_private_rls_migration_safety",
+      "target_type": "supabase_sql_migration",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "rls_helper_privilege_escalation",
+        "uuid_text_type_mismatch",
+        "pg_posix_regex_idempotency",
+        "dynamic_policy_sql_injection",
+        "mixed_anon_policy_downgrade"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Isolated private schema & SECURITY DEFINER helpers (SET search_path = '') to authenticated/service_role only (revoked PUBLIC/anon), cast UUID/TEXT columns explicitly via lower(btrim(COALESCE(...::text, ''))) with (SELECT auth.uid()) IS NOT NULL guard, added mixed anon/public-share RAISE EXCEPTION safety guard (is_public|public_id) + RAISE NOTICE audit trail, and repointed matching public RLS policies to TO authenticated + private.* using idempotent PostgreSQL POSIX ARE regex and %I/allowlist formatting before dropping public.is_trip_*.",
+      "remediated_at": "2026-12-15T17:29:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R2+R3 (DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and supabase/migrations/20261215_private_rls_helpers_0028_0029.sql"
+    },
+    {
+      "id": "backend/services/destination_taxonomy.py:rel2_global_query_sanitization",
+      "target_type": "backend_search_taxonomy_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "non_latin_script_and_emoji_leakage",
+        "regex_redos_unbounded_input",
+        "duplicate_destination_injection",
+        "latin_extended_word_boundary_corruption"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-15_five_clouds_waves_0_to_3.md",
+      "validator_details": "Bounded _extract_ascii_global_topic to 500 chars with linear non-backtracking Latin/ASCII token extraction blocking CJK, Thai, emoji, and control chars across all three _compose_global_query inputs (global_dest, topic_text, global_terms), aligned dest_re negative lookarounds with [A-Za-z0-9_\\u00C0-\\u024F] Latin-Extended word boundaries, and deduplicated repeated destination occurrences across all 4 (in_topic, in_terms) combinations.",
+      "remediated_at": "2026-12-15T17:29:00Z",
+      "resolution": "Verified by agy.exe --sandbox runner.py R3+R4 (CONFIRMED in_terms dedupe & diacritic boundary -> fixed -> re-verified DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
     }
   ],
   "known_design_intents": {

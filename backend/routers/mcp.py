@@ -638,6 +638,19 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
     if not isinstance(params, dict):
         params = {}
 
+    safe_method = re.sub(r"[\r\n\x00-\x1f\x7f]+", " ", str(method or "")).strip()[:64]
+    safe_tool = (
+        re.sub(r"[\r\n\x00-\x1f\x7f]+", " ", str(params.get("name") or "")).strip()[:64]
+        if safe_method == "tools/call"
+        else ""
+    )
+    logger.info(
+        "[MCP] rpc method=%s tool=%s has_auth=%s",
+        safe_method or "<missing>",
+        safe_tool or "-",
+        bool(authorization and authorization.strip()),
+    )
+
     # 1. 握手與協商方法 (無需身分驗證，主動透過 instructions 注入外部 AI 強制執行 SOP)
     if method == "initialize":
         requested_version = params.get("protocolVersion")
@@ -789,7 +802,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
                             supabase_client = None
                     if supabase_client:
                         try:
-                            user = get_user_record_by_key_id(supabase_client, key_id)
+                            user = await run_in_threadpool(get_user_record_by_key_id, supabase_client, key_id)
                             if user and verify_recovery_key(token_str, user.get("recovery_secret_hash")):
                                 user_id = user["id"]
                         except Exception:
@@ -822,12 +835,14 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
         if not supabase:
             return {"jsonrpc": "2.0", "id": req_id, "result": format_mcp_tool_result("資料庫連線不可用", is_error=True)}
         
+        masked_uid = f"{str(user_id)[:8]}..."
+
         def _list_trips_sync():
             o_res = None
             try:
                 o_res = supabase.table("itineraries").select("id, title, start_date, end_date, created_by, user_id, content").or_(f"created_by.eq.{user_id},user_id.eq.{user_id}").execute()
             except Exception as e:
-                logger.warning(f"[MCP] Failed to fetch owned itineraries for user {user_id}: {e}")
+                logger.warning("[MCP] Failed to fetch owned itineraries for user %s: %s", masked_uid, type(e).__name__)
 
             m_ids = []
             try:
@@ -835,7 +850,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
                 if mem_res and mem_res.data:
                     m_ids = [m["itinerary_id"] for m in mem_res.data if m.get("itinerary_id")]
             except Exception as e:
-                logger.warning(f"[MCP] Failed to fetch member trip ids for user {user_id}: {e}")
+                logger.warning("[MCP] Failed to fetch member trip ids for user %s: %s", masked_uid, type(e).__name__)
 
             c_trips = []
             if m_ids:
@@ -844,7 +859,7 @@ async def handle_mcp_rpc(request: Request, authorization: Optional[str] = Header
                     if collab_res and collab_res.data:
                         c_trips = collab_res.data
                 except Exception as e:
-                    logger.warning(f"[MCP] Failed to fetch collab trips for user {user_id}: {e}")
+                    logger.warning("[MCP] Failed to fetch collab trips for user %s: %s", masked_uid, type(e).__name__)
             return o_res, c_trips
 
         owned_res, collab_trips = await run_in_threadpool(_list_trips_sync)
