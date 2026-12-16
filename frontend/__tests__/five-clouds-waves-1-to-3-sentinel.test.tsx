@@ -377,6 +377,11 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         const mod = await import('../../cloudflare/search-proxy/worker.js')
         mod.__resetProviderCooldownsForTesting()
 
+        let resolveBodyReadStart!: () => void
+        const bodyReadStarted = new Promise<void>((r) => {
+            resolveBodyReadStart = r
+        })
+
         vi.useFakeTimers()
         vi.spyOn(console, 'warn').mockImplementation(() => {})
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -386,8 +391,9 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
                 return {
                     status: 200,
                     ok: true,
-                    text: () =>
-                        new Promise<string>((_, reject) => {
+                    text: () => {
+                        resolveBodyReadStart()
+                        return new Promise<string>((_, reject) => {
                             if (init?.signal?.aborted) {
                                 reject(init.signal.reason || new DOMException('Timed out', 'TimeoutError'))
                                 return
@@ -395,7 +401,8 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
                             init?.signal?.addEventListener('abort', () => {
                                 reject(init.signal?.reason || new DOMException('Timed out', 'TimeoutError'))
                             })
-                        }),
+                        })
+                    },
                 } as unknown as Response
             }
             if (url.includes('news.google.com')) {
@@ -419,6 +426,7 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
             { PROXY_SECRET: 'sec', TAVILY_API_KEY: 'tvly-body-stall' },
             {}
         )
+        await bodyReadStarted
         await vi.advanceTimersByTimeAsync(1700)
         const res = await p
         const json = await res.json()
