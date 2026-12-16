@@ -194,6 +194,14 @@ describe('Wave 1 (REL-1): Cloudflare Edge-Shield Request Signal & 5x Abort Guard
 })
 
 describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', () => {
+    const parseRequestUrl = (input: RequestInfo | URL): URL => {
+        if (input instanceof URL) return input
+        if (typeof input === 'string') return new URL(input)
+        return new URL(input.url)
+    }
+    const isHttpsHost = (parsed: URL, host: string): boolean =>
+        parsed.protocol === 'https:' && parsed.hostname === host
+
     beforeEach(() => {
         vi.restoreAllMocks()
     })
@@ -207,24 +215,32 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         expect(typeof mod.__resetProviderCooldownsForTesting).toBe('function')
         mod.__resetProviderCooldownsForTesting()
 
-        const seenCalls: Array<{ url: string; auth: string | null; body: string | null }> = []
+        const seenCalls: Array<{
+            url: string
+            protocol: string
+            hostname: string
+            auth: string | null
+            body: string | null
+        }> = []
 
         // Scenario 1: DDG returns 202 + RSS returns empty -> Tavily called with Authorization: Bearer (NO api_key in body)
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-            const url = String(input)
+            const parsed = parseRequestUrl(input)
             const hdrs = new Headers(init?.headers)
             seenCalls.push({
-                url,
+                url: parsed.href,
+                protocol: parsed.protocol,
+                hostname: parsed.hostname,
                 auth: hdrs.get('Authorization'),
                 body: typeof init?.body === 'string' ? init.body : null,
             })
-            if (url.includes('lite.duckduckgo.com')) {
+            if (isHttpsHost(parsed, 'lite.duckduckgo.com')) {
                 return new Response('CAPTCHA', { status: 202 })
             }
-            if (url.includes('news.google.com')) {
+            if (isHttpsHost(parsed, 'news.google.com')) {
                 return new Response('<rss><channel></channel></rss>', { status: 200 })
             }
-            if (url.includes('api.tavily.com/search')) {
+            if (isHttpsHost(parsed, 'api.tavily.com') && parsed.pathname === '/search') {
                 return new Response(
                     JSON.stringify({
                         results: [
@@ -250,8 +266,8 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         expect(json1.results).toHaveLength(1)
 
         // Order proof: DDG ran BEFORE Tavily
-        const ddgIdx = seenCalls.findIndex((c) => c.url.includes('lite.duckduckgo.com'))
-        const tavIdx = seenCalls.findIndex((c) => c.url.includes('api.tavily.com'))
+        const ddgIdx = seenCalls.findIndex((c) => c.protocol === 'https:' && c.hostname === 'lite.duckduckgo.com')
+        const tavIdx = seenCalls.findIndex((c) => c.protocol === 'https:' && c.hostname === 'api.tavily.com')
         expect(ddgIdx).toBeGreaterThanOrEqual(0)
         expect(tavIdx).toBeGreaterThan(ddgIdx)
         expect(seenCalls[tavIdx].auth).toBe('Bearer tvly-test-key')
@@ -261,15 +277,15 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         let tavilyCount = 0
         const firecrawlUrls: string[] = []
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-            const url = String(input)
-            if (url.includes('lite.duckduckgo.com')) return new Response('', { status: 202 })
-            if (url.includes('news.google.com')) return new Response('<rss><channel></channel></rss>', { status: 200 })
-            if (url.includes('api.tavily.com')) {
+            const parsed = parseRequestUrl(input)
+            if (isHttpsHost(parsed, 'lite.duckduckgo.com')) return new Response('', { status: 202 })
+            if (isHttpsHost(parsed, 'news.google.com')) return new Response('<rss><channel></channel></rss>', { status: 200 })
+            if (isHttpsHost(parsed, 'api.tavily.com')) {
                 tavilyCount += 1
                 return new Response('rate limited', { status: 429 })
             }
-            if (url.includes('api.firecrawl.dev')) {
-                firecrawlUrls.push(url)
+            if (isHttpsHost(parsed, 'api.firecrawl.dev')) {
+                firecrawlUrls.push(parsed.href)
                 return new Response(
                     JSON.stringify({
                         success: true,
@@ -332,11 +348,11 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         let firecrawlCalled = false
 
         vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
-            const url = String(input)
-            if (url.includes('lite.duckduckgo.com')) ddgStart.resolve()
-            if (url.includes('news.google.com')) rssStart.resolve()
-            if (url.includes('api.tavily.com')) tavilyStart.resolve()
-            if (url.includes('api.firecrawl.dev')) firecrawlCalled = true
+            const parsed = parseRequestUrl(input)
+            if (isHttpsHost(parsed, 'lite.duckduckgo.com')) ddgStart.resolve()
+            if (isHttpsHost(parsed, 'news.google.com')) rssStart.resolve()
+            if (isHttpsHost(parsed, 'api.tavily.com')) tavilyStart.resolve()
+            if (isHttpsHost(parsed, 'api.firecrawl.dev')) firecrawlCalled = true
             return new Promise<Response>((_, reject) => {
                 init?.signal?.addEventListener('abort', () => {
                     reject(new DOMException('Aborted', 'AbortError'))
@@ -385,8 +401,8 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         vi.useFakeTimers()
         vi.spyOn(console, 'warn').mockImplementation(() => {})
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-            const url = String(input)
-            if (url.includes('lite.duckduckgo.com')) {
+            const parsed = parseRequestUrl(input)
+            if (isHttpsHost(parsed, 'lite.duckduckgo.com')) {
                 // Headers arrive immediately (200 OK), but resp.text() hangs until signal aborts!
                 return {
                     status: 200,
@@ -405,10 +421,10 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
                     },
                 } as unknown as Response
             }
-            if (url.includes('news.google.com')) {
+            if (isHttpsHost(parsed, 'news.google.com')) {
                 return new Response('<rss><channel></channel></rss>', { status: 200 })
             }
-            if (url.includes('api.tavily.com')) {
+            if (isHttpsHost(parsed, 'api.tavily.com')) {
                 return new Response(
                     JSON.stringify({
                         results: [{ title: 'Tavily Rescue', content: 'Body stall recovered', url: 'https://example.tw/ok' }],
@@ -448,8 +464,8 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         vi.useFakeTimers()
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-            const url = String(input)
-            if (url.includes('lite.duckduckgo.com')) {
+            const parsed = parseRequestUrl(input)
+            if (isHttpsHost(parsed, 'lite.duckduckgo.com')) {
                 return {
                     status: 200,
                     ok: true,
@@ -467,7 +483,7 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
                     },
                 } as unknown as Response
             }
-            if (url.includes('news.google.com')) {
+            if (isHttpsHost(parsed, 'news.google.com')) {
                 return new Response('<rss><channel></channel></rss>', { status: 200 })
             }
             return new Response('{}', { status: 404 })
