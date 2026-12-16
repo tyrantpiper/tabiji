@@ -577,12 +577,28 @@ def get_tools_for_model(model_name: str, intent_type: str = "CHAT") -> Optional[
 
 MAX_CLIENT_CACHE_SIZE = 32
 MODEL_CALL_TIMEOUT = 45.0
+EXTRACTION_CALL_TIMEOUT = 15.0
+FAST_INTENT_CALL_TIMEOUT = 3.5
 GEOCODE_CALL_TIMEOUT = 0.9
 GEMMA_CALL_TIMEOUT = 35.0
 HYDROGEN_CALL_TIMEOUT = 25.0
 PLANNING_CALL_TIMEOUT = 90.0
 PLANNING_SSE_TIMEOUT = 120.0
 RETIRED_CLIENT_CLOSE_DELAY = 150.0
+
+_EXTRACTION_BOUNDED_INTENTS = frozenset({
+    "EXTRACTION",
+    "DAY_REVIEW",
+    "SUMMARIZE",
+    "POI_ENRICH",
+    "POI_RECOMMEND",
+    "MEMORY_EXTRACT",
+})
+_FAST_INTENT_BOUNDED_INTENTS = frozenset({
+    "INTENT_PARSE",
+    "UNIFIED_INTENT_REWRITE",
+    "QUERY_REWRITE",
+})
 
 _TIMEOUT_OVERRIDE_CTX: ContextVar[Optional[Union[str, float]]] = ContextVar(
     "_TIMEOUT_OVERRIDE_CTX", default=None
@@ -608,7 +624,7 @@ def call_timeout_scope(scope_or_seconds: Optional[Union[str, float]]) -> Iterato
 
 
 def _get_call_timeout(intent_type: str, model_name: Optional[str] = None) -> float:
-    """多軌逾時分級：SSE PLANNING=120s、非串流 PLANNING/PARSE_MD=90s、Gemma 4 上限 35s、GEOCODE=0.9s、其餘快速意圖=45s。"""
+    """多軌逾時分級：SSE PLANNING=120s、非串流 PLANNING/PARSE_MD=90s、Gemma 4 上限 35s、GEOCODE=0.9s、快速意圖=3.5s、抽取=15s（嚴格小於 25s 總預算保留備援空間）、對話=45s。"""
     override = _TIMEOUT_OVERRIDE_CTX.get()
     if isinstance(override, (int, float)) and override > 0:
         return float(override)
@@ -618,6 +634,10 @@ def _get_call_timeout(intent_type: str, model_name: Optional[str] = None) -> flo
         base_timeout = PLANNING_CALL_TIMEOUT
     elif intent_type == "GEOCODE":
         base_timeout = GEOCODE_CALL_TIMEOUT
+    elif intent_type in _FAST_INTENT_BOUNDED_INTENTS:
+        base_timeout = FAST_INTENT_CALL_TIMEOUT
+    elif intent_type in _EXTRACTION_BOUNDED_INTENTS:
+        base_timeout = EXTRACTION_CALL_TIMEOUT
     else:
         base_timeout = MODEL_CALL_TIMEOUT
 

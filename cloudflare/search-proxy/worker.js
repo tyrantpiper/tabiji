@@ -764,12 +764,16 @@ async function fetchDDGLite(q, limit, timeoutMs = 2800, locale = null, diag = nu
     }
     return list;
   } catch (err) {
-    if (diag && diag.ddgStatus === "not_run") {
+    if (diag) {
       const isTimeout =
         err?.name === "TimeoutError" ||
         activeSignal?.reason?.name === "TimeoutError" ||
         Boolean(activeSignal?.aborted);
-      diag.ddgStatus = isTimeout ? "timeout" : "error";
+      if (isTimeout) {
+        diag.ddgStatus = "timeout";
+      } else if (diag.ddgStatus === "not_run") {
+        diag.ddgStatus = "error";
+      }
     }
     return [];
   }

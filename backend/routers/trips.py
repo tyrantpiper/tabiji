@@ -1009,12 +1009,13 @@ async def get_trip_by_id(
                         member_rows = payload.get("members") if isinstance(payload.get("members"), list) else []
                         item_rows = payload.get("items") if isinstance(payload.get("items"), list) else []
                         trip_created_by = str(trip_row.get("created_by") or "").strip()
-                        # 🛡️ Zero-RTT Defense-in-Depth BOLA parity check (guards against SQL RPC drift & empty/null uid)
-                        owner_flag = (clean_uid != "" and clean_uid == trip_created_by)
+                        clean_uid_lower = clean_uid.lower()
+                        # 🛡️ Zero-RTT Defense-in-Depth BOLA parity check (case-insensitive parity with SQL RPC lower(btrim(...)))
+                        owner_flag = (clean_uid_lower != "" and clean_uid_lower == trip_created_by.lower())
                         member_flag = owner_flag or (
-                            clean_uid != ""
+                            clean_uid_lower != ""
                             and any(
-                                str(m.get("user_id") or "").strip() == clean_uid
+                                str(m.get("user_id") or "").strip().lower() == clean_uid_lower
                                 for m in member_rows
                                 if isinstance(m, dict)
                             )
@@ -1046,12 +1047,13 @@ async def get_trip_by_id(
             all_members_res = supabase.table("trip_members").select("id, user_id, user_name, user_avatar").eq("itinerary_id", trip_id).execute()
             member_rows = all_members_res.data or []
             trip_created_by = str(trip_row.get("created_by") or "").strip()
+            clean_uid_lower = clean_uid.lower()
             
-            owner_flag = (clean_uid != "" and clean_uid == trip_created_by)
+            owner_flag = (clean_uid_lower != "" and clean_uid_lower == trip_created_by.lower())
             member_flag = owner_flag or (
-                clean_uid != ""
+                clean_uid_lower != ""
                 and any(
-                    str(m.get("user_id") or "").strip() == clean_uid
+                    str(m.get("user_id") or "").strip().lower() == clean_uid_lower
                     for m in member_rows
                     if isinstance(m, dict)
                 )

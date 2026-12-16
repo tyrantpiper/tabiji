@@ -3175,7 +3175,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
         summary_citations_final = len(final_sources)
         summary_outcome = "ok"
         done_data = {
-            "model_used": model_name,
+            "model_used": summary_model_used or model_name,
             "raw_parts": raw_parts,
             "sources": final_sources,
             **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})

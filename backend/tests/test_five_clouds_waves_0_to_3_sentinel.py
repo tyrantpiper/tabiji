@@ -26,6 +26,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1186,3 +1187,166 @@ async def test_red_rel1_extraction_stream_sleep_overshoot_flushes_pending_503_er
         "503 error was dropped when sleep overshoot hit budget_exhausted_before_retry!"
     )
     assert any(a.get("code") == 503 for a in exc_info.value.attempts)
+
+
+@pytest.mark.asyncio
+async def test_red_rel1_extraction_per_model_timeout_never_starves_fallback():
+    """Adversarial regression: unmocked _get_call_timeout MUST stay strictly below
+    _get_total_extraction_budget so a primary timeout leaves headroom for Fallback #1."""
+    bounded_intents = (
+        "EXTRACTION",
+        "DAY_REVIEW",
+        "SUMMARIZE",
+        "POI_ENRICH",
+        "POI_RECOMMEND",
+        "MEMORY_EXTRACT",
+        "QUERY_REWRITE",
+        "INTENT_PARSE",
+        "UNIFIED_INTENT_REWRITE",
+        "GEOCODE",
+        "PLANNING",
+        "PARSE_MD",
+    )
+    for intent in bounded_intents:
+        per_model = model_manager._get_call_timeout(intent, "gemini-3.5-flash-lite")
+        total_budget = model_manager._get_total_extraction_budget(intent)
+        assert per_model < total_budget, (
+            f"Intent {intent}: per-model timeout {per_model}s >= total_budget {total_budget}s starves Fallback #1!"
+        )
+
+    # Dynamic check: when Primary times out on EXTRACTION, Fallback #1 MUST execute and succeed
+    called = []
+
+    async def _primary_hangs_fallback_succeeds(*, model, contents, config):
+        called.append(model)
+        if model == "gemini-3.5-flash-lite":
+            await asyncio.sleep(0.5)
+        resp = MagicMock()
+        resp.candidates = []
+        resp.text = json.dumps({"ok": True, "model": model})
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.aio.models.generate_content = _primary_hangs_fallback_succeeds
+
+    with patch.object(model_manager, "get_cached_client", return_value=mock_client), \
+         patch.object(model_manager, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]), \
+         patch.object(model_manager, "EXTRACTION_CALL_TIMEOUT", 0.05), \
+         patch.object(model_manager, "_get_total_extraction_budget", return_value=0.25):
+        out = await model_manager.call_extraction(
+            api_key="AIzaSyExtractionFallbackHeadroomKey123456",
+            prompt="parse receipt",
+            intent_type="EXTRACTION",
+        )
+    assert called == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert json.loads(out)["model"] == "gemini-3.1-flash-lite"
+
+
+def test_red_rel2_chinese_only_global_omits_generic_fallback_and_keeps_single_char_tokens():
+    """Adversarial regression: non-taxonomy CJK-only queries MUST NOT emit subjectless
+    'travel reddit recommendations tips', and single-char ASCII tokens like 'Terminal 1' / 'Exit A' are preserved."""
+    for cjk_only_q in ("日光東照宮門票", "鎌倉灌籃高手平交道", "澎湖花火節 2026", "阿里山小火車時刻表"):
+        lq, gq, meta = destination_taxonomy.generate_dual_queries(cjk_only_q, locale="zh")
+        assert meta["destination_code"] == "GLOBAL"
+        assert cjk_only_q in lq
+        assert gq == "", f"Subjectless generic global_query emitted for {cjk_only_q!r}: {gq!r}"
+
+    _, gq_t1, _ = destination_taxonomy.generate_dual_queries("東京 Terminal 1 美食", locale="zh")
+    assert "Terminal 1" in gq_t1, f"Single-char '1' dropped from global_query: {gq_t1!r}"
+
+    _, gq_exit_a, _ = destination_taxonomy.generate_dual_queries("台北 Exit A 咖啡", locale="zh")
+    assert "Exit A" in gq_exit_a, f"Single-char 'A' dropped from global_query: {gq_exit_a!r}"
+
+    _, gq_en_global, meta_en = destination_taxonomy.generate_dual_queries("Best cafe in Reykjavik", locale="en")
+    assert meta_en["destination_code"] == "GLOBAL"
+    assert "Reykjavik" in gq_en_global and "reddit" in gq_en_global.lower()
+
+
+@pytest.mark.asyncio
+async def test_red_rel1_stream_done_event_reports_actual_fallback_model_used(capsys):
+    """Adversarial regression: SSE event: done model_used MUST match actual fallback model (not stale DAILY_ROUTING[0])."""
+    model_manager.__reset_circuit_state_for_testing()
+    ok_stream = _TrackableTimedStream([(0.0, _make_text_chunk("Fallback model answered!"))])
+
+    async def _primary_503_fallback_ok(*, model, contents, config):
+        if model == "gemini-3.5-flash-lite":
+            raise _make_api_error(503, "primary overloaded")
+        return ok_stream
+
+    mock_client = MagicMock()
+    mock_client.aio.models.generate_content_stream = _primary_503_fallback_ok
+
+    with patch.object(backend_main.genai, "Client", return_value=mock_client), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]), \
+         patch.object(backend_main.asyncio, "sleep", AsyncMock()):
+        events = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key="AIzaSyDoneModelUsedParityKey123456789012",
+                history=[],
+                message="hello",
+                raw_user_message="hello",
+                locale="en",
+            )
+        ]
+
+    done_events = [ev for ev in events if ev.startswith("event: done")]
+    assert len(done_events) == 1
+    done_payload = json.loads(done_events[0].split("data:", 1)[1].strip())
+    assert done_payload["model_used"] == "gemini-3.1-flash-lite"
+
+    captured = capsys.readouterr().out
+    summary_lines = [line for line in captured.splitlines() if '"event":"chat_stream_summary"' in line]
+    assert summary_lines
+    summary = json.loads(summary_lines[-1])
+    assert summary["model_used"] == "gemini-3.1-flash-lite"
+
+
+def test_red_perf1_get_trip_by_id_case_insensitive_bola_matches_sql_rpc():
+    """Adversarial regression: Python defense-in-depth BOLA parity check MUST match SQL RPC lower(btrim(...))."""
+    trip_id = str(uuid.uuid4())
+    owner_lower = str(uuid.uuid4()).lower()
+    member_lower = str(uuid.uuid4()).lower()
+
+    class _CaseRpcSupabase:
+        def rpc(self, name, params):
+            class _Exec:
+                def execute(_self):
+                    return SimpleNamespace(data={
+                        "status": "ok",
+                        "trip": {
+                            "id": trip_id,
+                            "title": "Case Parity Trip",
+                            "created_by": owner_lower.upper(),
+                            "start_date": "2026-12-20",
+                            "end_date": "2026-12-22",
+                            "public_id": "pub_case123",
+                            "content": {},
+                        },
+                        "members": [
+                            {"id": "m1", "user_id": member_lower.upper(), "user_name": "Member", "user_avatar": None}
+                        ],
+                        "items": [],
+                    })
+            return _Exec()
+
+        def table(self, name):
+            raise AssertionError(f"Unexpected table() call on RPC fast-path: {name}")
+
+    fake_sb = _CaseRpcSupabase()
+    prev_overrides = dict(backend_main.app.dependency_overrides)
+    try:
+        backend_main.app.dependency_overrides[get_supabase] = lambda: fake_sb
+        client = TestClient(backend_main.app)
+
+        backend_main.app.dependency_overrides[get_verified_user] = lambda: owner_lower
+        r_owner = client.get(f"/api/trips/{trip_id}")
+        assert r_owner.status_code == 200, f"Owner with uppercase DB created_by falsely blocked: {r_owner.status_code}"
+
+        backend_main.app.dependency_overrides[get_verified_user] = lambda: member_lower
+        r_member = client.get(f"/api/trips/{trip_id}")
+        assert r_member.status_code == 200, f"Member with uppercase DB user_id falsely blocked: {r_member.status_code}"
+    finally:
+        backend_main.app.dependency_overrides.clear()
+        backend_main.app.dependency_overrides.update(prev_overrides)
+

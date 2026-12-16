@@ -594,6 +594,7 @@ def _localize_taxonomy_dest(matched_name: str, code: str, is_en: bool) -> str:
 
 
 _PURE_LATIN_ASCII_RE = re.compile(r"^[\x20-\x7E\u00C0-\u024F]+$")
+_HAS_LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00C0-\u024F]")
 _MAX_GLOBAL_TOPIC_INPUT_LEN = 500
 
 
@@ -606,7 +607,7 @@ def _extract_ascii_global_topic(clean_text: str) -> str:
         return ""
     if _PURE_LATIN_ASCII_RE.fullmatch(stripped) and not _HAS_CJK_RE.search(stripped):
         return re.sub(r"\s+", " ", stripped).strip()
-    latin_tokens = re.findall(r"[A-Za-z0-9\u00C0-\u024F][A-Za-z0-9\u00C0-\u024F'&.-]{1,32}", stripped)
+    latin_tokens = re.findall(r"[A-Za-z0-9\u00C0-\u024F](?:[A-Za-z0-9\u00C0-\u024F'&.-]{0,32})", stripped)
     return " ".join(latin_tokens).strip()
 
 
@@ -616,6 +617,10 @@ def _compose_global_query(global_dest: str, topic_text: str, global_terms: str) 
     dest_clean = _extract_ascii_global_topic(global_dest)
     terms_clean = _extract_ascii_global_topic(global_terms)
     topic_clean = _extract_ascii_global_topic(topic_text)
+    # Prevent subjectless generic searches (e.g. "travel reddit recommendations tips" or "2026 travel ...")
+    # when a non-Latin GLOBAL query has neither a mapped destination nor any Latin subject entity.
+    if not dest_clean and not _HAS_LATIN_LETTER_RE.search(topic_clean):
+        return ""
     # Deduplicate destination across global_dest, repeated mentions inside topic_clean, and global_terms
     if dest_clean:
         dest_re = re.compile(
