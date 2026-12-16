@@ -435,6 +435,61 @@ describe('Wave 1 (REL-2): Cloudflare Search-Proxy Bearer/v2/Budget/Cooldown', ()
         expect(vi.getTimerCount()).toBe(0)
         mod.__resetProviderCooldownsForTesting()
     })
+
+    it('reports ddgStatus=timeout when HTTP 200 headers arrive but body read stalls until timeout', async () => {
+        const mod = await import('../../cloudflare/search-proxy/worker.js')
+        mod.__resetProviderCooldownsForTesting()
+
+        let resolveBodyReadStart!: () => void
+        const bodyReadStarted = new Promise<void>((r) => {
+            resolveBodyReadStart = r
+        })
+
+        vi.useFakeTimers()
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = String(input)
+            if (url.includes('lite.duckduckgo.com')) {
+                return {
+                    status: 200,
+                    ok: true,
+                    text: () => {
+                        resolveBodyReadStart()
+                        return new Promise<string>((_, reject) => {
+                            if (init?.signal?.aborted) {
+                                reject(init.signal.reason || new DOMException('Timed out', 'TimeoutError'))
+                                return
+                            }
+                            init?.signal?.addEventListener('abort', () => {
+                                reject(init.signal?.reason || new DOMException('Timed out', 'TimeoutError'))
+                            })
+                        })
+                    },
+                } as unknown as Response
+            }
+            if (url.includes('news.google.com')) {
+                return new Response('<rss><channel></channel></rss>', { status: 200 })
+            }
+            return new Response('{}', { status: 404 })
+        })
+
+        const p = mod.default.fetch(
+            new Request('https://search-proxy.local/search?q=Taipei%202026&limit=3', {
+                headers: { 'x-tabidachi-key': 'sec' },
+            }),
+            { PROXY_SECRET: 'sec' },
+            {}
+        )
+        await bodyReadStarted
+        await vi.advanceTimersByTimeAsync(2600)
+        const res = await p
+        const json = await res.json()
+        expect(json.source).toBe('none')
+        expect(vi.getTimerCount()).toBe(0)
+        const warnText = warnSpy.mock.calls.map((c) => String(c[0])).join('\n')
+        expect(warnText).toContain('ddgStatus=timeout')
+        mod.__resetProviderCooldownsForTesting()
+    })
 })
 
 describe('Wave 1 (REL-1): consumeTripStream reader.cancel() in finally', () => {
