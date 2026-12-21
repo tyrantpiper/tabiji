@@ -628,7 +628,8 @@ async def test_b3_zero_pii_structured_telemetry_across_all_components(capsys):
          ))):
         assert await ai_router._calibrate_day_review_scores(DUMMY_KEY, f"1. 09:00 | {secret_text}") is None
 
-    # 2. geocode_country fallback log
+    # 2. geocode_country fallback log + Decision2/Fallback match & exception paths MUST never log PII/key to stdout
+    geocode_service.__reset_geocode_runtime_state_for_testing()
     with patch.object(geocode_service, "get_cached_client", return_value=MagicMock()), \
          patch.object(geocode_service, "call_decision", AsyncMock(return_value=decision_client.DecisionCallResult(
              answers={}, status="ok", model="gemini-decision-2"
@@ -643,6 +644,67 @@ async def test_b3_zero_pii_structured_telemetry_across_all_components(capsys):
             fallback_prompt_fn=lambda x: x,
             timeout_sec=0.0,
         )
+
+    geocode_service.__reset_geocode_runtime_state_for_testing()
+    with patch.object(geocode_service, "get_cached_client", return_value=MagicMock()), \
+         patch.object(geocode_service, "call_decision", AsyncMock(return_value=decision_client.DecisionCallResult(
+             answers={"country": SimpleNamespace(choice="JP", confidence=0.95)},
+             status="ok",
+             model="gemini-decision-2",
+         ))):
+        assert await geocode_service._detect_country_with_decision(
+            "title",
+            f"Tokyo {secret_text}",
+            DUMMY_KEY,
+            tag_name="trip_title",
+            decision_instruction="detect",
+            fallback_prompt_fn=lambda x: x,
+            timeout_sec=1.0,
+        ) == "JP"
+
+    geocode_service.__reset_geocode_runtime_state_for_testing()
+    with patch.object(geocode_service, "get_cached_client", return_value=MagicMock()), \
+         patch.object(geocode_service, "call_decision", AsyncMock(return_value=decision_client.DecisionCallResult(
+             answers={}, status="ok", model="gemini-decision-2"
+         ))), \
+         patch.object(model_manager, "call_extraction", AsyncMock(return_value="JP")):
+        assert await geocode_service._detect_country_with_decision(
+            "query",
+            f"Osaka {secret_text}",
+            DUMMY_KEY,
+            tag_name="query",
+            decision_instruction="detect",
+            fallback_prompt_fn=lambda x: x,
+            timeout_sec=1.0,
+        ) == "JP"
+
+    geocode_service.__reset_geocode_runtime_state_for_testing()
+    with patch.object(geocode_service, "get_cached_client", return_value=MagicMock()), \
+         patch.object(geocode_service, "call_decision", AsyncMock(return_value=decision_client.DecisionCallResult(
+             answers={}, status="ok", model="gemini-decision-2"
+         ))), \
+         patch.object(model_manager, "call_extraction", AsyncMock(side_effect=RuntimeError(f"upstream fail {DUMMY_KEY} {secret_text}"))):
+        assert await geocode_service._detect_country_with_decision(
+            "query",
+            f"Kyoto {secret_text}",
+            DUMMY_KEY,
+            tag_name="query",
+            decision_instruction="detect",
+            fallback_prompt_fn=lambda x: x,
+            timeout_sec=1.0,
+        ) is None
+
+    # Also verify legacy patched call_extraction_server exception branch never leaks raw exception details
+    with patch.object(geocode_service, "call_extraction_server", AsyncMock(side_effect=RuntimeError(f"legacy fail {DUMMY_KEY} {secret_text}"))):
+        assert await geocode_service._detect_country_with_decision(
+            "title",
+            f"Nara {secret_text}",
+            DUMMY_KEY,
+            tag_name="trip_title",
+            decision_instruction="detect",
+            fallback_prompt_fn=lambda x: x,
+            timeout_sec=1.0,
+        ) is None
 
     # 3. intent_router decision_fallback flag WITHOUT altering meta["source"]
     with patch.object(intent_router, "get_cached_client", return_value=MagicMock()), \
@@ -685,7 +747,9 @@ async def test_b3_zero_pii_structured_telemetry_across_all_components(capsys):
     assert last_sync["model_used"] == "gemini-3.5-flash-lite"
     assert isinstance(last_sync["decision_fallback"], bool)
 
-    # Zero PII / API Key / UUID in structured JSON logs
+    # Zero PII / API Key / UUID across BOTH structured JSON logs and plain stdout (CodeQL #198/#199 guard)
+    assert secret_text not in out
+    assert DUMMY_KEY not in out
     for log_obj in fb_logs + sync_logs:
         raw_json = json.dumps(log_obj, ensure_ascii=False)
         assert secret_text not in raw_json

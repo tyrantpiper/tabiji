@@ -188,17 +188,22 @@ describe('Wave 4 Module 4D: Structured intent_hint Sentinel Tests', () => {
         mockGetSecureApiKey.mockReturnValueOnce('')
         renderOpenChat()
 
-        // 1. Click pill with no API key -> early return must clear ref
+        // 1. Click pill with no API key -> early return must clear ref, render localized notice, never touch sessionStorage
+        window.sessionStorage.clear()
         fireEvent.click(screen.getByRole('button', { name: /幫我看這行程順不順/ }))
         fireEvent.click(screen.getByRole('button', { name: '發送訊息' }))
         expect(mockStreamChat).not.toHaveBeenCalled()
+        expect(screen.getByText(/請先設定 AI API Key/)).toBeInTheDocument()
+        expect(window.sessionStorage.getItem('tabiji_pending_ai_import_content')).toBeNull()
 
-        // Manual re-type after API key restored -> NO stale diagnosis hint
+        // Manual re-type after API key restored -> NO stale diagnosis hint and NO internal sentinel in chat history
         const textarea = screen.getByRole('textbox')
         fireEvent.change(textarea, { target: { value: '幫我看這行程順不順？' } })
         fireEvent.click(screen.getByRole('button', { name: '發送訊息' }))
         await waitFor(() => expect(mockStreamChat).toHaveBeenCalledTimes(1))
         expect(mockStreamChat.mock.calls[0][12]).toBeUndefined()
+        const sentHistory = mockStreamChat.mock.calls[0][2] as Array<{ displayContent?: string }>
+        expect(sentHistory.some((m) => m.displayContent === '__SETUP_REQUIRED__')).toBe(false)
 
         // 2. streamChat throws -> fallback POST /api/chat includes intent_hint
         mockStreamChat.mockRejectedValueOnce(new Error('stream down'))

@@ -33,6 +33,8 @@ import { type ParsedItinerary, type ParsedItineraryItem } from "@/lib/itinerary-
 import { stashPendingAiImport } from "@/lib/ai-import-handoff"
 import * as authSession from "@/lib/auth-session"
 
+const MISSING_KEY_SENTINEL = "__SETUP_REQUIRED__"
+
 export function isGreetingMessage(msg: {
     role?: string
     displayContent?: string
@@ -616,11 +618,10 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         // Check for API key
         const apiKey = getSecureApiKey()
         if (!apiKey) {
-            const errorMsg = t('ai_apikey_missing')
             setMessages(prev => [
                 ...prev,
                 hydrateMessage({ role: "user", displayContent: input }),
-                hydrateMessage({ role: "model", displayContent: errorMsg })
+                hydrateMessage({ role: "model", displayContent: MISSING_KEY_SENTINEL })
             ])
             setInput("")
             return
@@ -656,7 +657,9 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         const MAX_HISTORY = 25        // 最大直傳歷史條數
         const KEEP_RECENT = 10        // 每次壓縮至少保留最近 N 條原文
 
-        const nonGreetingMessages = messages.filter((m) => !isGreetingMessage(m))
+        const nonGreetingMessages = messages.filter(
+            (m) => !isGreetingMessage(m) && m.displayContent !== MISSING_KEY_SENTINEL
+        )
         const coveredCount = memoryState?.coveredCount ?? 0
         const uncoveredCount = nonGreetingMessages.length - coveredCount
         const targetCut = computeRollingSummaryCutIndex(nonGreetingMessages, KEEP_RECENT)
@@ -1865,6 +1868,9 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                                     </div>
                                                                 </div>
                                                             )
+                                                        }
+                                                        if (cleanContent === MISSING_KEY_SENTINEL) {
+                                                            return <ReactMarkdown remarkPlugins={[remarkGfm]}>{t('ai_apikey_missing')}</ReactMarkdown>
                                                         }
                                                         return <ReactMarkdown remarkPlugins={[remarkGfm]}>{cleanContent}</ReactMarkdown>
                                                     })()}

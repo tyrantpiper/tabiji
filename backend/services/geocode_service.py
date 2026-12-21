@@ -1522,7 +1522,7 @@ async def _detect_country_with_decision(
         except Exception as e:
             if is_confirmed_key_auth_failure(e):
                 _mark_country_detect_auth_failed()
-            print(f"ℹ️ [SmartGeo] {kind} 國家推斷跳過 ({e})")
+            print(f"ℹ️ [SmartGeo] {kind} 國家推斷跳過 ({type(e).__name__})")
             return None
 
     sanitized = _sanitize_xml_boundary_text(raw_text, max_len=160)
@@ -1561,7 +1561,7 @@ async def _detect_country_with_decision(
                 conf = clamp_unit_prob(getattr(ans, "confidence", None)) or 0.0
                 if choice in _VALID_COUNTRY_CODES and conf >= DECISION_CONFIDENCE_THRESHOLD:
                     _set_country_detect_cache(cache_key, choice)
-                    print(f"🧠 [Decision2] {kind} '{sanitized[:40]}' → Country: {choice} (conf={conf:.3f})")
+                    print(f"🧠 [Decision2] {kind} → Country: {choice} (conf={conf:.3f})")
                     return choice
                 if choice == "NONE" and conf >= DECISION_CONFIDENCE_THRESHOLD:
                     # 僅對高信心 NONE 寫入負快取（如 Ryan Su / 日韓 10 天），低信心異常結果不毒化快取
@@ -1605,13 +1605,13 @@ async def _detect_country_with_decision(
         result = str(raw).strip().strip("`'\". ").upper()
         if result in _VALID_COUNTRY_CODES:
             _set_country_detect_cache(cache_key, result)
-            print(f"🧠 [Fallback] {kind} '{sanitized[:40]}' → Country: {result}")
+            print(f"🧠 [Fallback] {kind} → Country: {result}")
             return result
         return None
     except Exception as e:
         if is_confirmed_key_auth_failure(e):
             _mark_country_detect_auth_failed()
-        print(f"ℹ️ [SmartGeo] {kind} 國家推斷跳過 ({e})，轉入關鍵字檢索")
+        print(f"ℹ️ [SmartGeo] {kind} 國家推斷跳過 ({type(e).__name__})，轉入關鍵字檢索")
         return None
 
 
