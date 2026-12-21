@@ -165,9 +165,14 @@ _STREAM_ACTIVE_TOTAL_CAP = 95.0
 _STREAM_PRESERVE_PARTIAL_MIN_CHARS = 140
 _STREAM_DISCONNECT_POLL_INTERVAL = 2.0
 _STREAM_HEARTBEAT_INTERVAL = 12.0
-_STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET = 55.0
-_STREAM_PRIMARY_FIRST_OUTPUT_CAP = 25.0
-_STREAM_FALLBACK_FIRST_OUTPUT_CAP = 20.0
+_STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET = 35.0
+_STREAM_PRIMARY_FIRST_OUTPUT_CAP = 12.0
+_STREAM_FALLBACK_FIRST_OUTPUT_CAP = 7.0
+_STREAM_GEO_JOIN_GRACE_WHEN_WEB_READY = 0.6
+_STREAM_MEMORY_INNER_TIMEOUT = 3.5
+_STREAM_MEMORY_JOIN_CAP_DIRECT = 1.5
+_STREAM_MEMORY_JOIN_CAP_AFTER_PREFETCH = 0.4
+_STREAM_PRICE_INNER_TIMEOUT = 1.5
 _CONVERSATIONAL_REWRITE_CUE_RE = re.compile(
     r"(?:有什麼|什麼|哪裡|哪家|哪間|今年|最近|近期|最火|熱門|新開|推薦|必吃|必去|怎麼樣|[?？]|"
     r"\b(?:what(?:'s| is| are)?|any|recommend\w*|best|top|trending|popular|new|recently)\b)",
@@ -2305,21 +2310,29 @@ async def stream_chat_generator(
     summary_geo_ms: Optional[int] = None
     summary_pre_stream_ms: Optional[int] = None
     summary_first_token_ttft_ms: Optional[int] = None
+    summary_final_first_token_ttft_ms: Optional[int] = None
     summary_first_chunk_ms: Optional[int] = None
     summary_model_used: Optional[str] = None
     summary_decision_fallback = False
     summary_tool_call_count = 0
     summary_fallback_count = 0
+    summary_reset_count = 0
     summary_citations_final = 0
     api_key_present = bool(isinstance(api_key, str) and api_key.strip())
     geo_task: Optional[asyncio.Task] = None
+    memory_task: Optional[asyncio.Task] = None
+    price_task: Optional[asyncio.Task] = None
+    ctx_launch_mono: Optional[float] = None
     geo_elapsed_holder: Dict[str, Optional[int]] = {"ms": None}
     search_t0: Optional[float] = None
 
     def _mark_first_output() -> None:
-        nonlocal summary_first_token_ttft_ms
+        nonlocal summary_first_token_ttft_ms, summary_final_first_token_ttft_ms
+        elapsed_ms = int(round((time.monotonic() - req_start_mono) * 1000))
         if summary_first_token_ttft_ms is None:
-            summary_first_token_ttft_ms = int(round((time.monotonic() - req_start_mono) * 1000))
+            summary_first_token_ttft_ms = elapsed_ms
+        if summary_final_first_token_ttft_ms is None:
+            summary_final_first_token_ttft_ms = elapsed_ms
 
     is_en_stream = bool(locale and str(locale).strip().lower().startswith("en"))
     try:
@@ -2412,7 +2425,7 @@ async def stream_chat_generator(
         clean_search_eval = _strip_spoofed_trip_context_tags(eval_message) or eval_message
         is_pure_greeting = not trimmed_eval or (len(trimmed_eval) <= 30 and bool(GREETING_PATTERN.match(trimmed_eval) or PRAISE_PATTERN.match(trimmed_eval)))
 
-        # [Wave 2.3 / Wave 5A / P2-C] 並行拉取即時機票票價 (<=1.5s) 與登入用戶偏好記憶 (<=0.8s)，嚴禁寫入 system_instruction
+        # [Wave 2.3 / Wave 5A / P2-C] 背景非阻塞啟動即時機票票價與登入用戶偏好記憶，與 SEARCH/URL/地標豐富化並行重疊，嚴禁寫入 system_instruction
         if not auth_failed and not is_pure_greeting:
             has_pricing_ctx = isinstance(itinerary_for_pricing, dict) and bool(itinerary_for_pricing)
             has_memory_ctx = bool(user_id and supabase_client is not None)
@@ -2421,8 +2434,10 @@ async def stream_chat_generator(
                     try:
                         return await asyncio.wait_for(
                             _build_price_context(itinerary_for_pricing, locale=locale),
-                            timeout=1.5,
+                            timeout=_STREAM_PRICE_INNER_TIMEOUT,
                         )
+                    except asyncio.CancelledError:
+                        raise
                     except Exception:
                         return ""
 
@@ -2430,26 +2445,18 @@ async def stream_chat_generator(
                     try:
                         return await asyncio.wait_for(
                             MemoryService.get_preferences_context(user_id, supabase_client, locale=locale),
-                            timeout=0.8,
+                            timeout=_STREAM_MEMORY_INNER_TIMEOUT,
                         )
+                    except asyncio.CancelledError:
+                        raise
                     except Exception:
                         return ""
 
-                ctx_tasks = []
-                ctx_kinds = []
+                ctx_launch_mono = time.monotonic()
                 if has_memory_ctx:
-                    ctx_tasks.append(_safe_memory_ctx())
-                    ctx_kinds.append("memory")
+                    memory_task = asyncio.create_task(_safe_memory_ctx())
                 if has_pricing_ctx:
-                    ctx_tasks.append(_safe_price_ctx())
-                    ctx_kinds.append("price")
-
-                ctx_results = await asyncio.gather(*ctx_tasks, return_exceptions=True)
-                for kind_name, ctx_val in zip(ctx_kinds, ctx_results):
-                    if isinstance(ctx_val, str) and ctx_val:
-                        message = f"{message}{ctx_val}"
-                        if kind_name == "memory":
-                            print(f"[BRAIN] [StreamMemory] 注入使用者偏好脈絡 (uid:{_mask_user_id_for_log(user_id)})")
+                    price_task = asyncio.create_task(_safe_price_ctx())
         
         if is_pure_greeting:
             active_tools = None
@@ -2998,7 +3005,37 @@ async def stream_chat_generator(
             # 🟢 匯合並行啟動的空間 POI 地理檢索結果（於 retain_place_card_tools 判定與主串流工具卸載前完成）
             if geo_task is not None:
                 try:
-                    geo_results = await geo_task
+                    if candidate_sources:
+                        done_geo, _ = await asyncio.wait(
+                            {geo_task},
+                            timeout=_STREAM_GEO_JOIN_GRACE_WHEN_WEB_READY,
+                        )
+                        if geo_task in done_geo:
+                            geo_results = geo_task.result()
+                        else:
+                            raise asyncio.TimeoutError()
+                    else:
+                        geo_results = await geo_task
+                except asyncio.TimeoutError:
+                    geo_results = []
+                    def _consume_geo_exc(task: asyncio.Task) -> None:
+                        if task.done() and not task.cancelled():
+                            try:
+                                task.exception()
+                            except BaseException:
+                                pass
+                    if not geo_task.done():
+                        geo_task.add_done_callback(_consume_geo_exc)
+                        geo_task.cancel()
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.gather(geo_task, return_exceptions=True),
+                            timeout=0.5,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -3008,7 +3045,7 @@ async def stream_chat_generator(
                         executed_geo_results = geo_results
                         executed_geo_anchor = inferred_anchor
                 finally:
-                    if geo_task.done():
+                    if geo_task is not None and geo_task.done():
                         summary_geo_ms = geo_elapsed_holder.get("ms")
                         geo_task = None
 
@@ -3189,6 +3226,99 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     parts=[genai.types.Part.from_text(text=landmark_prompt_note)]
                 ))
 
+        # 🟢 匯合背景偏好記憶與即時票價（嚴格附加於最後一則 user 訊息尾端，絕不寫入 system_instruction；auth_failed 或斷線時立即回收）
+        pending_ctx_pairs: List[tuple[str, asyncio.Task]] = []
+        if memory_task is not None:
+            pending_ctx_pairs.append(("memory", memory_task))
+        if price_task is not None:
+            pending_ctx_pairs.append(("price", price_task))
+        if pending_ctx_pairs:
+            if await _is_client_disconnected(http_request):
+                summary_outcome = "client_disconnected"
+                return
+
+            def _consume_ctx_exc(task: asyncio.Task) -> None:
+                if task.done() and not task.cancelled():
+                    try:
+                        task.exception()
+                    except BaseException:
+                        pass
+
+            if auth_failed:
+                for _, c_task in pending_ctx_pairs:
+                    if not c_task.done():
+                        c_task.add_done_callback(_consume_ctx_exc)
+                        c_task.cancel()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*(t for _, t in pending_ctx_pairs), return_exceptions=True),
+                        timeout=0.5,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+            else:
+                already_elapsed = (
+                    max(0.0, time.monotonic() - ctx_launch_mono)
+                    if ctx_launch_mono is not None
+                    else 0.0
+                )
+                remaining_direct = max(0.0, _STREAM_MEMORY_JOIN_CAP_DIRECT - already_elapsed)
+                ran_prestream_io = bool(
+                    search_pipeline_ran
+                    or cleaned_urls
+                    or landmark_prompt_note
+                    or summary_rewrite_ms is not None
+                )
+                if ran_prestream_io:
+                    join_timeout = max(_STREAM_MEMORY_JOIN_CAP_AFTER_PREFETCH, remaining_direct)
+                else:
+                    join_timeout = remaining_direct
+
+                wait_tasks = [t for _, t in pending_ctx_pairs if not t.done()]
+                if wait_tasks and join_timeout > 0.0:
+                    await asyncio.wait(wait_tasks, timeout=join_timeout)
+
+                still_pending = [t for _, t in pending_ctx_pairs if not t.done()]
+                if still_pending:
+                    for c_task in still_pending:
+                        c_task.add_done_callback(_consume_ctx_exc)
+                        c_task.cancel()
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.gather(*still_pending, return_exceptions=True),
+                            timeout=0.5,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
+
+                for kind_name, c_task in pending_ctx_pairs:
+                    if not c_task.done() or c_task.cancelled():
+                        continue
+                    try:
+                        if c_task.exception() is not None:
+                            continue
+                        ctx_val = c_task.result()
+                    except BaseException:
+                        continue
+                    if isinstance(ctx_val, str) and ctx_val:
+                        if contents and contents[-1].role == "user":
+                            contents[-1].parts.append(genai.types.Part.from_text(text=ctx_val))
+                        else:
+                            contents.append(genai.types.Content(
+                                role="user",
+                                parts=[genai.types.Part.from_text(text=ctx_val)]
+                            ))
+                        if kind_name == "memory":
+                            print(f"[BRAIN] [StreamMemory] 注入使用者偏好脈絡 (uid:{_mask_user_id_for_log(user_id)})")
+            if memory_task is not None and memory_task.done():
+                memory_task = None
+            if price_task is not None and price_task.done():
+                price_task = None
+
         # 嘗試路由陣列中的每個模型 (使用智慧路由：含多租戶熔斷與 Gemma 備援)
         summary_pre_stream_ms = int(round((time.monotonic() - req_start_mono) * 1000))
         effective_routing = build_effective_routing(detected_intent, DAILY_ROUTING, api_key=api_key)
@@ -3198,7 +3328,17 @@ Live geographic coordinates have been verified above. When recommending nearby r
         collected_function_calls = []  # 🟢 準備收集所有 Function Calls
         prefetched_sources = copy.deepcopy(sources)
         prefetched_contents = copy.deepcopy(contents)
-        interactive_first_output_deadline = asyncio.get_running_loop().time() + _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET
+        pre_stream_sec = max(0.0, time.monotonic() - req_start_mono)
+        min_stream_floor = min(
+            _STREAM_PRIMARY_FIRST_OUTPUT_CAP + _STREAM_FALLBACK_FIRST_OUTPUT_CAP,
+            _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET,
+        )
+        effective_interactive_budget = max(
+            min_stream_floor,
+            _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET - pre_stream_sec,
+        )
+        interactive_first_output_deadline = asyncio.get_running_loop().time() + effective_interactive_budget
+        upstream_5xx_seen = False
         for i, candidate_model in enumerate(effective_routing):
             if await _is_client_disconnected(http_request):
                 summary_outcome = "client_disconnected"
@@ -3208,7 +3348,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
             if i > 0 and rem_interactive_budget <= 0.1:
                 logger.warning(
                     "⏱️ [Stream Budget] Interactive first-output budget (%.1fs) exhausted before %s",
-                    _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET,
+                    effective_interactive_budget,
                     candidate_model,
                 )
                 break
@@ -3474,17 +3614,21 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                         summary_outcome = "client_disconnected"
                                         return
                                     continue
-                            if err_code in (500, 502, 503, 504) and not retried_5xx:
-                                sleep_sec = 0.8 + random.uniform(0.05, 0.25)
-                                if (rem_for_retry - sleep_sec) > 0.15:
-                                    retried_5xx = True
-                                    last_retryable_api_error = api_err
-                                    print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
-                                    await asyncio.sleep(sleep_sec)
-                                    if await _is_client_disconnected(http_request):
-                                        summary_outcome = "client_disconnected"
-                                        return
-                                    continue
+                            if err_code in (500, 502, 503, 504):
+                                if i == 0 and not upstream_5xx_seen and not retried_5xx:
+                                    upstream_5xx_seen = True
+                                    sleep_sec = 0.8 + random.uniform(0.05, 0.25)
+                                    if (rem_for_retry - sleep_sec) > 0.15:
+                                        retried_5xx = True
+                                        last_retryable_api_error = api_err
+                                        print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
+                                        await asyncio.sleep(sleep_sec)
+                                        if await _is_client_disconnected(http_request):
+                                            summary_outcome = "client_disconnected"
+                                            return
+                                        continue
+                                else:
+                                    upstream_5xx_seen = True
                         raise
                     finally:
                         if pending_task is not None:
@@ -3552,6 +3696,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     logger.warning(f"⚠️ [Stream] {candidate_model} 回傳空白內容 (thought-only/empty): {diag}")
                     record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
                     if emitted_any_output:
+                        summary_reset_count += 1
+                        summary_final_first_token_ttft_ms = None
                         yield f'event: reset\ndata: {json.dumps({"reason": "empty_fallback", "model": candidate_model})}\n\n'
                         await asyncio.sleep(0)
                     if i + 1 < len(effective_routing):
@@ -3604,6 +3750,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 # 🛡️ 429 速率限制平滑降級與多租戶熔斷記錄（嚴格遵守不對 asyncio.TimeoutError 觸發熔斷鐵律）
                 if isinstance(gen_error, _MODEL_API_ERRORS):
                     gen_code = _get_api_error_code(gen_error)
+                    if gen_code in (500, 502, 503, 504):
+                        upstream_5xx_seen = True
                     is_429 = (gen_code == 429)
                     if classify_api_error(gen_error) not in ("auth_fail", "bad_request", "config_unsupported"):
                         record_model_error(candidate_model, api_key=api_key, is_rate_limit=is_429)
@@ -3636,6 +3784,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     return
 
                 if emitted_any_output:
+                    summary_reset_count += 1
+                    summary_final_first_token_ttft_ms = None
                     yield f'event: reset\ndata: {json.dumps({"reason": "fallback", "model": candidate_model})}\n\n'
                     await asyncio.sleep(0)
 
@@ -3771,14 +3921,29 @@ Live geographic coordinates have been verified above. When recommending nearby r
         yield f'event: error\ndata: {json.dumps({"message": safe_stream_err, "code": 500})}\n\n'
     finally:
         try:
-            if geo_task is not None:
-                if not geo_task.done():
-                    geo_task.cancel()
+            bg_tasks_to_reap = [t for t in (geo_task, memory_task, price_task) if t is not None]
+            if bg_tasks_to_reap:
+                def _consume_bg_exc(task: asyncio.Task) -> None:
+                    if task.done() and not task.cancelled():
+                        try:
+                            task.exception()
+                        except BaseException:
+                            pass
+
+                for bg_t in bg_tasks_to_reap:
+                    if bg_t.done():
+                        _consume_bg_exc(bg_t)
+                    else:
+                        bg_t.add_done_callback(_consume_bg_exc)
+                        bg_t.cancel()
                 try:
-                    await asyncio.gather(geo_task, return_exceptions=True)
+                    await asyncio.wait_for(
+                        asyncio.gather(*bg_tasks_to_reap, return_exceptions=True),
+                        timeout=1.0,
+                    )
                 except BaseException:
                     pass
-                if summary_geo_ms is None:
+                if geo_task is not None and summary_geo_ms is None:
                     summary_geo_ms = geo_elapsed_holder.get("ms")
             if summary_search_ms is None and search_t0 is not None:
                 summary_search_ms = int(round((time.monotonic() - search_t0) * 1000))
@@ -3801,10 +3966,12 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     "pre_stream_ms": summary_pre_stream_ms,
                     "first_chunk_ms": summary_first_chunk_ms,
                     "first_token_ttft_ms": summary_first_token_ttft_ms,
+                    "final_first_token_ttft_ms": summary_final_first_token_ttft_ms,
                     "total_ms": int(round((time.monotonic() - req_start_mono) * 1000)),
                     "model_used": summary_model_used,
                     "tool_call_count": summary_tool_call_count,
                     "fallback_count": summary_fallback_count,
+                    "reset_count": summary_reset_count,
                     "citations_final": summary_citations_final,
                     "api_key_present": api_key_present,
                 }

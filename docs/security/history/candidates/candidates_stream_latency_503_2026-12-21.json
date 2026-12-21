@@ -1,0 +1,74 @@
+[
+  {
+    "id": "backend/services/memory_service.py:sl503_300s_ttl_cache_invalidation_and_toctou",
+    "file_path": "backend/services/memory_service.py",
+    "start_line": 25,
+    "end_line": 265,
+    "severity": "medium",
+    "attack_vector": "cache_invalidation_and_cross_tenant_isolation",
+    "hypothesis": "Extending _PREF_CACHE_TTL_SEC to 300s may permit stale preference writebacks under concurrent invalidation races, negative-cache transient soft errors, or allow cross-user or cross-locale cache collisions."
+  },
+  {
+    "id": "backend/services/poi_service.py:sl503_photon_early_exit_task_cancellation_and_overpass_circuit",
+    "file_path": "backend/services/poi_service.py",
+    "start_line": 830,
+    "end_line": 965,
+    "severity": "medium",
+    "attack_vector": "async_task_lifecycle_and_cancellation_safety",
+    "hypothesis": "Switching search_poi_combined to asyncio.create_task and asyncio.wait could leak pending child tasks or unretrieved task exceptions on early exit or external cancellation, or prematurely cancel Overpass when opentripmap or fallback returns an empty list."
+  },
+  {
+    "id": "backend/services/model_manager.py:sl503_soft_demote_circuit_isolation_and_routing_order",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 2025,
+    "end_line": 2258,
+    "severity": "medium",
+    "attack_vector": "multi_tenant_routing_isolation_and_state_decay",
+    "hypothesis": "Adding soft_demote_until inside _CIRCUIT_STATE and reordering candidates in build_effective_routing could leak one API key's soft-demotion state to another tenant, allow a shorter 429 cooldown to shorten a 20s 5xx demotion, demote Gemini models behind Gemma rescue models, or fail to clear soft_demote_until on success."
+  },
+  {
+    "id": "backend/main.py:sl503_geo_bounded_join_cancellation",
+    "file_path": "backend/main.py",
+    "start_line": 2995,
+    "end_line": 3045,
+    "severity": "medium",
+    "attack_vector": "async_task_cancellation_and_timeout_safety",
+    "hypothesis": "Adding a 0.6s wait_for timeout on geo_task when candidate_sources is non-empty could swallow external CancelledError, leak an uncancelled geo_task, or drop summary_geo_ms accounting."
+  },
+  {
+    "id": "backend/main.py:sl503_parallel_memory_join_and_budget_accounting",
+    "file_path": "backend/main.py",
+    "start_line": 3212,
+    "end_line": 3322,
+    "severity": "medium",
+    "attack_vector": "prompt_boundary_task_reclamation_and_budget_accounting",
+    "hypothesis": "Joining background memory_task and price_task before model streaming could place untrusted preference data in system_instruction, drop context on model fallback, fail to cancel pending tasks when auth_failed is true or join times out, or starve the interactive first-output deadline when pre_stream_sec is large."
+  },
+  {
+    "id": "backend/main.py:sl503_503_retry_suppression_and_event_reset_telemetry",
+    "file_path": "backend/main.py",
+    "start_line": 3565,
+    "end_line": 3765,
+    "severity": "medium",
+    "attack_vector": "retry_storm_and_reset_telemetry_consistency",
+    "hypothesis": "Gating 5xx short retries with upstream_5xx_seen and tracking reset_count and final_first_token_ttft_ms across event: reset paths could miss empty_fallback resets, fail to set upstream_5xx_seen on mid-stream 503, or break partial-output preservation."
+  },
+  {
+    "id": "backend/main.py:sl503_finally_reap_and_summary_zero_pii",
+    "file_path": "backend/main.py",
+    "start_line": 3875,
+    "end_line": 3940,
+    "severity": "low",
+    "attack_vector": "task_reclamation_and_pii_log_redaction",
+    "hypothesis": "Reaping (geo_task, memory_task, price_task) in finally and adding final_first_token_ttft_ms and reset_count to chat_stream_summary could leave unfinished tasks uncancelled on early exit or leak user PII or API keys into structured logs."
+  },
+  {
+    "id": "backend/services/destination_taxonomy.py:sl503_query_rewrite_zero_pii_logging",
+    "file_path": "backend/services/destination_taxonomy.py",
+    "start_line": 1270,
+    "end_line": 1370,
+    "severity": "low",
+    "attack_vector": "pii_and_credential_log_redaction",
+    "hypothesis": "Logging candidate timeout, APIError, and generic exceptions inside extract_search_queries_with_lite could write raw user queries, URLs, or exception strings containing sensitive data to logs, or interfere with auth_failed early propagation."
+  }
+]

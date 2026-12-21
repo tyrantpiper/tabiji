@@ -875,12 +875,15 @@ async def test_b4_memory_service_60s_cache_isolation_thread_safety_and_all_inval
     await MemoryService.get_preferences_context(OWNER_UID, sb_del, locale="zh")
     assert db_hits["count"] == hits_pre_gdpr_check + 1
 
-    # 5. TTL expiry after 60s triggers fresh read
+    # 5. TTL expiry after _PREF_CACHE_TTL_SEC (300s) triggers fresh read (still cached at 299s)
     base_t = 1000.0
     monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t)
     await MemoryService.get_preferences_context(OWNER_UID, sb, locale="zh")
     hits_at_t0 = db_hits["count"]
-    monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t + 61.0)
+    monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t + memory_service._PREF_CACHE_TTL_SEC - 1.0)
+    await MemoryService.get_preferences_context(OWNER_UID, sb, locale="zh")
+    assert db_hits["count"] == hits_at_t0
+    monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t + memory_service._PREF_CACHE_TTL_SEC + 1.0)
     await MemoryService.get_preferences_context(OWNER_UID, sb, locale="zh")
     assert db_hits["count"] == hits_at_t0 + 1
 

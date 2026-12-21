@@ -1,0 +1,788 @@
+diff --git a/backend/main.py b/backend/main.py
+index bff541c..669cda5 100644
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -165,9 +165,14 @@ _STREAM_ACTIVE_TOTAL_CAP = 95.0
+ _STREAM_PRESERVE_PARTIAL_MIN_CHARS = 140
+ _STREAM_DISCONNECT_POLL_INTERVAL = 2.0
+ _STREAM_HEARTBEAT_INTERVAL = 12.0
+-_STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET = 55.0
+-_STREAM_PRIMARY_FIRST_OUTPUT_CAP = 25.0
+-_STREAM_FALLBACK_FIRST_OUTPUT_CAP = 20.0
++_STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET = 35.0
++_STREAM_PRIMARY_FIRST_OUTPUT_CAP = 12.0
++_STREAM_FALLBACK_FIRST_OUTPUT_CAP = 7.0
++_STREAM_GEO_JOIN_GRACE_WHEN_WEB_READY = 0.6
++_STREAM_MEMORY_INNER_TIMEOUT = 3.5
++_STREAM_MEMORY_JOIN_CAP_DIRECT = 1.5
++_STREAM_MEMORY_JOIN_CAP_AFTER_PREFETCH = 0.4
++_STREAM_PRICE_INNER_TIMEOUT = 1.5
+ _CONVERSATIONAL_REWRITE_CUE_RE = re.compile(
+     r"(?:有什麼|什麼|哪裡|哪家|哪間|今年|最近|近期|最火|熱門|新開|推薦|必吃|必去|怎麼樣|[?？]|"
+     r"\b(?:what(?:'s| is| are)?|any|recommend\w*|best|top|trending|popular|new|recently)\b)",
+@@ -2305,21 +2310,29 @@ async def stream_chat_generator(
+     summary_geo_ms: Optional[int] = None
+     summary_pre_stream_ms: Optional[int] = None
+     summary_first_token_ttft_ms: Optional[int] = None
++    summary_final_first_token_ttft_ms: Optional[int] = None
+     summary_first_chunk_ms: Optional[int] = None
+     summary_model_used: Optional[str] = None
+     summary_decision_fallback = False
+     summary_tool_call_count = 0
+     summary_fallback_count = 0
++    summary_reset_count = 0
+     summary_citations_final = 0
+     api_key_present = bool(isinstance(api_key, str) and api_key.strip())
+     geo_task: Optional[asyncio.Task] = None
++    memory_task: Optional[asyncio.Task] = None
++    price_task: Optional[asyncio.Task] = None
++    ctx_launch_mono: Optional[float] = None
+     geo_elapsed_holder: Dict[str, Optional[int]] = {"ms": None}
+     search_t0: Optional[float] = None
+ 
+     def _mark_first_output() -> None:
+-        nonlocal summary_first_token_ttft_ms
++        nonlocal summary_first_token_ttft_ms, summary_final_first_token_ttft_ms
++        elapsed_ms = int(round((time.monotonic() - req_start_mono) * 1000))
+         if summary_first_token_ttft_ms is None:
+-            summary_first_token_ttft_ms = int(round((time.monotonic() - req_start_mono) * 1000))
++            summary_first_token_ttft_ms = elapsed_ms
++        if summary_final_first_token_ttft_ms is None:
++            summary_final_first_token_ttft_ms = elapsed_ms
+ 
+     is_en_stream = bool(locale and str(locale).strip().lower().startswith("en"))
+     try:
+@@ -2412,7 +2425,7 @@ async def stream_chat_generator(
+         clean_search_eval = _strip_spoofed_trip_context_tags(eval_message) or eval_message
+         is_pure_greeting = not trimmed_eval or (len(trimmed_eval) <= 30 and bool(GREETING_PATTERN.match(trimmed_eval) or PRAISE_PATTERN.match(trimmed_eval)))
+ 
+-        # [Wave 2.3 / Wave 5A / P2-C] 並行拉取即時機票票價 (<=1.5s) 與登入用戶偏好記憶 (<=0.8s)，嚴禁寫入 system_instruction
++        # [Wave 2.3 / Wave 5A / P2-C] 背景非阻塞啟動即時機票票價與登入用戶偏好記憶，與 SEARCH/URL/地標豐富化並行重疊，嚴禁寫入 system_instruction
+         if not auth_failed and not is_pure_greeting:
+             has_pricing_ctx = isinstance(itinerary_for_pricing, dict) and bool(itinerary_for_pricing)
+             has_memory_ctx = bool(user_id and supabase_client is not None)
+@@ -2421,8 +2434,10 @@ async def stream_chat_generator(
+                     try:
+                         return await asyncio.wait_for(
+                             _build_price_context(itinerary_for_pricing, locale=locale),
+-                            timeout=1.5,
++                            timeout=_STREAM_PRICE_INNER_TIMEOUT,
+                         )
++                    except asyncio.CancelledError:
++                        raise
+                     except Exception:
+                         return ""
+ 
+@@ -2430,26 +2445,18 @@ async def stream_chat_generator(
+                     try:
+                         return await asyncio.wait_for(
+                             MemoryService.get_preferences_context(user_id, supabase_client, locale=locale),
+-                            timeout=0.8,
++                            timeout=_STREAM_MEMORY_INNER_TIMEOUT,
+                         )
++                    except asyncio.CancelledError:
++                        raise
+                     except Exception:
+                         return ""
+ 
+-                ctx_tasks = []
+-                ctx_kinds = []
++                ctx_launch_mono = time.monotonic()
+                 if has_memory_ctx:
+-                    ctx_tasks.append(_safe_memory_ctx())
+-                    ctx_kinds.append("memory")
++                    memory_task = asyncio.create_task(_safe_memory_ctx())
+                 if has_pricing_ctx:
+-                    ctx_tasks.append(_safe_price_ctx())
+-                    ctx_kinds.append("price")
+-
+-                ctx_results = await asyncio.gather(*ctx_tasks, return_exceptions=True)
+-                for kind_name, ctx_val in zip(ctx_kinds, ctx_results):
+-                    if isinstance(ctx_val, str) and ctx_val:
+-                        message = f"{message}{ctx_val}"
+-                        if kind_name == "memory":
+-                            print(f"[BRAIN] [StreamMemory] 注入使用者偏好脈絡 (uid:{_mask_user_id_for_log(user_id)})")
++                    price_task = asyncio.create_task(_safe_price_ctx())
+         
+         if is_pure_greeting:
+             active_tools = None
+@@ -2998,7 +3005,37 @@ async def stream_chat_generator(
+             # 🟢 匯合並行啟動的空間 POI 地理檢索結果（於 retain_place_card_tools 判定與主串流工具卸載前完成）
+             if geo_task is not None:
+                 try:
+-                    geo_results = await geo_task
++                    if candidate_sources:
++                        done_geo, _ = await asyncio.wait(
++                            {geo_task},
++                            timeout=_STREAM_GEO_JOIN_GRACE_WHEN_WEB_READY,
++                        )
++                        if geo_task in done_geo:
++                            geo_results = geo_task.result()
++                        else:
++                            raise asyncio.TimeoutError()
++                    else:
++                        geo_results = await geo_task
++                except asyncio.TimeoutError:
++                    geo_results = []
++                    def _consume_geo_exc(task: asyncio.Task) -> None:
++                        if task.done() and not task.cancelled():
++                            try:
++                                task.exception()
++                            except BaseException:
++                                pass
++                    if not geo_task.done():
++                        geo_task.add_done_callback(_consume_geo_exc)
++                        geo_task.cancel()
++                    try:
++                        await asyncio.wait_for(
++                            asyncio.gather(geo_task, return_exceptions=True),
++                            timeout=0.5,
++                        )
++                    except asyncio.CancelledError:
++                        raise
++                    except Exception:
++                        pass
+                 except asyncio.CancelledError:
+                     raise
+                 except Exception:
+@@ -3008,7 +3045,7 @@ async def stream_chat_generator(
+                         executed_geo_results = geo_results
+                         executed_geo_anchor = inferred_anchor
+                 finally:
+-                    if geo_task.done():
++                    if geo_task is not None and geo_task.done():
+                         summary_geo_ms = geo_elapsed_holder.get("ms")
+                         geo_task = None
+ 
+@@ -3189,6 +3226,99 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                     parts=[genai.types.Part.from_text(text=landmark_prompt_note)]
+                 ))
+ 
++        # 🟢 匯合背景偏好記憶與即時票價（嚴格附加於最後一則 user 訊息尾端，絕不寫入 system_instruction；auth_failed 或斷線時立即回收）
++        pending_ctx_pairs: List[tuple[str, asyncio.Task]] = []
++        if memory_task is not None:
++            pending_ctx_pairs.append(("memory", memory_task))
++        if price_task is not None:
++            pending_ctx_pairs.append(("price", price_task))
++        if pending_ctx_pairs:
++            if await _is_client_disconnected(http_request):
++                summary_outcome = "client_disconnected"
++                return
++
++            def _consume_ctx_exc(task: asyncio.Task) -> None:
++                if task.done() and not task.cancelled():
++                    try:
++                        task.exception()
++                    except BaseException:
++                        pass
++
++            if auth_failed:
++                for _, c_task in pending_ctx_pairs:
++                    if not c_task.done():
++                        c_task.add_done_callback(_consume_ctx_exc)
++                        c_task.cancel()
++                try:
++                    await asyncio.wait_for(
++                        asyncio.gather(*(t for _, t in pending_ctx_pairs), return_exceptions=True),
++                        timeout=0.5,
++                    )
++                except asyncio.CancelledError:
++                    raise
++                except Exception:
++                    pass
++            else:
++                already_elapsed = (
++                    max(0.0, time.monotonic() - ctx_launch_mono)
++                    if ctx_launch_mono is not None
++                    else 0.0
++                )
++                remaining_direct = max(0.0, _STREAM_MEMORY_JOIN_CAP_DIRECT - already_elapsed)
++                ran_prestream_io = bool(
++                    search_pipeline_ran
++                    or cleaned_urls
++                    or landmark_prompt_note
++                    or summary_rewrite_ms is not None
++                )
++                if ran_prestream_io:
++                    join_timeout = max(_STREAM_MEMORY_JOIN_CAP_AFTER_PREFETCH, remaining_direct)
++                else:
++                    join_timeout = remaining_direct
++
++                wait_tasks = [t for _, t in pending_ctx_pairs if not t.done()]
++                if wait_tasks and join_timeout > 0.0:
++                    await asyncio.wait(wait_tasks, timeout=join_timeout)
++
++                still_pending = [t for _, t in pending_ctx_pairs if not t.done()]
++                if still_pending:
++                    for c_task in still_pending:
++                        c_task.add_done_callback(_consume_ctx_exc)
++                        c_task.cancel()
++                    try:
++                        await asyncio.wait_for(
++                            asyncio.gather(*still_pending, return_exceptions=True),
++                            timeout=0.5,
++                        )
++                    except asyncio.CancelledError:
++                        raise
++                    except Exception:
++                        pass
++
++                for kind_name, c_task in pending_ctx_pairs:
++                    if not c_task.done() or c_task.cancelled():
++                        continue
++                    try:
++                        if c_task.exception() is not None:
++                            continue
++                        ctx_val = c_task.result()
++                    except BaseException:
++                        continue
++                    if isinstance(ctx_val, str) and ctx_val:
++                        if contents and contents[-1].role == "user":
++                            contents[-1].parts.append(genai.types.Part.from_text(text=ctx_val))
++                        else:
++                            contents.append(genai.types.Content(
++                                role="user",
++                                parts=[genai.types.Part.from_text(text=ctx_val)]
++                            ))
++                        if kind_name == "memory":
++                            print(f"[BRAIN] [StreamMemory] 注入使用者偏好脈絡 (uid:{_mask_user_id_for_log(user_id)})")
++            if memory_task is not None and memory_task.done():
++                memory_task = None
++            if price_task is not None and price_task.done():
++                price_task = None
++
+         # 嘗試路由陣列中的每個模型 (使用智慧路由：含多租戶熔斷與 Gemma 備援)
+         summary_pre_stream_ms = int(round((time.monotonic() - req_start_mono) * 1000))
+         effective_routing = build_effective_routing(detected_intent, DAILY_ROUTING, api_key=api_key)
+@@ -3198,7 +3328,17 @@ Live geographic coordinates have been verified above. When recommending nearby r
+         collected_function_calls = []  # 🟢 準備收集所有 Function Calls
+         prefetched_sources = copy.deepcopy(sources)
+         prefetched_contents = copy.deepcopy(contents)
+-        interactive_first_output_deadline = asyncio.get_running_loop().time() + _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET
++        pre_stream_sec = max(0.0, time.monotonic() - req_start_mono)
++        min_stream_floor = min(
++            _STREAM_PRIMARY_FIRST_OUTPUT_CAP + _STREAM_FALLBACK_FIRST_OUTPUT_CAP,
++            _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET,
++        )
++        effective_interactive_budget = max(
++            min_stream_floor,
++            _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET - pre_stream_sec,
++        )
++        interactive_first_output_deadline = asyncio.get_running_loop().time() + effective_interactive_budget
++        upstream_5xx_seen = False
+         for i, candidate_model in enumerate(effective_routing):
+             if await _is_client_disconnected(http_request):
+                 summary_outcome = "client_disconnected"
+@@ -3208,7 +3348,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
+             if i > 0 and rem_interactive_budget <= 0.1:
+                 logger.warning(
+                     "⏱️ [Stream Budget] Interactive first-output budget (%.1fs) exhausted before %s",
+-                    _STREAM_INTERACTIVE_FIRST_OUTPUT_BUDGET,
++                    effective_interactive_budget,
+                     candidate_model,
+                 )
+                 break
+@@ -3474,17 +3614,21 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                                         summary_outcome = "client_disconnected"
+                                         return
+                                     continue
+-                            if err_code in (500, 502, 503, 504) and not retried_5xx:
+-                                sleep_sec = 0.8 + random.uniform(0.05, 0.25)
+-                                if (rem_for_retry - sleep_sec) > 0.15:
+-                                    retried_5xx = True
+-                                    last_retryable_api_error = api_err
+-                                    print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
+-                                    await asyncio.sleep(sleep_sec)
+-                                    if await _is_client_disconnected(http_request):
+-                                        summary_outcome = "client_disconnected"
+-                                        return
+-                                    continue
++                            if err_code in (500, 502, 503, 504):
++                                if i == 0 and not upstream_5xx_seen and not retried_5xx:
++                                    upstream_5xx_seen = True
++                                    sleep_sec = 0.8 + random.uniform(0.05, 0.25)
++                                    if (rem_for_retry - sleep_sec) > 0.15:
++                                        retried_5xx = True
++                                        last_retryable_api_error = api_err
++                                        print(f"⏳ [Stream {err_code} Short Retry] {candidate_model} transient server error, waiting {sleep_sec:.2f}s before retry...")
++                                        await asyncio.sleep(sleep_sec)
++                                        if await _is_client_disconnected(http_request):
++                                            summary_outcome = "client_disconnected"
++                                            return
++                                        continue
++                                else:
++                                    upstream_5xx_seen = True
+                         raise
+                     finally:
+                         if pending_task is not None:
+@@ -3552,6 +3696,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                     logger.warning(f"⚠️ [Stream] {candidate_model} 回傳空白內容 (thought-only/empty): {diag}")
+                     record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
+                     if emitted_any_output:
++                        summary_reset_count += 1
++                        summary_final_first_token_ttft_ms = None
+                         yield f'event: reset\ndata: {json.dumps({"reason": "empty_fallback", "model": candidate_model})}\n\n'
+                         await asyncio.sleep(0)
+                     if i + 1 < len(effective_routing):
+@@ -3604,6 +3750,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                 # 🛡️ 429 速率限制平滑降級與多租戶熔斷記錄（嚴格遵守不對 asyncio.TimeoutError 觸發熔斷鐵律）
+                 if isinstance(gen_error, _MODEL_API_ERRORS):
+                     gen_code = _get_api_error_code(gen_error)
++                    if gen_code in (500, 502, 503, 504):
++                        upstream_5xx_seen = True
+                     is_429 = (gen_code == 429)
+                     if classify_api_error(gen_error) not in ("auth_fail", "bad_request", "config_unsupported"):
+                         record_model_error(candidate_model, api_key=api_key, is_rate_limit=is_429)
+@@ -3636,6 +3784,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                     return
+ 
+                 if emitted_any_output:
++                    summary_reset_count += 1
++                    summary_final_first_token_ttft_ms = None
+                     yield f'event: reset\ndata: {json.dumps({"reason": "fallback", "model": candidate_model})}\n\n'
+                     await asyncio.sleep(0)
+ 
+@@ -3771,14 +3921,29 @@ Live geographic coordinates have been verified above. When recommending nearby r
+         yield f'event: error\ndata: {json.dumps({"message": safe_stream_err, "code": 500})}\n\n'
+     finally:
+         try:
+-            if geo_task is not None:
+-                if not geo_task.done():
+-                    geo_task.cancel()
++            bg_tasks_to_reap = [t for t in (geo_task, memory_task, price_task) if t is not None]
++            if bg_tasks_to_reap:
++                def _consume_bg_exc(task: asyncio.Task) -> None:
++                    if task.done() and not task.cancelled():
++                        try:
++                            task.exception()
++                        except BaseException:
++                            pass
++
++                for bg_t in bg_tasks_to_reap:
++                    if bg_t.done():
++                        _consume_bg_exc(bg_t)
++                    else:
++                        bg_t.add_done_callback(_consume_bg_exc)
++                        bg_t.cancel()
+                 try:
+-                    await asyncio.gather(geo_task, return_exceptions=True)
++                    await asyncio.wait_for(
++                        asyncio.gather(*bg_tasks_to_reap, return_exceptions=True),
++                        timeout=1.0,
++                    )
+                 except BaseException:
+                     pass
+-                if summary_geo_ms is None:
++                if geo_task is not None and summary_geo_ms is None:
+                     summary_geo_ms = geo_elapsed_holder.get("ms")
+             if summary_search_ms is None and search_t0 is not None:
+                 summary_search_ms = int(round((time.monotonic() - search_t0) * 1000))
+@@ -3801,10 +3966,12 @@ Live geographic coordinates have been verified above. When recommending nearby r
+                     "pre_stream_ms": summary_pre_stream_ms,
+                     "first_chunk_ms": summary_first_chunk_ms,
+                     "first_token_ttft_ms": summary_first_token_ttft_ms,
++                    "final_first_token_ttft_ms": summary_final_first_token_ttft_ms,
+                     "total_ms": int(round((time.monotonic() - req_start_mono) * 1000)),
+                     "model_used": summary_model_used,
+                     "tool_call_count": summary_tool_call_count,
+                     "fallback_count": summary_fallback_count,
++                    "reset_count": summary_reset_count,
+                     "citations_final": summary_citations_final,
+                     "api_key_present": api_key_present,
+                 }
+diff --git a/backend/services/destination_taxonomy.py b/backend/services/destination_taxonomy.py
+index b605a8d..ece5cfc 100644
+--- a/backend/services/destination_taxonomy.py
++++ b/backend/services/destination_taxonomy.py
+@@ -11,11 +11,14 @@ import asyncio
+ from datetime import datetime, timezone
+ import inspect
+ import json
++import logging
+ import os
+ import re
+ import urllib.parse
+ from typing import List, Dict, Tuple, Any, Optional
+ 
++logger = logging.getLogger("destination-taxonomy")
++
+ # ==================== 1. Destination Taxonomy ====================
+ 
+ DESTINATION_TAXONOMY: Dict[str, Dict[str, Any]] = {
+@@ -1280,6 +1283,7 @@ async def extract_search_queries_with_lite(
+             build_effective_routing,
+             _clean_json_text,
+             _MODEL_API_ERRORS,
++            _get_api_error_code,
+             classify_api_error,
+             is_confirmed_key_auth_failure,
+         )
+@@ -1325,22 +1329,41 @@ async def extract_search_queries_with_lite(
+                         built.pop("has_rewritten_query", None)
+                         return built
+                 except asyncio.TimeoutError:
++                    logger.warning(
++                        "⚠️ [QueryRewrite] candidate timeout (model=%s); switching fallback",
++                        model_name,
++                    )
+                     continue
+                 except _MODEL_API_ERRORS as api_err:
+                     if is_confirmed_key_auth_failure(api_err):
+                         return {**base_result, "auth_failed": True}
+                     if classify_api_error(api_err) == "auth_fail":
+                         return None
++                    logger.warning(
++                        "⚠️ [QueryRewrite] candidate APIError (model=%s, code=%s, err=%s); switching fallback",
++                        model_name,
++                        _get_api_error_code(api_err),
++                        type(api_err).__name__,
++                    )
+                     continue
+                 except Exception as exc:
+                     if is_confirmed_key_auth_failure(exc):
+                         return {**base_result, "auth_failed": True}
++                    logger.warning(
++                        "⚠️ [QueryRewrite] candidate error (model=%s, err=%s); switching fallback",
++                        model_name,
++                        type(exc).__name__,
++                    )
+                     continue
+             return None
+ 
+         lite_res = await asyncio.wait_for(_run_rewrite(), timeout=5.0)
+         if lite_res:
+             return lite_res
++    except asyncio.TimeoutError:
++        logger.warning(
++            "⚠️ [QueryRewrite] overall timeout (5.0s); falling back to deterministic dual queries"
++        )
+     except Exception:
+         pass
+ 
+diff --git a/backend/services/memory_service.py b/backend/services/memory_service.py
+index b6a66fe..55b1dca 100644
+--- a/backend/services/memory_service.py
++++ b/backend/services/memory_service.py
+@@ -30,8 +30,8 @@ _MAX_PREFS_IN_CONTEXT = 20
+ _MAX_PREF_LEN = 120
+ _MAX_EXTRACTED_PREFS_PER_TURN = 5
+ 
+-# 🛡️ B4 + R6 Sentinel: 執行緒安全有界 60s TTL 偏好記憶體快取（weakref.ref 防撞址 + 每用戶單調失效世代防 TOCTOU 舊值回寫）
+-_PREF_CACHE_TTL_SEC = 60.0
++# 🛡️ B4 + R6 Sentinel: 執行緒安全有界 300s TTL 偏好記憶體快取（weakref.ref 防撞址 + 每用戶單調失效世代防 TOCTOU 舊值回寫）
++_PREF_CACHE_TTL_SEC = 300.0
+ _PREF_CACHE_MAX_SIZE = 512
+ _PREF_EPOCH_MAX_SIZE = 4096
+ _PREF_CACHE_LOCK = threading.Lock()
+@@ -207,7 +207,7 @@ class MemoryService:
+     @staticmethod
+     async def get_preferences_context(user_id: str, supabase: Any, locale: str = "zh") -> str:
+         """
+-        Fetches user preferences (with bounded 60s thread-safe TTL cache isolated per user/locale/client)
++        Fetches user preferences (with bounded 300s thread-safe TTL cache isolated per user/locale/client)
+         and formats them as an untrusted user-message context snippet
+         (strictly bilingual, XML-sanitized, capped to <= 20 items & <= 120 chars each; never placed in system_instruction).
+         """
+diff --git a/backend/services/model_manager.py b/backend/services/model_manager.py
+index e91bf2c..326c8f7 100644
+--- a/backend/services/model_manager.py
++++ b/backend/services/model_manager.py
+@@ -14,6 +14,7 @@ Intelligent multi-tier routing with:
+ import copy
+ import inspect
+ import logging
++import math
+ import time
+ import os
+ import asyncio
+@@ -1815,12 +1816,13 @@ class AllModelsFailedError(AIProtocolError):
+ # 🚦 Circuit Breaker (多租戶隔離熔斷器與 429 中繼資料解析)
+ # ═══════════════════════════════════════════════════════════════
+ 
+-_CIRCUIT_STATE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # {key: {"errors": int, "cooldown_until": float, "last_error_at": float}}
++_CIRCUIT_STATE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # {key: {"errors": int, "cooldown_until": float, "last_error_at": float, "soft_demote_until": float}}
+ MAX_CIRCUIT_STATE_ENTRIES = 2048
+ ERROR_DECAY_WINDOW = 300    # 5 分鐘滑動衰減窗：過期孤立錯誤自動歸零，杜絕長存活容器累積誤熔斷
+ ERROR_THRESHOLD = 3
+ COOLDOWN_PERIOD = 300       # 5 分鐘 (伺服器故障 500/503)
+ RATE_LIMIT_COOLDOWN = 12    # 12 秒 (429 速率限制專用短冷卻期，10~15s 區間)
++SOFT_DEMOTION_COOLDOWN = 20.0  # 20 秒短期排尾（單次 5xx 不永久封殺，僅於 20s 內自動排至健康 Gemini 之後，仍優先於 Gemma）
+ _CONSECUTIVE_5XX_CIRCUIT_THRESHOLD = 3
+ 
+ 
+@@ -1850,6 +1852,7 @@ def _decay_stale_circuit_entry(state: Dict[str, Any], now: float) -> bool:
+         state["errors"] = 0
+         state["cooldown_until"] = 0
+         state["last_error_at"] = 0.0
++        state["soft_demote_until"] = 0.0
+         return True
+     return False
+ 
+@@ -2035,12 +2038,46 @@ def record_model_success(
+         _CIRCUIT_STATE.pop(model_name, None)
+ 
+ 
++def _is_model_soft_demoted(model_name: str, api_key: Optional[str] = None) -> bool:
++    """檢查模型在特定 API Key 上是否處於短期排尾期（不移除模型，僅排於健康同層之後）。"""
++    clean_key = _normalize_circuit_api_key(api_key)
++    key = _get_circuit_key(model_name, clean_key)
++    matched_key = key
++    state = _CIRCUIT_STATE.get(key)
++    if not state and clean_key:
++        if model_name in _CIRCUIT_STATE:
++            matched_key = model_name
++            state = _CIRCUIT_STATE.get(model_name)
++        elif f"global:{model_name}" in _CIRCUIT_STATE:
++            matched_key = f"global:{model_name}"
++            state = _CIRCUIT_STATE.get(matched_key)
++    elif not state:
++        matched_key = model_name
++        state = _CIRCUIT_STATE.get(model_name)
++
++    if not state:
++        return False
++
++    now = time.time()
++    soft_until = state.get("soft_demote_until", 0.0)
++    if (
++        isinstance(soft_until, (int, float))
++        and not isinstance(soft_until, bool)
++        and math.isfinite(soft_until)
++        and now < soft_until
++    ):
++        if matched_key in _CIRCUIT_STATE:
++            _CIRCUIT_STATE.move_to_end(matched_key)
++        return True
++    return False
++
++
+ def record_model_error(
+     model_name: str,
+     api_key: Optional[str] = None,
+     is_rate_limit: bool = False
+ ):
+-    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s，含 300s 滑動衰減與有界 LRU）"""
++    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s，含 20s 短期排尾、300s 滑動衰減與有界 LRU）"""
+     clean_key = _normalize_circuit_api_key(api_key)
+     key = _get_circuit_key(model_name, clean_key)
+     now = time.time()
+@@ -2048,7 +2085,12 @@ def record_model_error(
+     if existing is None and not clean_key:
+         existing = _CIRCUIT_STATE.get(model_name)
+     if existing is None:
+-        state: Dict[str, Any] = {"errors": 0, "cooldown_until": 0, "last_error_at": 0.0}
++        state: Dict[str, Any] = {
++            "errors": 0,
++            "cooldown_until": 0,
++            "last_error_at": 0.0,
++            "soft_demote_until": 0.0,
++        }
+     else:
+         state = dict(existing)
+         _decay_stale_circuit_entry(state, now)
+@@ -2056,6 +2098,15 @@ def record_model_error(
+     state["errors"] = int(state.get("errors", 0)) + 1
+     state["last_error_at"] = now
+ 
++    soft_cooldown = RATE_LIMIT_COOLDOWN if is_rate_limit else SOFT_DEMOTION_COOLDOWN
++    prev_soft = state.get("soft_demote_until", 0.0)
++    prev_soft_f = (
++        float(prev_soft)
++        if isinstance(prev_soft, (int, float)) and not isinstance(prev_soft, bool) and math.isfinite(prev_soft)
++        else 0.0
++    )
++    state["soft_demote_until"] = max(prev_soft_f, now + soft_cooldown)
++
+     cooldown = RATE_LIMIT_COOLDOWN if is_rate_limit else COOLDOWN_PERIOD
+     if state["errors"] >= ERROR_THRESHOLD:
+         state["cooldown_until"] = now + cooldown
+@@ -2191,16 +2242,30 @@ def build_effective_routing(
+             base_routing = tool_capable
+ 
+     routing = [m for m in base_routing if not is_model_circuit_broken(m, api_key=api_key)]
++    healthy_base: List[str] = []
++    demoted_base: List[str] = []
++    for m in routing:
++        if _is_model_soft_demoted(m, api_key=api_key):
++            demoted_base.append(m)
++        else:
++            healthy_base.append(m)
++    routing = healthy_base + demoted_base
+ 
+     if intent_type in INTENTS_ALLOW_GEMMA_LAST_RESORT:
+         # 🚀 2026 多層級救援 (L1 Penultimate 31B -> L2 MoE 26B)
+         rescue_tier = [WORKHORSE_PENULTIMATE, WORKHORSE_MOE]
+-        for model_name in rescue_tier:
+-            # 🛡️ 熔斷器檢查：若模型正在「冷卻」，則跳過此救援層
+-            if is_model_circuit_broken(model_name, api_key=api_key):
+-                continue
+-            if model_name not in routing:
+-                routing.append(model_name)
++        rescue_candidates = [
++            model_name for model_name in rescue_tier
++            if not is_model_circuit_broken(model_name, api_key=api_key) and model_name not in routing
++        ]
++        healthy_rescue: List[str] = []
++        demoted_rescue: List[str] = []
++        for m in rescue_candidates:
++            if _is_model_soft_demoted(m, api_key=api_key):
++                demoted_rescue.append(m)
++            else:
++                healthy_rescue.append(m)
++        routing.extend(healthy_rescue + demoted_rescue)
+ 
+     return routing
+ 
+diff --git a/backend/services/poi_service.py b/backend/services/poi_service.py
+index 4746e9a..71d6a04 100644
+--- a/backend/services/poi_service.py
++++ b/backend/services/poi_service.py
+@@ -829,6 +829,10 @@ async def search_nearby_fallback(
+     return await _search_wikipedia_geosearch_nearby(lat, lng, category, radius, timeout=min(timeout, 2.5))
+ 
+ 
++_OVERPASS_GRACE_AFTER_FALLBACK_SEC = 0.6
++_FALLBACK_GRACE_AFTER_OVERPASS_SEC = 0.3
++
++
+ async def search_poi_combined(
+     lat: float,
+     lng: float,
+@@ -842,6 +846,7 @@ async def search_poi_combined(
+ 
+     優先採用 Overpass（標籤與座標最精確），OpenTripMap 補充評分；
+     同時並行啟動 Photon /reverse + Wiki Geosearch 空間備援，消除單點 502/逾時空回傳。
++    若 Photon 備援先取得非空結果，最多寬限 Overpass 0.6s 即早退並取消慢任務，杜絕拖尾阻塞。
+     """
+     cache_key = (round(float(lat), 3), round(float(lng), 3), str(category), int(radius))
+     now_ts = time.monotonic()
+@@ -855,22 +860,80 @@ async def search_poi_combined(
+     overpass_timeout = min(float(timeout), 2.5)
+     fallback_timeout = min(max(float(timeout), 3.0), 4.0)
+ 
+-    # 並行啟動主源與備援，確保總延遲 <= max(2.5s, 備援 ~1s) 而非串列累加
+-    overpass_task = search_overpass(lat, lng, category, radius, timeout=overpass_timeout)
+-    opentripmap_task = search_opentripmap(lat, lng, category, radius, opentripmap_key)
+-    fallback_task = search_nearby_fallback(lat, lng, category, radius, timeout=fallback_timeout)
++    # 並行啟動主源與備援；Photon 先達非空時寬限 Overpass <=0.6s 即早退取消慢任務
++    overpass_task = asyncio.create_task(search_overpass(lat, lng, category, radius, timeout=overpass_timeout))
++    opentripmap_task = asyncio.create_task(search_opentripmap(lat, lng, category, radius, opentripmap_key))
++    fallback_task = asyncio.create_task(search_nearby_fallback(lat, lng, category, radius, timeout=fallback_timeout))
+ 
+-    overpass_results, opentripmap_results, fallback_results = await asyncio.gather(
+-        overpass_task,
+-        opentripmap_task,
+-        fallback_task,
+-        return_exceptions=True
+-    )
++    all_tasks = (overpass_task, opentripmap_task, fallback_task)
++    pending: set[asyncio.Task] = set(all_tasks)
++    grace_deadline: Optional[float] = None
++    fallback_grace_cap = max(0.0, min(_OVERPASS_GRACE_AFTER_FALLBACK_SEC, overpass_timeout))
++    overpass_grace_cap = max(0.0, min(_FALLBACK_GRACE_AFTER_OVERPASS_SEC, fallback_timeout))
++
++    def _safe_task_list(task: asyncio.Task) -> List[Dict]:
++        if not task.done() or task.cancelled():
++            return []
++        try:
++            if task.exception() is not None:
++                return []
++            res = task.result()
++            return res if isinstance(res, list) else []
++        except BaseException:
++            return []
++
++    try:
++        while pending:
++            wait_timeout: Optional[float] = None
++            if grace_deadline is not None:
++                wait_timeout = max(0.0, grace_deadline - time.monotonic())
++            done, pending = await asyncio.wait(
++                pending,
++                timeout=wait_timeout,
++                return_when=asyncio.FIRST_COMPLETED,
++            )
++            if not done:
++                break
++            now_wait = time.monotonic()
++            for finished in done:
++                res_list = _safe_task_list(finished)
++                if not res_list:
++                    continue
++                if finished is fallback_task and pending:
++                    cand_deadline = now_wait + fallback_grace_cap
++                    grace_deadline = cand_deadline if grace_deadline is None else min(grace_deadline, cand_deadline)
++                elif finished is overpass_task and pending:
++                    cand_deadline = now_wait + overpass_grace_cap
++                    grace_deadline = cand_deadline if grace_deadline is None else min(grace_deadline, cand_deadline)
++    finally:
++        def _consume_task_exception(task: asyncio.Task) -> None:
++            if task.done() and not task.cancelled():
++                try:
++                    task.exception()
++                except BaseException:
++                    pass
++
++        unfinished = [t for t in all_tasks if not t.done()]
++        for t in all_tasks:
++            if t.done():
++                _consume_task_exception(t)
++            else:
++                t.add_done_callback(_consume_task_exception)
++        if unfinished:
++            for t in unfinished:
++                t.cancel()
++            try:
++                await asyncio.wait_for(
++                    asyncio.gather(*unfinished, return_exceptions=True),
++                    timeout=1.0,
++                )
++            except asyncio.TimeoutError:
++                pass
+ 
+-    # 處理異常
+-    overpass_results = overpass_results if isinstance(overpass_results, list) else []
+-    opentripmap_results = opentripmap_results if isinstance(opentripmap_results, list) else []
+-    fallback_results = fallback_results if isinstance(fallback_results, list) else []
++    # 處理異常與結果收集
++    overpass_results = _safe_task_list(overpass_task)
++    opentripmap_results = _safe_task_list(opentripmap_task)
++    fallback_results = _safe_task_list(fallback_task)
+ 
+     # 建立 Wikidata ID 對照表（用於合併評分）
+     wikidata_ratings = {}
+diff --git a/backend/services/smart_search_service.py b/backend/services/smart_search_service.py
+index 547b42d..efa39ff 100644
+--- a/backend/services/smart_search_service.py
++++ b/backend/services/smart_search_service.py
+@@ -353,7 +353,7 @@ async def get_poi_candidates(
+                 valid_pois.append(poi)
+         if valid_pois:
+             refined_pois = _soft_filter_overpass_pois(valid_pois, food_type, keywords, location)
+-            print(f"✅ Found {len(refined_pois)} POIs via Overpass within 3.0s (raw={len(valid_pois)})")
++            print(f"✅ Found {len(refined_pois)} POIs via combined POI search within 3.0s (raw={len(valid_pois)})")
+             return refined_pois, target_coords
+     except Exception as e:
+         print(f"⚠️ Overpass bounded search failed/timed out, switching to Photon fallback: {e}")
+diff --git a/backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py b/backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py
+index e57dc37..7641347 100644
+--- a/backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py
++++ b/backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py
+@@ -875,12 +875,15 @@ async def test_b4_memory_service_60s_cache_isolation_thread_safety_and_all_inval
+     await MemoryService.get_preferences_context(OWNER_UID, sb_del, locale="zh")
+     assert db_hits["count"] == hits_pre_gdpr_check + 1
+ 
+-    # 5. TTL expiry after 60s triggers fresh read
++    # 5. TTL expiry after _PREF_CACHE_TTL_SEC (300s) triggers fresh read (still cached at 299s)
+     base_t = 1000.0
+     monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t)
+     await MemoryService.get_preferences_context(OWNER_UID, sb, locale="zh")
+     hits_at_t0 = db_hits["count"]
+-    monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t + 61.0)
++    monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t + memory_service._PREF_CACHE_TTL_SEC - 1.0)
++    await MemoryService.get_preferences_context(OWNER_UID, sb, locale="zh")
++    assert db_hits["count"] == hits_at_t0
++    monkeypatch.setattr(memory_service.time, "monotonic", lambda: base_t + memory_service._PREF_CACHE_TTL_SEC + 1.0)
+     await MemoryService.get_preferences_context(OWNER_UID, sb, locale="zh")
+     assert db_hits["count"] == hits_at_t0 + 1
+ 

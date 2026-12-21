@@ -829,6 +829,10 @@ async def search_nearby_fallback(
     return await _search_wikipedia_geosearch_nearby(lat, lng, category, radius, timeout=min(timeout, 2.5))
 
 
+_OVERPASS_GRACE_AFTER_FALLBACK_SEC = 0.6
+_FALLBACK_GRACE_AFTER_OVERPASS_SEC = 0.3
+
+
 async def search_poi_combined(
     lat: float,
     lng: float,
@@ -842,6 +846,7 @@ async def search_poi_combined(
 
     優先採用 Overpass（標籤與座標最精確），OpenTripMap 補充評分；
     同時並行啟動 Photon /reverse + Wiki Geosearch 空間備援，消除單點 502/逾時空回傳。
+    若 Photon 備援先取得非空結果，最多寬限 Overpass 0.6s 即早退並取消慢任務，杜絕拖尾阻塞。
     """
     cache_key = (round(float(lat), 3), round(float(lng), 3), str(category), int(radius))
     now_ts = time.monotonic()
@@ -855,22 +860,80 @@ async def search_poi_combined(
     overpass_timeout = min(float(timeout), 2.5)
     fallback_timeout = min(max(float(timeout), 3.0), 4.0)
 
-    # 並行啟動主源與備援，確保總延遲 <= max(2.5s, 備援 ~1s) 而非串列累加
-    overpass_task = search_overpass(lat, lng, category, radius, timeout=overpass_timeout)
-    opentripmap_task = search_opentripmap(lat, lng, category, radius, opentripmap_key)
-    fallback_task = search_nearby_fallback(lat, lng, category, radius, timeout=fallback_timeout)
+    # 並行啟動主源與備援；Photon 先達非空時寬限 Overpass <=0.6s 即早退取消慢任務
+    overpass_task = asyncio.create_task(search_overpass(lat, lng, category, radius, timeout=overpass_timeout))
+    opentripmap_task = asyncio.create_task(search_opentripmap(lat, lng, category, radius, opentripmap_key))
+    fallback_task = asyncio.create_task(search_nearby_fallback(lat, lng, category, radius, timeout=fallback_timeout))
 
-    overpass_results, opentripmap_results, fallback_results = await asyncio.gather(
-        overpass_task,
-        opentripmap_task,
-        fallback_task,
-        return_exceptions=True
-    )
+    all_tasks = (overpass_task, opentripmap_task, fallback_task)
+    pending: set[asyncio.Task] = set(all_tasks)
+    grace_deadline: Optional[float] = None
+    fallback_grace_cap = max(0.0, min(_OVERPASS_GRACE_AFTER_FALLBACK_SEC, overpass_timeout))
+    overpass_grace_cap = max(0.0, min(_FALLBACK_GRACE_AFTER_OVERPASS_SEC, fallback_timeout))
 
-    # 處理異常
-    overpass_results = overpass_results if isinstance(overpass_results, list) else []
-    opentripmap_results = opentripmap_results if isinstance(opentripmap_results, list) else []
-    fallback_results = fallback_results if isinstance(fallback_results, list) else []
+    def _safe_task_list(task: asyncio.Task) -> List[Dict]:
+        if not task.done() or task.cancelled():
+            return []
+        try:
+            if task.exception() is not None:
+                return []
+            res = task.result()
+            return res if isinstance(res, list) else []
+        except BaseException:
+            return []
+
+    try:
+        while pending:
+            wait_timeout: Optional[float] = None
+            if grace_deadline is not None:
+                wait_timeout = max(0.0, grace_deadline - time.monotonic())
+            done, pending = await asyncio.wait(
+                pending,
+                timeout=wait_timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                break
+            now_wait = time.monotonic()
+            for finished in done:
+                res_list = _safe_task_list(finished)
+                if not res_list:
+                    continue
+                if finished is fallback_task and pending:
+                    cand_deadline = now_wait + fallback_grace_cap
+                    grace_deadline = cand_deadline if grace_deadline is None else min(grace_deadline, cand_deadline)
+                elif finished is overpass_task and pending:
+                    cand_deadline = now_wait + overpass_grace_cap
+                    grace_deadline = cand_deadline if grace_deadline is None else min(grace_deadline, cand_deadline)
+    finally:
+        def _consume_task_exception(task: asyncio.Task) -> None:
+            if task.done() and not task.cancelled():
+                try:
+                    task.exception()
+                except BaseException:
+                    pass
+
+        unfinished = [t for t in all_tasks if not t.done()]
+        for t in all_tasks:
+            if t.done():
+                _consume_task_exception(t)
+            else:
+                t.add_done_callback(_consume_task_exception)
+        if unfinished:
+            for t in unfinished:
+                t.cancel()
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*unfinished, return_exceptions=True),
+                    timeout=1.0,
+                )
+            except asyncio.TimeoutError:
+                pass
+
+    # 處理異常與結果收集
+    overpass_results = _safe_task_list(overpass_task)
+    opentripmap_results = _safe_task_list(opentripmap_task)
+    fallback_results = _safe_task_list(fallback_task)
 
     # 建立 Wikidata ID 對照表（用於合併評分）
     wikidata_ratings = {}

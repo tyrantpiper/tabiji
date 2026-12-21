@@ -353,7 +353,7 @@ async def get_poi_candidates(
                 valid_pois.append(poi)
         if valid_pois:
             refined_pois = _soft_filter_overpass_pois(valid_pois, food_type, keywords, location)
-            print(f"✅ Found {len(refined_pois)} POIs via Overpass within 3.0s (raw={len(valid_pois)})")
+            print(f"✅ Found {len(refined_pois)} POIs via combined POI search within 3.0s (raw={len(valid_pois)})")
             return refined_pois, target_coords
     except Exception as e:
         print(f"⚠️ Overpass bounded search failed/timed out, switching to Photon fallback: {e}")

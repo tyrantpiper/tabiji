@@ -11,10 +11,13 @@ import asyncio
 from datetime import datetime, timezone
 import inspect
 import json
+import logging
 import os
 import re
 import urllib.parse
 from typing import List, Dict, Tuple, Any, Optional
+
+logger = logging.getLogger("destination-taxonomy")
 
 # ==================== 1. Destination Taxonomy ====================
 
@@ -1280,6 +1283,7 @@ async def extract_search_queries_with_lite(
             build_effective_routing,
             _clean_json_text,
             _MODEL_API_ERRORS,
+            _get_api_error_code,
             classify_api_error,
             is_confirmed_key_auth_failure,
         )
@@ -1325,22 +1329,41 @@ async def extract_search_queries_with_lite(
                         built.pop("has_rewritten_query", None)
                         return built
                 except asyncio.TimeoutError:
+                    logger.warning(
+                        "⚠️ [QueryRewrite] candidate timeout (model=%s); switching fallback",
+                        model_name,
+                    )
                     continue
                 except _MODEL_API_ERRORS as api_err:
                     if is_confirmed_key_auth_failure(api_err):
                         return {**base_result, "auth_failed": True}
                     if classify_api_error(api_err) == "auth_fail":
                         return None
+                    logger.warning(
+                        "⚠️ [QueryRewrite] candidate APIError (model=%s, code=%s, err=%s); switching fallback",
+                        model_name,
+                        _get_api_error_code(api_err),
+                        type(api_err).__name__,
+                    )
                     continue
                 except Exception as exc:
                     if is_confirmed_key_auth_failure(exc):
                         return {**base_result, "auth_failed": True}
+                    logger.warning(
+                        "⚠️ [QueryRewrite] candidate error (model=%s, err=%s); switching fallback",
+                        model_name,
+                        type(exc).__name__,
+                    )
                     continue
             return None
 
         lite_res = await asyncio.wait_for(_run_rewrite(), timeout=5.0)
         if lite_res:
             return lite_res
+    except asyncio.TimeoutError:
+        logger.warning(
+            "⚠️ [QueryRewrite] overall timeout (5.0s); falling back to deterministic dual queries"
+        )
     except Exception:
         pass
 

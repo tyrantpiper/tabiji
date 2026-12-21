@@ -30,8 +30,8 @@ _MAX_PREFS_IN_CONTEXT = 20
 _MAX_PREF_LEN = 120
 _MAX_EXTRACTED_PREFS_PER_TURN = 5
 
-# 🛡️ B4 + R6 Sentinel: 執行緒安全有界 60s TTL 偏好記憶體快取（weakref.ref 防撞址 + 每用戶單調失效世代防 TOCTOU 舊值回寫）
-_PREF_CACHE_TTL_SEC = 60.0
+# 🛡️ B4 + R6 Sentinel: 執行緒安全有界 300s TTL 偏好記憶體快取（weakref.ref 防撞址 + 每用戶單調失效世代防 TOCTOU 舊值回寫）
+_PREF_CACHE_TTL_SEC = 300.0
 _PREF_CACHE_MAX_SIZE = 512
 _PREF_EPOCH_MAX_SIZE = 4096
 _PREF_CACHE_LOCK = threading.Lock()
@@ -207,7 +207,7 @@ class MemoryService:
     @staticmethod
     async def get_preferences_context(user_id: str, supabase: Any, locale: str = "zh") -> str:
         """
-        Fetches user preferences (with bounded 60s thread-safe TTL cache isolated per user/locale/client)
+        Fetches user preferences (with bounded 300s thread-safe TTL cache isolated per user/locale/client)
         and formats them as an untrusted user-message context snippet
         (strictly bilingual, XML-sanitized, capped to <= 20 items & <= 120 chars each; never placed in system_instruction).
         """

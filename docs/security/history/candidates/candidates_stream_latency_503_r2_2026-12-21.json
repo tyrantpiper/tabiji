@@ -1,0 +1,29 @@
+[
+  {
+    "id": "backend/services/poi_service.py:sl503_photon_early_exit_task_cancellation_and_overpass_circuit",
+    "file_path": "backend/services/poi_service.py",
+    "start_line": 830,
+    "end_line": 970,
+    "severity": "medium",
+    "attack_vector": "async_task_lifecycle_and_cancellation_safety",
+    "hypothesis": "After remediating search_poi_combined finally cleanup with done callbacks and narrowing except to asyncio.TimeoutError, verify whether external CancelledError during cleanup can still be swallowed or late child task exceptions can go unretrieved."
+  },
+  {
+    "id": "backend/services/model_manager.py:sl503_soft_demote_circuit_isolation_and_routing_order",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 2025,
+    "end_line": 2270,
+    "severity": "medium",
+    "attack_vector": "multi_tenant_routing_isolation_and_state_decay",
+    "hypothesis": "After remediating build_effective_routing to single-pass partitioning over _is_model_soft_demoted, verify whether TTL expiry or concurrent state changes can still drop or duplicate a candidate model, leak tenant state, or violate Gemini-before-Gemma ordering."
+  },
+  {
+    "id": "backend/main.py:sl503_geo_bounded_join_cancellation",
+    "file_path": "backend/main.py",
+    "start_line": 2995,
+    "end_line": 3060,
+    "severity": "medium",
+    "attack_vector": "async_task_cancellation_and_timeout_safety",
+    "hypothesis": "After remediating geo_task timeout cleanup to re-raise asyncio.CancelledError and attach a done callback for late exceptions, verify whether external cancellation can still be swallowed or geo_task can leak unretrieved exceptions."
+  }
+]

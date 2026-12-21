@@ -14,6 +14,7 @@ Intelligent multi-tier routing with:
 import copy
 import inspect
 import logging
+import math
 import time
 import os
 import asyncio
@@ -1815,12 +1816,13 @@ class AllModelsFailedError(AIProtocolError):
 # 🚦 Circuit Breaker (多租戶隔離熔斷器與 429 中繼資料解析)
 # ═══════════════════════════════════════════════════════════════
 
-_CIRCUIT_STATE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # {key: {"errors": int, "cooldown_until": float, "last_error_at": float}}
+_CIRCUIT_STATE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # {key: {"errors": int, "cooldown_until": float, "last_error_at": float, "soft_demote_until": float}}
 MAX_CIRCUIT_STATE_ENTRIES = 2048
 ERROR_DECAY_WINDOW = 300    # 5 分鐘滑動衰減窗：過期孤立錯誤自動歸零，杜絕長存活容器累積誤熔斷
 ERROR_THRESHOLD = 3
 COOLDOWN_PERIOD = 300       # 5 分鐘 (伺服器故障 500/503)
 RATE_LIMIT_COOLDOWN = 12    # 12 秒 (429 速率限制專用短冷卻期，10~15s 區間)
+SOFT_DEMOTION_COOLDOWN = 20.0  # 20 秒短期排尾（單次 5xx 不永久封殺，僅於 20s 內自動排至健康 Gemini 之後，仍優先於 Gemma）
 _CONSECUTIVE_5XX_CIRCUIT_THRESHOLD = 3
 
 
@@ -1850,6 +1852,7 @@ def _decay_stale_circuit_entry(state: Dict[str, Any], now: float) -> bool:
         state["errors"] = 0
         state["cooldown_until"] = 0
         state["last_error_at"] = 0.0
+        state["soft_demote_until"] = 0.0
         return True
     return False
 
@@ -2035,12 +2038,46 @@ def record_model_success(
         _CIRCUIT_STATE.pop(model_name, None)
 
 
+def _is_model_soft_demoted(model_name: str, api_key: Optional[str] = None) -> bool:
+    """檢查模型在特定 API Key 上是否處於短期排尾期（不移除模型，僅排於健康同層之後）。"""
+    clean_key = _normalize_circuit_api_key(api_key)
+    key = _get_circuit_key(model_name, clean_key)
+    matched_key = key
+    state = _CIRCUIT_STATE.get(key)
+    if not state and clean_key:
+        if model_name in _CIRCUIT_STATE:
+            matched_key = model_name
+            state = _CIRCUIT_STATE.get(model_name)
+        elif f"global:{model_name}" in _CIRCUIT_STATE:
+            matched_key = f"global:{model_name}"
+            state = _CIRCUIT_STATE.get(matched_key)
+    elif not state:
+        matched_key = model_name
+        state = _CIRCUIT_STATE.get(model_name)
+
+    if not state:
+        return False
+
+    now = time.time()
+    soft_until = state.get("soft_demote_until", 0.0)
+    if (
+        isinstance(soft_until, (int, float))
+        and not isinstance(soft_until, bool)
+        and math.isfinite(soft_until)
+        and now < soft_until
+    ):
+        if matched_key in _CIRCUIT_STATE:
+            _CIRCUIT_STATE.move_to_end(matched_key)
+        return True
+    return False
+
+
 def record_model_error(
     model_name: str,
     api_key: Optional[str] = None,
     is_rate_limit: bool = False
 ):
-    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s，含 300s 滑動衰減與有界 LRU）"""
+    """記錄模型錯誤並視情況觸發熔斷（區分 429 速率限制 12s 與 5xx 伺服器故障 300s，含 20s 短期排尾、300s 滑動衰減與有界 LRU）"""
     clean_key = _normalize_circuit_api_key(api_key)
     key = _get_circuit_key(model_name, clean_key)
     now = time.time()
@@ -2048,13 +2085,27 @@ def record_model_error(
     if existing is None and not clean_key:
         existing = _CIRCUIT_STATE.get(model_name)
     if existing is None:
-        state: Dict[str, Any] = {"errors": 0, "cooldown_until": 0, "last_error_at": 0.0}
+        state: Dict[str, Any] = {
+            "errors": 0,
+            "cooldown_until": 0,
+            "last_error_at": 0.0,
+            "soft_demote_until": 0.0,
+        }
     else:
         state = dict(existing)
         _decay_stale_circuit_entry(state, now)
 
     state["errors"] = int(state.get("errors", 0)) + 1
     state["last_error_at"] = now
+
+    soft_cooldown = RATE_LIMIT_COOLDOWN if is_rate_limit else SOFT_DEMOTION_COOLDOWN
+    prev_soft = state.get("soft_demote_until", 0.0)
+    prev_soft_f = (
+        float(prev_soft)
+        if isinstance(prev_soft, (int, float)) and not isinstance(prev_soft, bool) and math.isfinite(prev_soft)
+        else 0.0
+    )
+    state["soft_demote_until"] = max(prev_soft_f, now + soft_cooldown)
 
     cooldown = RATE_LIMIT_COOLDOWN if is_rate_limit else COOLDOWN_PERIOD
     if state["errors"] >= ERROR_THRESHOLD:
@@ -2191,16 +2242,30 @@ def build_effective_routing(
             base_routing = tool_capable
 
     routing = [m for m in base_routing if not is_model_circuit_broken(m, api_key=api_key)]
+    healthy_base: List[str] = []
+    demoted_base: List[str] = []
+    for m in routing:
+        if _is_model_soft_demoted(m, api_key=api_key):
+            demoted_base.append(m)
+        else:
+            healthy_base.append(m)
+    routing = healthy_base + demoted_base
 
     if intent_type in INTENTS_ALLOW_GEMMA_LAST_RESORT:
         # 🚀 2026 多層級救援 (L1 Penultimate 31B -> L2 MoE 26B)
         rescue_tier = [WORKHORSE_PENULTIMATE, WORKHORSE_MOE]
-        for model_name in rescue_tier:
-            # 🛡️ 熔斷器檢查：若模型正在「冷卻」，則跳過此救援層
-            if is_model_circuit_broken(model_name, api_key=api_key):
-                continue
-            if model_name not in routing:
-                routing.append(model_name)
+        rescue_candidates = [
+            model_name for model_name in rescue_tier
+            if not is_model_circuit_broken(model_name, api_key=api_key) and model_name not in routing
+        ]
+        healthy_rescue: List[str] = []
+        demoted_rescue: List[str] = []
+        for m in rescue_candidates:
+            if _is_model_soft_demoted(m, api_key=api_key):
+                demoted_rescue.append(m)
+            else:
+                healthy_rescue.append(m)
+        routing.extend(healthy_rescue + demoted_rescue)
 
     return routing
 

@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-20T15:38:00Z",
+  "last_audit_date": "2026-12-21T16:28:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 575,
-    "audited_targets": 575,
+    "total_targets": 583,
+    "audited_targets": 583,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 297,
-    "dismissed_hypotheses": 225
+    "remediated_vulnerabilities": 301,
+    "dismissed_hypotheses": 229
   },
   "targets": [
     {
@@ -7685,6 +7685,110 @@
       "validator_details": "CONFIRMED in R7c (math.isfinite OverflowError on 400-digit ints, unbounded comma string pre-strip, ungated string-list items & generic parent keys swallowing prose JSON, and 72<73 worst-case holdback), remediated with OverflowError catch + 64-char pre-check + dedicated _ITINERARY_PARENT_CTX_KEYS + gated string items + 80-char holdback, then re-verified DISMISSED by agy.exe --sandbox in R7d.",
       "remediated_at": "2026-12-20T15:38:00Z",
       "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R7d DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/services/memory_service.py:sl503_300s_ttl_cache_invalidation_and_toctou",
+      "target_type": "backend_memory_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "cache_invalidation_and_cross_tenant_isolation"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R1): 300s monotonic TTL cache preserves _PREF_CACHE_LOCK + monotonic _PREF_USER_EPOCHS TOCTOU fencing, weakref.ref(supabase) isolation, bilingual/user key isolation, and non-negative-caching of transient soft errors.",
+      "audited_at": "2026-12-21T16:00:35Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R1 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": "backend/services/poi_service.py:sl503_photon_early_exit_task_cancellation_and_overpass_circuit",
+      "target_type": "backend_poi_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "async_task_lifecycle_and_cancellation_safety"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "CONFIRMED in R1 (except BaseException: pass in search_poi_combined finally swallowed external CancelledError during early-exit teardown and skipped done-callback consumption for late child exceptions), remediated with pre-cancel _consume_task_exception done callbacks and narrowing except to asyncio.TimeoutError, then re-verified DISMISSED by agy.exe --sandbox in R2.",
+      "remediated_at": "2026-12-21T16:05:07Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R2 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": "backend/services/model_manager.py:sl503_soft_demote_circuit_isolation_and_routing_order",
+      "target_type": "backend_model_manager",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "multi_tenant_routing_isolation_and_state_decay"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "CONFIRMED in R1 (two-pass list comprehensions invoking _is_model_soft_demoted twice per model could drop a recovering model or duplicate it across TTL expiry/concurrent mutation), remediated with single-pass partition loops for both base and rescue tiers preserving tenant isolation and Gemini-before-Gemma order, re-verified DISMISSED by agy.exe --sandbox in R2, and hardened in Pass 2 with non-bool math.isfinite() guards on soft_demote_until.",
+      "remediated_at": "2026-12-21T16:05:07Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R2 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:sl503_geo_bounded_join_cancellation",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "async_task_cancellation_and_timeout_safety"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "CONFIRMED in R1 (except BaseException: pass inside geo_task timeout cleanup could swallow external CancelledError during disconnect teardown) and Pass 2 review (asyncio.wait_for(geo_task, timeout=0.6) awaited stubborn geo_task teardown unboundedly while leaving the bounded cleanup branch unreachable), remediated with non-cancelling asyncio.wait({geo_task}, timeout=...) + bounded 0.5s cancel/gather cleanup + explicit except asyncio.CancelledError: raise + done callback exception consumer.",
+      "remediated_at": "2026-12-21T16:05:07Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R2 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:sl503_parallel_memory_join_and_budget_accounting",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "prompt_boundary_task_reclamation_and_budget_accounting"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "Pass 2 adversarial review CONFIRMED three defects missed in R1: (1) min_stream_floor=min(12.0, budget)==_STREAM_PRIMARY_FIRST_OUTPUT_CAP starved 100% of fallback models when pre_stream_sec>=23s (AD-301 violation); (2) flat 0.4s join_timeout on ran_prestream_io truncated price_task/memory_task during fast cached URL/search and omitted summary_rewrite_ms; (3) missing pre-join _is_client_disconnected check wasted up to 1.5s on disconnected clients and cleared unfinished task refs prematurely. Remediated with min_stream_floor=min(primary+fallback, budget), max(0.4, remaining_direct) + summary_rewrite_ms, early disconnect exit, and done()-gated ref clearing; locked by Mantis Block G tests.",
+      "remediated_at": "2026-12-21T16:28:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by Pass 2 PoC + backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:sl503_503_retry_suppression_and_event_reset_telemetry",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "retry_storm_and_reset_telemetry_consistency"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R1): upstream_5xx_seen latches across both inner and outer 5xx handlers capping short retry strictly to i==0, both empty_fallback and fallback event: reset sites increment reset_count and clear final_first_token_ttft_ms while preserving Wave 5E initial first_token_ttft_ms, and >=140-char partial preservation executes ahead of reset.",
+      "audited_at": "2026-12-21T16:00:35Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R1 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:sl503_finally_reap_and_summary_zero_pii",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "task_reclamation_and_pii_log_redaction"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R1): outer finally cancels all unfinished (geo_task, memory_task, price_task) with done-callback exception consumption and bounded 1.0s gather, and chat_stream_summary emits strictly non-PII numeric/boolean telemetry via RFC-8259 JSON.",
+      "audited_at": "2026-12-21T16:00:35Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R1 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": "backend/services/destination_taxonomy.py:sl503_query_rewrite_zero_pii_logging",
+      "target_type": "backend_destination_taxonomy",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "pii_and_credential_log_redaction"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-21_stream_latency_503.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R1) and hardened in Pass 2: _run_rewrite exception handlers check auth_failed before logging and emit only model_name, numeric HTTP status code, and exception class name (plus outer 5.0s overall-timeout zero-PII warning) with zero user query, URL, traceback, or credential exposure.",
+      "audited_at": "2026-12-21T16:00:35Z",
+      "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R1 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
     }
   ],
   "known_design_intents": {
