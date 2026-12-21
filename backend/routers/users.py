@@ -674,8 +674,12 @@ def delete_my_preference(
         if str(check.data[0]['user_id']) != user_id:
             raise HTTPException(status_code=403, detail="您沒有權限刪除此偏好")
             
-        # 2. 執行刪除
-        supabase.table("user_preferences").delete().eq("id", clean_pref_id).execute()
+        # 2. 執行刪除並立即失效偏好記憶體快取
+        try:
+            supabase.table("user_preferences").delete().eq("id", clean_pref_id).execute()
+        finally:
+            from services.memory_service import MemoryService
+            MemoryService.invalidate_user_cache(user_id)
         return {"status": "success"}
     except HTTPException:
         raise

@@ -15,7 +15,44 @@ Reference:
   https://ai.google.dev/gemini-api/docs/models?hl=zh-tw
 """
 
-from typing import List
+import os
+import re
+from typing import List, Optional
+
+# ═══════════════════════════════════════════════════════════════
+# 🎯 Decision API Model Configuration (v1beta /v1beta/decisions)
+# ═══════════════════════════════════════════════════════════════
+
+_DEFAULT_DECISION_MODEL: str = "gemini-decision-2"
+_VALID_DECISION_MODEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+def _validate_decision_model_name(raw: Optional[str]) -> Optional[str]:
+    candidate = (raw or "").strip()
+    if candidate and _VALID_DECISION_MODEL_RE.fullmatch(candidate):
+        return candidate
+    return None
+
+
+DECISION_MODEL: str = _validate_decision_model_name(os.getenv("DECISION_MODEL")) or _DEFAULT_DECISION_MODEL
+DECISION_MODEL_SOURCES: frozenset[str] = frozenset({"gemini-decision-2", "gemini-decision-1"})
+DECISION_CONFIDENCE_THRESHOLD: float = 0.55
+
+
+def get_decision_model() -> str:
+    """Resolve active Decision model with strict validation and instant env-var rollback support."""
+    env_val = os.getenv("DECISION_MODEL")
+    if env_val is not None:
+        validated = _validate_decision_model_name(env_val)
+        return validated or _DEFAULT_DECISION_MODEL
+    return _validate_decision_model_name(DECISION_MODEL) or _DEFAULT_DECISION_MODEL
+
+
+def is_decision_model_source(source: Optional[str]) -> bool:
+    """Return True if a routing metadata source belongs to known or currently configured Decision models."""
+    if not isinstance(source, str) or not source:
+        return False
+    return source in DECISION_MODEL_SOURCES or source == get_decision_model()
 
 # ═══════════════════════════════════════════════════════════════
 # 🧭 Routing Strategies (Ordered: Primary → Fallback 1 → Fallback 2)

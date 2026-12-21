@@ -377,3 +377,82 @@ async def get_verified_user(
         detail="Invalid or expired token",
         headers=_AUTH_401_HEADERS,
     )
+
+
+async def get_optional_verified_user(
+    request: Request = None,
+    auth_header: Optional[str] = Header(None, alias="Authorization"),
+) -> Optional[str]:
+    """
+    🛡️ 無外網零阻塞之選擇性本地 JWT 驗證依賴（專供 /api/chat/stream 偏好讀取/寫入）
+    - 嚴格僅走純記憶體 HS256 驗簽（0.05ms），絕不呼叫同步 `supabase.auth.get_user` 外網驗證。
+    - 嚴禁採信 `X-User-ID` 或未驗簽標頭。
+    - 套用與 `get_verified_user` 相同之 O(n) RFC 7515 Compact JWS 格式與 JSON 巢狀深度守衛。
+    - 任何缺失、畸形、過期、或外部非本地 Token 一律靜默回傳 `None`，不中斷主串流。
+    """
+    if isinstance(request, str):
+        auth_header = request
+        request = None
+    elif not isinstance(auth_header, str):
+        auth_header = None
+        if request is not None:
+            try:
+                auth_header = request.headers.get("authorization")
+            except Exception:
+                auth_header = None
+
+    if not auth_header or not isinstance(auth_header, str) or not auth_header.startswith("Bearer "):
+        return None
+
+    token = auth_header[7:].rstrip(" \t")
+    if (
+        not token
+        or len(token) > _MAX_COMPACT_JWS_LENGTH
+        or token.count(".") != 2
+        or not _COMPACT_JWS_RE.match(token)
+    ):
+        return None
+
+    header_seg, payload_seg, _ = token.split(".", 2)
+    for _seg in (header_seg, payload_seg):
+        _raw = _b64url_decode_segment(_seg)
+        if _raw is not None and _json_nesting_exceeds(_raw):
+            return None
+
+    try:
+        secret = get_session_secret()
+    except Exception:
+        return None
+
+    # 1. 本地高速記憶體驗證 (tabiji-core device_session)
+    try:
+        payload = jwt.decode(
+            token,
+            secret,
+            algorithms=["HS256"],
+            issuer="tabiji-core",
+            options={"require": ["sub", "iss", "iat", "exp", "type"]},
+        )
+        token_type = payload.get("type")
+        sub = str(payload.get("sub") or "").strip()
+        if token_type == "device_session" and UUID_V4_REGEX.match(sub):
+            return sub
+    except (jwt.PyJWTError, RecursionError, ValueError, TypeError):
+        pass
+
+    # 1.5 本地寬容驗證 (相容 MCP OAuth / session 過渡憑證；嚴禁任何外部 Supabase Auth 網路請求)
+    try:
+        payload = jwt.decode(
+            token,
+            secret,
+            algorithms=["HS256"],
+            options={"require": ["sub", "exp"]},
+        )
+        token_type = payload.get("type")
+        sub = str(payload.get("sub") or "").strip()
+        if token_type in ("device_session", "session", "mcp_session") and UUID_V4_REGEX.match(sub):
+            return sub
+    except (jwt.PyJWTError, RecursionError, ValueError, TypeError):
+        pass
+
+    return None

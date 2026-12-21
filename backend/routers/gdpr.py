@@ -132,9 +132,13 @@ async def delete_user_data(
         deleted_counts["trips"] = len(_rows(trip_res)) + orphan_system_trips_deleted
         print(f"   ✅ 主行程: {deleted_counts['trips']} 筆")
 
-        # 6. 刪除個人偏好設定與無 FK 的通知/推播訂閱
-        pref_res = supabase.table("user_preferences").delete().eq("user_id", target_user_id).execute()
-        deleted_counts["preferences"] = len(_rows(pref_res))
+        # 6. 刪除個人偏好設定與無 FK 的通知/推播訂閱（並立即失效 60s 偏好快取）
+        try:
+            pref_res = supabase.table("user_preferences").delete().eq("user_id", target_user_id).execute()
+            deleted_counts["preferences"] = len(_rows(pref_res))
+        finally:
+            from services.memory_service import MemoryService
+            MemoryService.invalidate_user_cache(target_user_id)
 
         notif_res = supabase.table("notifications").delete().eq("user_id", target_user_id).execute()
         deleted_counts["notifications"] = len(_rows(notif_res))

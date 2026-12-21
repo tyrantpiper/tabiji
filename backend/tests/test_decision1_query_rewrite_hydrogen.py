@@ -142,7 +142,7 @@ async def test_decision1_choice_noul_parsing_and_retry_config_disabled():
 
     assert intent == "SEARCH"
     assert tools == model_manager.ALL_CHAT_TOOLS
-    assert meta["source"] == "gemini-decision-1"
+    assert meta["source"] == ai_config.DECISION_MODEL
     assert meta["needs_query_rewrite"] is True
     assert meta["confidence"] == pytest.approx(0.95, abs=0.001)
 
@@ -152,9 +152,9 @@ async def test_decision1_choice_noul_parsing_and_retry_config_disabled():
     assert rc.max_retries == 0
     assert rc.retry_connection_errors is False
 
-    # Verify v1beta & sanitized input sent to gemini-decision-1
+    # Verify v1beta & sanitized input sent to active Decision model (default gemini-decision-2)
     call_kwargs = mock_decisions.create.call_args.kwargs
-    assert call_kwargs["model"] == "gemini-decision-1"
+    assert call_kwargs["model"] == ai_config.DECISION_MODEL
     assert call_kwargs["api_version"] == "v1beta"
     assert call_kwargs["input"] == "但是最新的資訊呢"
 
@@ -203,6 +203,7 @@ async def test_decision1_429_and_timeout_fallback_without_circuit_pollution():
     assert intent == "CHAT"
     assert tools == []
     assert meta["source"] == "workhorse"
+    assert model_manager.is_model_circuit_broken(ai_config.DECISION_MODEL, api_key=DUMMY_KEY) is False
     assert model_manager.is_model_circuit_broken("gemini-decision-1", api_key=DUMMY_KEY) is False
 
     # Timeout also smoothly degrades without raising

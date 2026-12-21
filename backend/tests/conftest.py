@@ -150,6 +150,7 @@ def _isolate_web_search_and_gas_caches():
     from routers.route import __reset_route_state_for_testing
     from routers.users import __reset_user_profile_rate_limits_for_testing
     from services.model_manager import __reset_circuit_state_for_testing
+    from services.memory_service import __reset_memory_cache_for_testing
     from services import geocode_service
     from utils.limiter import limiter
 
@@ -167,7 +168,8 @@ def _isolate_web_search_and_gas_caches():
     __reset_route_state_for_testing()
     __reset_user_profile_rate_limits_for_testing()
     __reset_circuit_state_for_testing()
-    geocode_service._DEAD_URL_CACHE.clear()
+    __reset_memory_cache_for_testing()
+    geocode_service.__reset_geocode_runtime_state_for_testing()
     _reset_limiter_buckets()
     yield
     __reset_web_search_cache_for_testing()
@@ -178,5 +180,6 @@ def _isolate_web_search_and_gas_caches():
     __reset_route_state_for_testing()
     __reset_user_profile_rate_limits_for_testing()
     __reset_circuit_state_for_testing()
-    geocode_service._DEAD_URL_CACHE.clear()
+    __reset_memory_cache_for_testing()
+    geocode_service.__reset_geocode_runtime_state_for_testing()
     _reset_limiter_buckets()

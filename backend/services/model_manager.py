@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 logger = logging.getLogger("ryan-travel-api")
 
-# google-genai>=3.0.0 預設為 v1，但 gemini-decision-1、interactions 與 preview 模型必須走 v1beta
+# google-genai>=3.0.0 預設為 v1，但 gemini-decision-2 / gemini-decision-1、interactions 與 preview 模型必須走 v1beta
 os.environ.setdefault("GOOGLE_GENAI_API_VERSION", "v1beta")
 
 from google import genai
@@ -214,7 +214,12 @@ MODEL_CAPS: Dict[str, ModelCaps] = {
 
 ADD_ITINERARY_DECL = types.FunctionDeclaration(
     name="add_itinerary_item",
-    description="Add one or multiple points of interest to the user's itinerary for a specific day. Include as much detail as possible. When adding multiple places, use the 'items' array.",
+    description=(
+        "Add one or multiple points of interest to the user's itinerary for a specific day. "
+        "Include as much detail as possible. When the user asks to add 2 or more places (e.g., 'add both', 'add all of them'), "
+        "ALWAYS include EVERY requested place in the 'items' array in a single batch call (or emit parallel calls). "
+        "NEVER claim in text that places were added without calling this tool."
+    ),
     parameters=types.Schema(
         type=types.Type.OBJECT,
         properties={
@@ -251,7 +256,7 @@ ADD_ITINERARY_DECL = types.FunctionDeclaration(
             ),
             "items": types.Schema(
                 type=types.Type.ARRAY,
-                description="List of POI items when adding multiple activities at once. Each object contains day, place_name, category, desc, lat, lng, time_slot, duration, rating, etc.",
+                description="REQUIRED when adding 2 or more places at once: pass ALL requested places in this array (each containing day, place_name, category, desc, lat, lng, time_slot, duration, rating, link_url, website_link, sub_items).",
                 items=types.Schema(
                     type=types.Type.OBJECT,
                     properties={
@@ -272,6 +277,19 @@ ADD_ITINERARY_DECL = types.FunctionDeclaration(
                         "website_link": types.Schema(
                             type=types.Type.STRING,
                             description="Official website, Instagram, social post, or reference source URL",
+                        ),
+                        "sub_items": types.Schema(
+                            type=types.Type.ARRAY,
+                            description="Optional list of notable sub-items (dishes, exhibits, memo links).",
+                            items=types.Schema(
+                                type=types.Type.OBJECT,
+                                properties={
+                                    "name": types.Schema(type=types.Type.STRING),
+                                    "desc": types.Schema(type=types.Type.STRING),
+                                    "link": types.Schema(type=types.Type.STRING),
+                                },
+                                required=["name"]
+                            )
                         ),
                     },
                     required=["place_name"]
@@ -378,6 +396,12 @@ ADD_EXPENSE_FLAT_DECL = types.FunctionDeclaration(
     )
 )
 ADD_EXPENSE_FLAT_TOOL = types.Tool(function_declarations=[ADD_EXPENSE_FLAT_DECL])
+
+_GEMMA_FLAT_DECL_BY_NAME: Dict[str, types.FunctionDeclaration] = {
+    "add_itinerary_item": ADD_ITINERARY_FLAT_DECL,
+    "add_expense": ADD_EXPENSE_FLAT_DECL,
+    "remove_itinerary_item": REMOVE_ITINERARY_DECL,
+}
 
 # 🌐 2026 零成本聯網搜尋與網頁閱讀工具宣告
 SEARCH_WEB_DECL = types.FunctionDeclaration(
@@ -1569,7 +1593,7 @@ def sanitize_config_for_model(
             safe.thinking_config = None
         return safe
 
-    # 1. 移除不支援的工具 (v26.4 精細化：區分一般工具與搜尋增強，Gemma 單層扁平化多型轉接)
+    # 1. 移除不支援的工具 (v26.4 精細化：區分一般工具與搜尋增強，Gemma 依呼叫端實際宣告名做單層扁平化轉換)
     if caps.family == "gemma":
         if intent_type in (
             "GEOCODE", "INTENT_PARSE", "SUMMARIZE", "EXTRACTION",
@@ -1577,10 +1601,23 @@ def sanitize_config_for_model(
             "UNIFIED_INTENT_REWRITE",
         ):
             safe.tools = None
-        elif hasattr(safe, 'tools') and safe.tools and caps.supports_tools:
-            safe.tools = get_tools_for_model(model_name, intent_type)
         elif not caps.supports_tools:
             safe.tools = None
+        elif hasattr(safe, 'tools') and safe.tools:
+            flat_decls: List[types.FunctionDeclaration] = []
+            seen_decl_names: set[str] = set()
+            for tool in safe.tools:
+                decls = (
+                    tool.get("function_declarations")
+                    if isinstance(tool, dict)
+                    else getattr(tool, "function_declarations", None)
+                ) or []
+                for decl in decls:
+                    d_name = decl.get("name") if isinstance(decl, dict) else getattr(decl, "name", None)
+                    if isinstance(d_name, str) and d_name in _GEMMA_FLAT_DECL_BY_NAME and d_name not in seen_decl_names:
+                        seen_decl_names.add(d_name)
+                        flat_decls.append(_GEMMA_FLAT_DECL_BY_NAME[d_name])
+            safe.tools = [types.Tool(function_declarations=flat_decls)] if flat_decls else None
     elif hasattr(safe, 'tools') and safe.tools:
         if not caps.supports_tools:
             safe.tools = None
@@ -1619,6 +1656,81 @@ def sanitize_config_for_model(
                 google_maps=types.GoogleMaps(enable_widget=True)
             )
         )
+
+    # 3b. 防禦 Google API 400 INVALID_ARGUMENT：若 tools 被清空或部分宣告被剝離，同步清除或不可變對齊殘留的 tool_config（保留 Grounding retrieval_config）
+    if hasattr(safe, "tool_config") and safe.tool_config is not None:
+        if not getattr(safe, "tools", None):
+            safe.tool_config = None
+        else:
+            surviving_decl_names: set[str] = set()
+            for tool in safe.tools:
+                if callable(tool):
+                    fn_name = getattr(tool, "__name__", None)
+                    if isinstance(fn_name, str) and fn_name:
+                        surviving_decl_names.add(fn_name)
+                    continue
+                decls = (
+                    tool.get("function_declarations")
+                    if isinstance(tool, dict)
+                    else getattr(tool, "function_declarations", None)
+                ) or []
+                for decl in decls:
+                    d_name = decl.get("name") if isinstance(decl, dict) else getattr(decl, "name", None)
+                    if isinstance(d_name, str) and d_name:
+                        surviving_decl_names.add(d_name)
+
+            tc = safe.tool_config
+            is_tc_dict = isinstance(tc, dict)
+            fcc = tc.get("function_calling_config") if is_tc_dict else getattr(tc, "function_calling_config", None)
+            rc = tc.get("retrieval_config") if is_tc_dict else getattr(tc, "retrieval_config", None)
+
+            if fcc is not None:
+                is_fcc_dict = isinstance(fcc, dict)
+                allowed_names = (
+                    fcc.get("allowed_function_names")
+                    if is_fcc_dict
+                    else getattr(fcc, "allowed_function_names", None)
+                )
+                drop_fcc = not surviving_decl_names
+                filtered_names = None
+                if not drop_fcc and allowed_names is not None:
+                    filtered_names = [n for n in allowed_names if n in surviving_decl_names]
+                    if not filtered_names:
+                        drop_fcc = True
+
+                if drop_fcc:
+                    if rc is None:
+                        safe.tool_config = None
+                    elif is_tc_dict:
+                        new_tc = dict(tc)
+                        new_tc.pop("function_calling_config", None)
+                        safe.tool_config = new_tc
+                    elif hasattr(tc, "model_copy"):
+                        safe.tool_config = tc.model_copy(update={"function_calling_config": None})
+                    else:
+                        safe.tool_config = types.ToolConfig(retrieval_config=rc)
+                elif filtered_names is not None and len(filtered_names) != len(allowed_names):
+                    if is_fcc_dict:
+                        new_fcc = dict(fcc)
+                        new_fcc["allowed_function_names"] = filtered_names
+                    elif hasattr(fcc, "model_copy"):
+                        new_fcc = fcc.model_copy(update={"allowed_function_names": filtered_names})
+                    else:
+                        new_fcc = types.FunctionCallingConfig(
+                            mode=getattr(fcc, "mode", None),
+                            allowed_function_names=filtered_names,
+                        )
+                    if is_tc_dict:
+                        new_tc = dict(tc)
+                        new_tc["function_calling_config"] = new_fcc
+                        safe.tool_config = new_tc
+                    elif hasattr(tc, "model_copy"):
+                        safe.tool_config = tc.model_copy(update={"function_calling_config": new_fcc})
+                    else:
+                        safe.tool_config = types.ToolConfig(
+                            function_calling_config=new_fcc,
+                            retrieval_config=rc,
+                        )
 
     # 4. 思想配置精準校正 (支援 Gemma 4 31B thinking_level 與 supports_thinking=False 剝離)
     safe.thinking_config = _normalize_thinking_config_for_caps(
@@ -2259,6 +2371,7 @@ async def call_with_fallback(
     system_instruction: Optional[str] = None,
     tools: Optional[List[Any]] = None,
     explicit_grounding: bool = False,
+    force_tool_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """智能對話式呼叫 (v21 版)"""
     client = get_cached_client(api_key)
@@ -2290,6 +2403,22 @@ async def call_with_fallback(
             config = sanitize_config_for_model(
                 base_config, model_name, intent_type, explicit_grounding=explicit_grounding
             )
+            # 🛡️ 受控 mode=ANY：嚴格僅對 Gemini 家族且對應工具確實存在於 config.tools 時啟用，絕不動 Gemma config
+            if force_tool_names and caps.family == "gemini" and getattr(config, "tools", None):
+                avail_names = {
+                    getattr(d, "name", None)
+                    for t in (config.tools or [])
+                    for d in (getattr(t, "function_declarations", None) or [])
+                    if getattr(d, "name", None)
+                }
+                matched_forced = [n for n in force_tool_names if n in avail_names]
+                if matched_forced:
+                    config.tool_config = types.ToolConfig(
+                        function_calling_config=types.FunctionCallingConfig(
+                            mode=types.FunctionCallingConfigMode.ANY,
+                            allowed_function_names=matched_forced,
+                        )
+                    )
             if system_instruction:
                 config.system_instruction = system_instruction
             label = "Primary" if i == 0 else f"Fallback#{i}"
@@ -3030,17 +3159,22 @@ def build_chat_history(history: List[Dict]) -> List[types.Content]:
                         **({"thought_signature": ts_bytes} if ts_bytes else {})
                     ))
                 
-                # 3. 處理 Function Call (雙格式相容 + 思想簽名存檔點)
+                # 3. 處理 Function Call (雙格式相容 + 思想簽名存檔點 + Google 官方無簽名哨兵防 400)
                 elif "functionCall" in part or "function_call" in part:
                     fc = part.get("functionCall") or part.get("function_call")
                     if fc and "name" in fc:
                         fc_ts = fc.get("thought_signature") or fc.get("thoughtSignature") or ts_val
                         fc_ts_bytes = None
                         if fc_ts:
-                            try:
-                                fc_ts_bytes = base64.b64decode(fc_ts) if isinstance(fc_ts, str) else fc_ts
-                            except Exception:
-                                fc_ts_bytes = fc_ts.encode("utf-8") if isinstance(fc_ts, str) else None
+                            if isinstance(fc_ts, (bytes, bytearray)):
+                                fc_ts_bytes = bytes(fc_ts)
+                            elif isinstance(fc_ts, str):
+                                try:
+                                    fc_ts_bytes = base64.b64decode(fc_ts)
+                                except Exception:
+                                    fc_ts_bytes = fc_ts.encode("utf-8")
+                        if not fc_ts_bytes:
+                            fc_ts_bytes = b"skip_thought_signature_validator"
 
                         sdk_parts.append(types.Part(
                             function_call=types.FunctionCall(
@@ -3048,7 +3182,7 @@ def build_chat_history(history: List[Dict]) -> List[types.Content]:
                                 args=dict(fc.get("args") or {}),
                                 id=fc.get("id")
                             ),
-                            **({"thought_signature": fc_ts_bytes} if fc_ts_bytes else {})
+                            thought_signature=fc_ts_bytes,
                         ))
                 
                 # 4. 處理 Function Response (雙格式相容)
@@ -3137,7 +3271,11 @@ def sanitize_dangling_tool_calls(chat_history: List[types.Content]) -> List[type
                         types.Part(
                             function_response=types.FunctionResponse(
                                 name=fc.name,
-                                response={"status": "client_handled", "note": "Processed by client UI"},
+                                response={
+                                    "status": "client_handled",
+                                    "saved_to_itinerary": False,
+                                    "note": "Preview card displayed in client UI; item is not confirmed saved to the itinerary yet.",
+                                },
                                 id=getattr(fc, 'id', None)
                             )
                         )

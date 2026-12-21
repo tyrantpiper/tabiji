@@ -197,7 +197,7 @@ async def test_benign_4b_no_active_trip_keeps_bare_decision_input():
         "但是最新的資訊呢", api_key=DUMMY_KEY, genai_client=client
     )
     assert intent == "SEARCH"
-    assert meta["source"] == "gemini-decision-1"
+    assert meta["source"] == ai_config.DECISION_MODEL
     assert client.aio.decisions.create.call_args.kwargs["input"] == "但是最新的資訊呢"
 
 
@@ -345,7 +345,7 @@ async def test_exploit_4b_decision_context_injection_bounded_and_spoof_stripped(
         focused_day=2,
     )
     assert intent == "DIAGNOSIS"
-    assert meta["source"] == "gemini-decision-1"
+    assert meta["source"] == ai_config.DECISION_MODEL
 
     call_kwargs = client.aio.decisions.create.call_args.kwargs
     sent_input = call_kwargs["input"]

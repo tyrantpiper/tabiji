@@ -189,40 +189,48 @@ def __resetNearbyPoiCacheForTesting() -> None:
 CATEGORY_OVERPASS_MAP = {
     "department_store": 'nwr["shop"="department_store"]',
     "restaurant": 'nwr["amenity"="restaurant"]',
+    "cafe": 'nwr["amenity"="cafe"]',
     "convenience": 'nwr["shop"="convenience"]',
     "supermarket": 'nwr["shop"="supermarket"]',
     "pharmacy": 'nwr["amenity"="pharmacy"]',
-    "popular": 'nwr["tourism"~"attraction|museum|viewpoint|gallery|theme_park"]'  # 景點直接由 Overpass 高速支援
+    "popular": 'nwr["tourism"~"attraction|museum|viewpoint|gallery|theme_park"]',  # 景點直接由 Overpass 高速支援
+    "attraction": 'nwr["tourism"~"attraction|museum|viewpoint|gallery|theme_park"]',
 }
 
 # POI 類別映射: 前端類別 -> Photon /reverse Elasticsearch OSM tag filter
 CATEGORY_PHOTON_QUERY_FILTER = {
     "department_store": "osm_value:department_store OR osm_value:mall OR osm_value:shopping_centre",
     "restaurant": "osm_value:restaurant OR osm_value:fast_food OR osm_value:food_court OR osm_value:cafe",
+    "cafe": "osm_value:cafe OR osm_value:coffee_shop",
     "convenience": "osm_value:convenience",
     "supermarket": "osm_value:supermarket OR osm_value:grocery",
     "pharmacy": "osm_value:pharmacy OR osm_value:chemist",
     "popular": "osm_value:attraction OR osm_value:museum OR osm_value:viewpoint OR osm_value:gallery OR osm_value:theme_park OR osm_value:monument OR osm_value:castle OR osm_value:ruins",
+    "attraction": "osm_value:attraction OR osm_value:museum OR osm_value:viewpoint OR osm_value:gallery OR osm_value:theme_park OR osm_value:monument OR osm_value:castle OR osm_value:ruins",
 }
 
 # POI 類別映射: 前端類別 -> Nominatim Tag 查詢兜底
 CATEGORY_NOMINATIM_TAG_MAP = {
     "department_store": "[shop=department_store]",
     "restaurant": "[amenity=restaurant]",
+    "cafe": "[amenity=cafe]",
     "convenience": "[shop=convenience]",
     "supermarket": "[shop=supermarket]",
     "pharmacy": "[amenity=pharmacy]",
     "popular": "[tourism=attraction]",
+    "attraction": "[tourism=attraction]",
 }
 
 # POI 類別映射: 前端類別 -> OpenTripMap kinds
 CATEGORY_OPENTRIPMAP_MAP = {
     "department_store": "malls",
     "restaurant": "foods",
+    "cafe": "cafes",
     "convenience": "shops",
     "supermarket": "shops",
     "pharmacy": "drugstores",  # OpenTripMap 用 drugstores
-    "popular": "interesting_places"
+    "popular": "interesting_places",
+    "attraction": "interesting_places",
 }
 
 # 位置相關關鍵字 (用於偵測 POI 查詢)
@@ -236,6 +244,7 @@ LOCATION_KEYWORDS = [
 # 類別關鍵字映射 (用戶語言 -> POI 類別)
 CATEGORY_KEYWORDS = {
     "pharmacy": ["藥局", "藥妝", "藥店", "pharmacy", "drugstore", "松本清", "大國"],
+    "cafe": ["咖啡廳", "咖啡店", "咖啡", "cafe", "café", "coffee"],
     "restaurant": ["餐廳", "美食", "吃飯", "restaurant", "food", "吃的", "好吃"],
     "convenience": ["超商", "便利商店", "便利店", "7-11", "全家", "羅森", "lawson", "便利"],
     "supermarket": ["超市", "超級市場", "supermarket", "grocery"],
@@ -796,7 +805,7 @@ async def search_nearby_fallback(
     timeout: float = 3.5,
 ) -> List[Dict]:
     """Multi-tier spatial fallback: Photon /reverse -> Wikipedia Geosearch -> single-shot Nominatim."""
-    if category == "popular":
+    if category in ("popular", "attraction"):
         photon_res, wiki_res = await asyncio.gather(
             _search_photon_reverse_nearby(lat, lng, category, radius, timeout=timeout),
             _search_wikipedia_geosearch_nearby(lat, lng, category, radius, timeout=min(timeout, 3.0)),
@@ -2091,24 +2100,72 @@ async def execute_resilient_nearby_search(
             clean_kw = sanitize_overpass_keyword(keyword)
             osm_tag = None
             term = clean_kw or category
-            term_lower = term.lower()
-            
-            # 智能映射 OSM Tag 與清洗通用虛詞
-            if category in ["restaurant", "food"] or any(k in term_lower for k in ["拉麵", "美食", "餐廳", "小吃", "飯", "麵", "ramen", "food", "restaurant", "dining"]):
-                osm_tag = "amenity:restaurant"
-                term = clean_kw if clean_kw and term_lower not in ["美食", "特色美食", "必吃美食", "food", "restaurant", "dining"] else "restaurant"
-            elif category == "cafe" or any(k in term_lower for k in ["咖啡", "cafe", "coffee"]):
-                osm_tag = "amenity:cafe"
-                term = clean_kw if clean_kw and term_lower not in ["咖啡", "cafe", "coffee"] else "cafe"
-            elif category in ["attraction", "sightseeing"] or any(k in term_lower for k in ["景點", "必訪", "好玩", "參觀", "attraction", "sightseeing", "spots"]):
-                osm_tag = "tourism:attraction"
-                term = clean_kw if clean_kw and term_lower not in ["景點", "必訪景點", "attraction", "sightseeing", "spots"] else "attraction"
-            elif category == "pharmacy" or any(k in term_lower for k in ["藥局", "藥妝", "藥店", "pharmacy", "drugstore"]):
-                osm_tag = "amenity:pharmacy"
-                term = clean_kw if clean_kw and term_lower not in ["藥局", "藥妝", "pharmacy", "drugstore"] else "pharmacy"
-            elif category == "convenience" or any(k in term_lower for k in ["超商", "便利", "便利店", "便利商店", "convenience"]):
-                osm_tag = "shop:convenience"
-                term = clean_kw if clean_kw and term_lower not in ["超商", "便利店", "convenience"] else "convenience"
+            kw_lower = clean_kw.lower() if clean_kw else ""
+
+            # 智能映射 OSM Tag 與清洗通用虛詞（兩階段匹配：先驗明確關鍵字避預設 category 攔截，公用 Photon 無中文索引必轉英文）
+            category_rules = [
+                (
+                    {"restaurant", "food"},
+                    ("拉麵", "美食", "餐廳", "小吃", "飯", "麵", "ramen", "food", "restaurant", "dining"),
+                    {"美食", "特色美食", "必吃美食", "餐廳", "food", "restaurant", "dining"},
+                    "amenity:restaurant",
+                    "restaurant",
+                ),
+                (
+                    {"cafe"},
+                    ("咖啡", "咖啡廳", "咖啡店", "cafe", "café", "coffee"),
+                    {"咖啡", "咖啡廳", "咖啡店", "cafe", "café", "coffee"},
+                    "amenity:cafe",
+                    "cafe",
+                ),
+                (
+                    {"attraction", "popular", "sightseeing"},
+                    ("景點", "必訪", "好玩", "參觀", "attraction", "popular", "sightseeing", "spots"),
+                    {"景點", "必訪景點", "熱門景點", "attraction", "popular", "sightseeing", "spots"},
+                    "tourism:attraction",
+                    "attraction",
+                ),
+                (
+                    {"pharmacy"},
+                    ("藥局", "藥妝", "藥店", "pharmacy", "drugstore"),
+                    {"藥局", "藥妝", "藥店", "pharmacy", "drugstore"},
+                    "amenity:pharmacy",
+                    "pharmacy",
+                ),
+                (
+                    {"convenience"},
+                    ("超商", "便利", "便利店", "便利商店", "convenience"),
+                    {"超商", "便利", "便利店", "便利商店", "convenience"},
+                    "shop:convenience",
+                    "convenience",
+                ),
+                (
+                    {"supermarket"},
+                    ("超市", "超級市場", "supermarket", "grocery"),
+                    {"超市", "超級市場", "supermarket", "grocery"},
+                    "shop:supermarket",
+                    "supermarket",
+                ),
+                (
+                    {"department_store"},
+                    ("百貨", "百貨公司", "商場", "購物中心", "mall", "department store", "department_store", "shopping"),
+                    {"百貨", "百貨公司", "商場", "購物中心", "mall", "department store", "department_store", "shopping"},
+                    "shop:department_store",
+                    "department store",
+                ),
+            ]
+            matched_rule = next(
+                (rule for rule in category_rules if kw_lower and any(k in kw_lower for k in rule[1])),
+                None,
+            )
+            if matched_rule is None:
+                matched_rule = next(
+                    (rule for rule in category_rules if category in rule[0]),
+                    None,
+                )
+            if matched_rule is not None:
+                _, _, generic_terms, osm_tag, default_term = matched_rule
+                term = clean_kw if clean_kw and kw_lower not in generic_terms else default_term
 
             user_agent = os.getenv("APP_USER_AGENT", "TabidachiTravelApp/2.0 (contact@tabidachi.app)")
             max_dist_m = max(safe_radius * 4, 6000)
@@ -2130,11 +2187,11 @@ async def execute_resilient_nearby_search(
                 photon_resp = await client.get("https://photon.komoot.io/api/", params=params)
                 p_data = photon_resp.json() if photon_resp.status_code == 200 else {}
                 
-                # 🛡️ 容錯雙軌：若帶特定 osm_tag 查無資料，自動去除 osm_tag 重試廣域查詢
+                # 🛡️ 容錯雙軌：若帶特定 osm_tag 查無資料，自動去除 osm_tag 重試廣域查詢（維持已正規化之英文 term，杜絕重試退回中文或底線）
                 if not p_data.get("features") and osm_tag:
                     fallback_resp = await client.get(
                         "https://photon.komoot.io/api/",
-                        params={"q": clean_kw or category, "lat": f_lat, "lon": f_lng, "bbox": bbox_str, "limit": 6}
+                        params={"q": term, "lat": f_lat, "lon": f_lng, "bbox": bbox_str, "limit": 6}
                     )
                     if fallback_resp.status_code == 200:
                         p_data = fallback_resp.json()

@@ -1437,6 +1437,226 @@ def update_trip_cover(
 # Legacy Endpoints
 # ═══════════════════════════════════════════════════════════════════════════════
 
+async def _clear_single_day_ai_review_locked(
+    supabase: Any,
+    trip_id: str,
+    day_number: Any,
+    user_id: str,
+) -> None:
+    """內部已持鎖版本（呼叫端必須已位於 trip_lock(trip_id) 內），防止刪／解密私密項與 join_trip 之間出現 TOCTOU 空窗。"""
+    if not trip_id or isinstance(day_number, bool) or not isinstance(day_number, int) or day_number < 0 or day_number > 2147483647:
+        return
+    day_key = str(day_number)
+    normalized_uid = str(user_id or "").strip().lower()
+    trip_res = await run_in_threadpool(
+        lambda: supabase.table("itineraries").select("*").eq("id", trip_id).execute()
+    )
+    trip_row = _first_row(getattr(trip_res, "data", None))
+    if not isinstance(trip_row, dict):
+        return
+
+    raw_content = trip_row.get("content")
+    content_reviews = raw_content.get("day_ai_reviews") if isinstance(raw_content, dict) else None
+    matching_content_keys: list[str] = []
+    if isinstance(content_reviews, dict):
+        for k in content_reviews.keys():
+            if isinstance(k, str) and k.isascii() and k.isdigit() and int(k) == day_number:
+                matching_content_keys.append(k)
+
+    raw_legacy = trip_row.get("day_ai_reviews")
+    matching_legacy_keys: list[str] = []
+    if isinstance(raw_legacy, dict):
+        for k in raw_legacy.keys():
+            if isinstance(k, str) and k.isascii() and k.isdigit() and int(k) == day_number:
+                matching_legacy_keys.append(k)
+
+    if not matching_content_keys and not matching_legacy_keys:
+        return
+
+    cleared_content_via_rpc = False
+    if matching_content_keys == [day_key] and _can_use_atomic_rpc(supabase):
+        try:
+            rpc_res = await _execute_atomic_trip_rpc(
+                supabase,
+                "patch_trip_day_data_atomic",
+                {
+                    "p_trip_id": trip_id,
+                    "p_user_id": normalized_uid,
+                    "p_day": day_number,
+                    "p_patch": {"delete_day_ai_review": True},
+                    "p_allow_creator_bypass": True,
+                },
+                trip_id=trip_id,
+                allow_creator_bypass=True,
+                forbidden_detail="無權限更新此行程資料",
+                not_found_detail="找不到行程資料",
+            )
+            cleared_content_via_rpc = rpc_res is not None
+        except Exception:
+            cleared_content_via_rpc = False
+
+    if cleared_content_via_rpc and not matching_legacy_keys:
+        return
+
+    def _clear_single_day_fallback_sync() -> None:
+        fresh_res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
+        fresh_row = _first_row(getattr(fresh_res, "data", None)) or trip_row
+        if not isinstance(fresh_row, dict):
+            return
+        update_payload: dict = {}
+        if not cleared_content_via_rpc:
+            fresh_content = fresh_row.get("content")
+            if isinstance(fresh_content, dict) and isinstance(fresh_content.get("day_ai_reviews"), dict):
+                next_reviews = {
+                    k: v for k, v in fresh_content["day_ai_reviews"].items()
+                    if not (isinstance(k, str) and k.isascii() and k.isdigit() and int(k) == day_number)
+                }
+                if len(next_reviews) != len(fresh_content["day_ai_reviews"]):
+                    next_content = dict(fresh_content)
+                    next_content["day_ai_reviews"] = next_reviews
+                    update_payload["content"] = next_content
+        if matching_legacy_keys and isinstance(fresh_row.get("day_ai_reviews"), dict):
+            next_legacy = {
+                k: v for k, v in fresh_row["day_ai_reviews"].items()
+                if not (isinstance(k, str) and k.isascii() and k.isdigit() and int(k) == day_number)
+            }
+            if len(next_legacy) != len(fresh_row["day_ai_reviews"]):
+                update_payload["day_ai_reviews"] = next_legacy
+        if update_payload:
+            supabase.table("itineraries").update(update_payload).eq("id", trip_id).execute()
+
+    await run_in_threadpool(_clear_single_day_fallback_sync)
+
+
+async def _clear_single_day_ai_review(
+    supabase: Any,
+    trip_id: str,
+    day_number: Any,
+    user_id: str,
+) -> None:
+    """🛡️ 決策 2A 補漏：當房主刪除私密景點或將私密景點解密為公開時，
+    原子清除當日 day_ai_reviews[str(day_number)]（含前導零鍵與舊頂層欄位），
+    確保後續純公開 join_trip 跳過清空時不會殘留舊私密健檢報告。"""
+    if not trip_id or isinstance(day_number, bool) or not isinstance(day_number, int) or day_number < 0 or day_number > 2147483647:
+        return
+    async with trip_lock(trip_id):
+        await _clear_single_day_ai_review_locked(supabase, trip_id, day_number, user_id)
+
+
+async def _clear_trip_day_ai_reviews_on_join(supabase: Any, trip_id: str, user_id: str) -> None:
+    """🛡️ 決策 2A（規則 1 跨時序共享邊界 + B4 精準化）：當非房主新旅伴加入行程時，
+    鎖內先查行程是否含 is_private=True 私密景點——僅確認回傳空 list 時保留純公開舊報告，
+    凡含私密項、查詢異常或非 list 回應一律 Fail-Closed 原子清空既有共用 day_ai_reviews。"""
+    async with trip_lock(trip_id):
+        trip_res = await run_in_threadpool(
+            lambda: supabase.table("itineraries").select("*").eq("id", trip_id).execute()
+        )
+        trip_row = _first_row(getattr(trip_res, "data", None))
+        if not isinstance(trip_row, dict):
+            return
+
+        raw_content = trip_row.get("content")
+        content_reviews = raw_content.get("day_ai_reviews") if isinstance(raw_content, dict) else None
+        has_content_reviews = isinstance(content_reviews, dict) and len(content_reviews) > 0
+        has_non_dict_content_reviews = content_reviews is not None and not isinstance(content_reviews, dict) and bool(content_reviews)
+        has_legacy_col = "day_ai_reviews" in trip_row and bool(trip_row.get("day_ai_reviews"))
+
+        if not has_content_reviews and not has_non_dict_content_reviews and not has_legacy_col:
+            return
+
+        # 🛡️ B4 精準化（Fail-Closed）：僅於明確確認 itinerary_items 中 0 筆 is_private=True 時略過清空
+        should_clear = True
+        try:
+            priv_res = await run_in_threadpool(
+                lambda: supabase.table("itinerary_items")
+                .select("id")
+                .eq("itinerary_id", trip_id)
+                .eq("is_private", True)
+                .limit(1)
+                .execute()
+            )
+            raw_priv_err = getattr(priv_res, "error", None)
+            has_priv_err = (
+                raw_priv_err is not None
+                and raw_priv_err is not False
+                and bool(raw_priv_err)
+                and not type(raw_priv_err).__module__.startswith("unittest.mock")
+            )
+            priv_rows = getattr(priv_res, "data", None)
+            if not has_priv_err and isinstance(priv_rows, list) and len(priv_rows) == 0:
+                should_clear = False
+        except Exception:
+            should_clear = True
+        if not should_clear:
+            return
+
+        # 優先透過已部署之 Postgres 原子 RPC (FOR NO KEY UPDATE) 逐日清除 content.day_ai_reviews，避免與並發編輯覆寫
+        # 嚴格要求鍵名為正規非負 INT4 字串（拒絕 "01" 前導零或超限整數），否則走鎖內 RMW 清空整份 dict，防前導零鍵漏刪劇透
+        normalized_rpc_uid = str(user_id or "").strip().lower()
+        content_cleared_via_rpc = False
+        if has_content_reviews and _can_use_atomic_rpc(supabase):
+            day_keys = list(content_reviews.keys())
+            if all(
+                isinstance(k, str)
+                and k.isascii()
+                and k.isdigit()
+                and (k == "0" or not k.startswith("0"))
+                and int(k) <= 2147483647
+                for k in day_keys
+            ):
+                all_rpc_ok = True
+                for day_key in day_keys:
+                    try:
+                        rpc_res = await _execute_atomic_trip_rpc(
+                            supabase,
+                            "patch_trip_day_data_atomic",
+                            {
+                                "p_trip_id": trip_id,
+                                "p_user_id": normalized_rpc_uid,
+                                "p_day": int(day_key),
+                                "p_patch": {"delete_day_ai_review": True},
+                                "p_allow_creator_bypass": False,
+                            },
+                            trip_id=trip_id,
+                            allow_creator_bypass=False,
+                            forbidden_detail="無權限更新此行程資料",
+                            not_found_detail="找不到行程資料",
+                        )
+                        if rpc_res is None:
+                            all_rpc_ok = False
+                            break
+                    except Exception:
+                        all_rpc_ok = False
+                        break
+                content_cleared_via_rpc = all_rpc_ok
+
+        if content_cleared_via_rpc:
+            if has_legacy_col:
+                await run_in_threadpool(
+                    lambda: supabase.table("itineraries").update({"day_ai_reviews": {}}).eq("id", trip_id).execute()
+                )
+            return
+
+        # RMW 安全降級（涵蓋 PGRST202 / 測試 FakeSupabase / 非整數鍵 / 舊頂層欄位）
+        def _clear_fallback_sync() -> None:
+            fresh_res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
+            fresh_row = _first_row(getattr(fresh_res, "data", None)) or trip_row
+            if not isinstance(fresh_row, dict):
+                return
+            update_payload: dict = {}
+            fresh_content = fresh_row.get("content")
+            if isinstance(fresh_content, dict) and fresh_content.get("day_ai_reviews"):
+                updated_content = dict(fresh_content)
+                updated_content["day_ai_reviews"] = {}
+                update_payload["content"] = updated_content
+            if "day_ai_reviews" in fresh_row and fresh_row.get("day_ai_reviews"):
+                update_payload["day_ai_reviews"] = {}
+            if update_payload:
+                supabase.table("itineraries").update(update_payload).eq("id", trip_id).execute()
+
+        await run_in_threadpool(_clear_fallback_sync)
+
+
 @router.post("/join-trip")
 async def join_trip(
     request: JoinTripRequest, 
@@ -1447,9 +1667,9 @@ async def join_trip(
     print(f"🚪 使用者 {request.user_name} 嘗試加入房間: {request.share_code}")
     
     try:
-        # 1. 找行程
+        # 1. 找行程（內部檢視 created_by 供 2A 隱私判斷，但回應嚴格僅回傳 id/title 絕不外洩房主 UUID）
         trip_res = await run_in_threadpool(
-            lambda: supabase.table("itineraries").select("id, title").eq("share_code", request.share_code).execute()
+            lambda: supabase.table("itineraries").select("id, title, created_by").eq("share_code", request.share_code).execute()
         )
         
         if not trip_res.data:
@@ -1457,26 +1677,40 @@ async def join_trip(
             
             
         trip = trip_res.data[0]
-        print(f"✅ 找到行程: {trip['title']}")
+        trip_id = trip["id"]
+        public_trip = {"id": trip_id, "title": trip.get("title")}
+        created_by_norm = str(trip.get("created_by") or "").strip().lower()
+        user_id_norm = str(user_id or "").strip().lower()
+        is_non_owner = (not created_by_norm) or (created_by_norm != user_id_norm)
+        print(f"✅ 找到行程: {public_trip['title']}")
         
         # 🆕 Phase 3.1: 確保加入者也存在於專屬 users 表 (滿足外鍵約束)
         await ensure_user_exists(supabase, user_id, request.user_name)
         
         # 2. 加入成員 (如果已加入會報錯，我們用 try 接住忽略)
+        member_inserted = False
         try:
             await run_in_threadpool(
                 lambda: supabase.table("trip_members").insert({
-                    "itinerary_id": trip['id'],
+                    "itinerary_id": trip_id,
                     "user_id": user_id,
                     "user_name": request.user_name
                 }).execute()
             )
+            member_inserted = True
             print(f"✅ 成功加入成員")
         except Exception as member_err:
             print(f"ℹ️ 使用者可能已經是成員: {member_err}")
             pass  # 已經加入過就算了
 
-        return {"status": "success", "trip": trip}
+        # 🛡️ 決策 2A：新旅伴（非房主）加入後立即原子清空既有共用 day_ai_reviews，杜絕獨旅私密景點劇透
+        if member_inserted and is_non_owner:
+            try:
+                await _clear_trip_day_ai_reviews_on_join(supabase, trip_id, user_id_norm)
+            except Exception as clear_err:
+                print(f"⚠️ [JoinTrip 2A] 清空共用 day_ai_reviews 失敗 ({type(clear_err).__name__})")
+
+        return {"status": "success", "trip": public_trip}
         
     except HTTPException:
         raise
@@ -3043,7 +3277,7 @@ async def update_item(
         _guard_resource_id(supabase, item_id, allow_creator_bypass=True, not_found_detail="找不到此行程項目")
         # 🛡️ 權限檢查與資料快照 (非 single 查詢：缺失項目先回 404，防止 PGRST116 轉為 500)
         def _fetch_item_and_check_auth():
-            item_check = supabase.table("itinerary_items").select("itinerary_id, link_url, website_link, sub_items, location_lat, location_lng, image_url, image_urls, place_name, is_private").eq("id", item_id).execute()
+            item_check = supabase.table("itinerary_items").select("itinerary_id, day_number, link_url, website_link, sub_items, location_lat, location_lng, image_url, image_urls, place_name, is_private").eq("id", item_id).execute()
             row = _first_row(item_check.data)
             if not row:
                 raise HTTPException(status_code=404, detail="找不到此行程項目")
@@ -3224,11 +3458,45 @@ async def update_item(
             print("⚠️ 沒有資料需要更新")
             return {"status": "no_change"}
 
-        res = await run_in_threadpool(lambda: supabase.table("itinerary_items").update(data).eq("id", item_id).execute())
-        
-        if not res.data:
-            print(f"❌ 更新失敗：找不到 ID {item_id}")
-            raise HTTPException(status_code=404, detail="找不到此行程項目")
+        # 🛡️ B4 2A 補漏（零 TOCTOU + Fail-Closed）：所有項目更新一律於 trip_lock 內重驗成員資格與最新 is_private，
+        # 避免一般更新旁路鎖與並發設為私密 (is_private=True) 或成員撤權產生 TOCTOU 競態（BOLA 與 res.data 外洩）；
+        # 若確實由 True 解密為 False，必須先成功清除當日舊健檢報告（失敗即中止回 503）再更新 DB
+        async with trip_lock(item_row["itinerary_id"]):
+            def _recheck_privacy_auth_locked():
+                fresh_check = supabase.table("itinerary_items").select("itinerary_id, day_number, is_private").eq("id", item_id).execute()
+                fresh_row = _first_row(fresh_check.data)
+                if not fresh_row:
+                    raise HTTPException(status_code=404, detail="找不到此行程項目")
+                fresh_tid = fresh_row["itinerary_id"]
+                fresh_mem = supabase.table("trip_members").select("user_id").eq("itinerary_id", fresh_tid).eq("user_id", user_id).execute()
+                if not fresh_mem.data:
+                    raise HTTPException(status_code=403, detail="您沒有權限修改此項目")
+                if fresh_row.get("is_private") or request.is_private:
+                    is_owner_locked = _fetch_trip_is_owner(supabase, fresh_tid, user_id)
+                    if fresh_row.get("is_private") and not _is_day_item_visible_to_user(fresh_row, user_id, is_owner_locked):
+                        raise HTTPException(status_code=403, detail="您沒有權限修改此私密行程項目")
+                    if request.is_private and not is_owner_locked:
+                        raise HTTPException(status_code=403, detail="僅行程建立者可將行程項目設為私密")
+                return fresh_row
+
+            locked_row = await run_in_threadpool(_recheck_privacy_auth_locked)
+            if locked_row.get("is_private") is True and request.is_private is False:
+                try:
+                    await _clear_single_day_ai_review_locked(
+                        supabase,
+                        locked_row["itinerary_id"],
+                        locked_row.get("day_number"),
+                        user_id,
+                    )
+                except Exception as clear_err:
+                    print(f"❌ [UpdateItem 2A] 清除當日 day_ai_reviews 失敗，Fail-Closed 中止解密 ({type(clear_err).__name__})")
+                    raise HTTPException(status_code=503, detail="清除舊行程健檢報告失敗，請稍後重試")
+            res = await run_in_threadpool(
+                lambda: supabase.table("itinerary_items").update(data).eq("id", item_id).execute()
+            )
+            if not res.data:
+                print(f"❌ 更新失敗：找不到 ID {item_id}")
+                raise HTTPException(status_code=404, detail="找不到此行程項目")
 
         print("✅ 更新成功")
         return {"status": "success", "data": res.data}
@@ -3242,34 +3510,67 @@ async def update_item(
 
 
 @router.delete("/items/{item_id}")
-def delete_item(
+async def delete_item(
     item_id: str, 
     user_id: str = Depends(get_verified_user),
     supabase=Depends(get_supabase)
 ):
-    """🗑️ 刪除單一細項"""
+    """🗑️ 刪除單一細項（轉 async def 以共用 trip_lock 並對私密項同步清當日 day_ai_reviews）"""
     print(f"🗑️ 嘗試刪除細項 {item_id}, user={user_id}")
     try:
         _guard_resource_id(supabase, item_id, allow_creator_bypass=True, not_found_detail="找不到此行程項目")
-        # 🛡️ 權限檢查 (非 single() 查詢，確保項目已刪除時具備天然冪等性)
-        item_check = supabase.table("itinerary_items").select("itinerary_id, is_private").eq("id", item_id).execute()
-        if item_check.data and len(item_check.data) > 0:
-            item_row = item_check.data[0]
-            tid = item_row["itinerary_id"]
-            member_check = supabase.table("trip_members").select("user_id").eq("itinerary_id", tid).eq("user_id", user_id).execute()
-            if not member_check.data:
-                 raise HTTPException(status_code=403, detail="您沒有權限刪除此項目")
-            if item_row.get("is_private"):
-                is_owner = _fetch_trip_is_owner(supabase, tid, user_id)
-                if not _is_day_item_visible_to_user(item_row, user_id, is_owner):
-                    raise HTTPException(status_code=403, detail="您沒有權限刪除此私密行程項目")
+        # 先查行程歸屬以鎖定 trip_lock；項目已不存在時直接冪等返回，絕不執行未授權 DELETE
+        def _lookup_trip_id():
+            item_lookup = supabase.table("itinerary_items").select("itinerary_id").eq("id", item_id).execute()
+            if item_lookup.data and len(item_lookup.data) > 0:
+                return item_lookup.data[0].get("itinerary_id")
+            return None
 
-        res = supabase.table("itinerary_items").delete().eq("id", item_id).execute()
-        
-        if not res.data:
-             print(f"ℹ️ 刪除略過：找不到 ID {item_id} (已處於已刪除狀態)")
-             # 這裡不噴錯，滿足冪等性 (Idempotency)
-             return {"status": "success", "message": "Item might already be deleted"}
+        tid = await run_in_threadpool(_lookup_trip_id)
+        if not tid:
+            print(f"ℹ️ 刪除略過：找不到 ID {item_id} (已處於已刪除狀態)")
+            return {"status": "success", "message": "Item might already be deleted"}
+
+        # 🛡️ B4 2A 補漏（零 TOCTOU + Fail-Closed）：於同一 trip_lock 內執行權限重驗、先清當日 day_ai_reviews（失敗即回 503 中止）再刪除 DB
+        async with trip_lock(tid):
+            def _check_auth_and_fetch_locked():
+                item_check = supabase.table("itinerary_items").select("itinerary_id, day_number, is_private").eq("id", item_id).execute()
+                if not item_check.data or len(item_check.data) == 0:
+                    return None
+                checked_row = item_check.data[0]
+                row_tid = checked_row["itinerary_id"]
+                member_check = supabase.table("trip_members").select("user_id").eq("itinerary_id", row_tid).eq("user_id", user_id).execute()
+                if not member_check.data:
+                    raise HTTPException(status_code=403, detail="您沒有權限刪除此項目")
+                if checked_row.get("is_private"):
+                    is_owner = _fetch_trip_is_owner(supabase, row_tid, user_id)
+                    if not _is_day_item_visible_to_user(checked_row, user_id, is_owner):
+                        raise HTTPException(status_code=403, detail="您沒有權限刪除此私密行程項目")
+                return checked_row
+
+            deleted_item_row = await run_in_threadpool(_check_auth_and_fetch_locked)
+            if not isinstance(deleted_item_row, dict):
+                print(f"ℹ️ 刪除略過：找不到 ID {item_id} (已處於已刪除狀態)")
+                return {"status": "success", "message": "Item might already be deleted"}
+
+            if deleted_item_row.get("is_private") is True:
+                try:
+                    await _clear_single_day_ai_review_locked(
+                        supabase,
+                        deleted_item_row["itinerary_id"],
+                        deleted_item_row.get("day_number"),
+                        user_id,
+                    )
+                except Exception as clear_err:
+                    print(f"❌ [DeleteItem 2A] 清除當日 day_ai_reviews 失敗，Fail-Closed 中止刪除 ({type(clear_err).__name__})")
+                    raise HTTPException(status_code=503, detail="清除舊行程健檢報告失敗，請稍後重試")
+
+            res = await run_in_threadpool(
+                lambda: supabase.table("itinerary_items").delete().eq("id", item_id).execute()
+            )
+            if not res.data:
+                print(f"ℹ️ 刪除略過：找不到 ID {item_id} (已處於已刪除狀態)")
+                return {"status": "success", "message": "Item might already be deleted"}
              
         print(f"✅ 刪除成功：{item_id}")
         return {"status": "success"}

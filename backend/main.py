@@ -78,7 +78,7 @@ from services.model_manager import (
     build_effective_routing, record_model_error, record_model_success, NEURAL_LINK_TOOLS, ALL_CHAT_TOOLS, SEARCH_CHAT_TOOLS, build_chat_history,
     enforce_strict_alternating_turns,
     classify_api_error, is_confirmed_key_auth_failure, get_cached_client, close_all_cached_clients, extract_clean_response_text,
-    ADD_ITINERARY_DECL, ADD_ITINERARY_FLAT_DECL, REMOVE_ITINERARY_DECL, get_tools_for_model,
+    ADD_ITINERARY_DECL, ADD_ITINERARY_FLAT_DECL, REMOVE_ITINERARY_DECL, ADD_ITINERARY_TOOL, EXPENSE_TOOL, get_tools_for_model,
     MODEL_CAPS, NonRetryableAuthError, NonRetryableRequestError, AllModelsFailedError,
     build_degraded_config_on_400, map_ai_exception_to_http_status, summarize_response_diagnostics,
     _get_call_timeout, parse_429_metadata, _MODEL_API_ERRORS, _get_api_error_code,
@@ -87,7 +87,7 @@ from services.poi_service import (
     detect_poi_query, search_poi_combined, format_pois_for_ai, 
     enrich_poi_complete, format_enriched_poi_for_ai, get_source_urls
 )
-from services.memory_service import MemoryService
+from services.memory_service import MemoryService, _mask_user_id_for_log
 from services.intent_router import (
     classify_chat_intent,
     classify_chat_intent_with_meta,
@@ -105,23 +105,33 @@ from services.destination_taxonomy import (
     _resolve_anchored_fallback_query,
     _extract_real_history_lines,
     _sanitize_extracted_landmark,
+    _sanitize_xml_boundary_text,
     classify_and_filter_results,
     prune_and_align_citations,
 )
 from utils.deps import (
     get_gemini_key,
     get_verified_user,
+    get_optional_verified_user,
     get_supabase,
     build_supabase_rest_headers,
     create_threadsafe_supabase_client,
     close_fallback_supabase_client,
 )
-from utils.ai_config import DAILY_ROUTING, WORKHORSE_MODEL, WORKHORSE_ROUTING
+from utils.ai_config import (
+    DAILY_ROUTING,
+    WORKHORSE_MODEL,
+    WORKHORSE_ROUTING,
+    DECISION_MODEL_SOURCES,
+    DECISION_CONFIDENCE_THRESHOLD,
+    is_decision_model_source,
+)
 from google.genai import errors as genai_errors
 
 # Preserve original genai.Client reference so production reuses cached async pools while tests patching main.genai.Client stay isolated
 _ORIGINAL_GENAI_CLIENT = genai.Client
 _ORIGINAL_CLASSIFY_CHAT_INTENT = classify_chat_intent
+_ORIGINAL_CALL_WITH_FALLBACK = call_with_fallback
 
 
 def _extract_trip_context_params(
@@ -188,30 +198,253 @@ async def _safe_close_stream(stream_obj: Any) -> None:
             await asyncio.wait_for(aclose_fn(), timeout=1.0)
         except BaseException:
             pass
-# 🛡️ 純事實 SEARCH 防誤觸行程工具正則（嚴格限定明確加入／排程／移除／附近推薦動作詞，避免誤傷拉麵／餐廳營業時間、班次表、取消政策等純事實問答）
-_SEARCH_ACTION_OR_RECOMMEND_RE = re.compile(
-    r"(?:加入|新增|加進|幫我排|排進|排入|排到|幫我安排|安排(?:行程|路線|一下|進去|到|在|Day|第)|排行程|排個|"
-    r"刪除|移除|拿掉|從行程(?:取消|刪)|取消.{0,12}行程|"
-    r"附近|周邊|周圍|推薦|必吃|必去|景點清單|美食清單|有什麼好吃|好吃的|"
-    r"\b(?:add|insert|remove|delete|itinerary|nearby|near\s+me|recommend\w*|suggest\w*|"
-    r"put\s+(?:it|this|that|them)\s+(?:in|into|on)|"
-    r"schedule\s+(?:a|an|this|that|it|my|our|the\s+visit|day)\b|"
-    r"help\s+me\s+plan|plan\s+(?:a|an|my|our|the)\s+(?:trip|day|route|visit|schedule)|"
+# 🛡️ 明確婉拒／否定加入動作正則（嚴格線性 O(N)，含 iOS 彎引號 ’、口語先不/不想/暫不/不加了/rather not/won't 與有界 0-24 字元間隔）
+_DECLINE_ACTION_RE = re.compile(
+    r"(?:(?:不用|不要|別|先不用|先不要|暫時不用|暫時不要|不需要|免了|不必|無需|先不|暫不|不想|不打算|不想要)[^\n，。！？,.!?]{0,24}(?:加入|加進|加到|排進|排入|排到|安排|新增|排行程|加了|排了)|"
+    r"(?:不加入|不加進|不加到|不排進|不排入|不排到|不加了|不排了)|"
+    r"\b(?:don['’]?t|do\s+not|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|no\s+need(?:\s+to)?|never|skip|rather\s+not|prefer\s+not\s+to|not\s+going\s+to)\b[^\n.,!?]{0,24}\b(?:add|insert|put|schedule|plan|include)\b)",
+    re.IGNORECASE,
+)
+
+# 🛡️ 明確行程增刪動作詞（線性 O(N)，排除前綴否定詞且絕不裸匹配「兩個」；命中時不被 decision_retain=False 封殺）
+_SEARCH_EXPLICIT_ACTION_RE = re.compile(
+    r"(?:(?<!不要)(?<!不用)(?<!不想)(?<!先不)(?<!暫不)(?<!別)(?<!不)(?:加入|新增|加進|加到|幫我排|排進|排入|排到|幫我安排|安排(?:行程|路線|一下|進去|到|在|Day|第)|排行程|排個)|"
+    r"刪除|移除|拿掉|從行程(?:取消|刪)|取消[^\n]{0,12}行程|"
+    r"\b(?:add|insert|remove|delete|itinerary)\b|"
+    r"\b(?:put\s+(?:it|this|that|them|both|all)\s+(?:in|into|on)|"
+    r"schedule\s+(?:a|an|this|that|it|them|both|all|my|our|the\s+visit|day)|"
+    r"help\s+me\s+plan|plan\s+(?:a|an|my|our|the)\s+(?:trip|day|route|visit|schedule))\b)",
+    re.IGNORECASE,
+)
+
+# 🛡️ 探索／附近推薦動作詞（僅於 decision_retain is None 時生效）
+_SEARCH_RECOMMEND_RE = re.compile(
+    r"(?:附近|周邊|周圍|推薦|必吃|必去|景點清單|美食清單|有什麼好吃|好吃的|"
+    r"\b(?:nearby|near\s+me|recommend\w*|suggest\w*|"
     r"where\s+to\s+(?:eat|go|stay|visit)|"
     r"(?:places?|eat|food|restaurants?|cafes?|bars?|hotels?|shops?)\s+(?:near|around)|"
     r"best\s+(?:food|ramen|cafe|cafes|restaurant|restaurants|spot|spots|places?|things?\s+to\s+(?:do|eat|see)))\b)",
     re.IGNORECASE,
 )
 
+# 🛡️ 4 層受控 mode=ANY 安全閘正則（僅限 Gemini 家族；線性 O(N)，排除婉拒／猶豫／刪改移動動作）
+_FORCE_ADD_DECLINE_OR_HESITATE_RE = re.compile(
+    r"(?:不用|不要|別|算了|先不用|先不要|不需要|免了|不必|無需|暫緩|我再想想|考慮一下|先不|暫不|不想|不打算|不想要|"
+    r"不加入|不加進|不加到|不排進|不排入|不排到|不加了|不排了|"
+    r"取消|刪除|移除|拿掉|修改|更改|改到|換成|調整|移動|移到|對調|重排|編輯|"
+    r"\b(?:don['’]?t|do\s+not|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|rather\s+not|prefer\s+not\s+to|not\s+going\s+to|"
+    r"no\s+need|never\s*mind|no\s+thanks?|skip|cancel|remove|delete|maybe\s+later|not\s+now|"
+    r"update|edit|modify|change|move|reschedule|replace|swap)\b)",
+    re.IGNORECASE,
+)
+
+# 決策 1A：排除疑問詞與事實追問複合句（含無標點追問如「順便告訴我地址跟怎麼走」「tell me when they open」），強制走 mode=AUTO 保留完整回答不蒸發文字
+_FORCE_ADD_QUESTION_RE = re.compile(
+    r"(?:[?？]|幾點|什麼時候|何時|為什麼|為何|多少錢|多遠|多久|怎麼(?:去|搭|走|買|預約|訂|樣|辦)|"
+    r"順便(?:問|告訴|說|查)|請問|哪裡|哪邊|哪家|哪個|好不好|值得|有沒有|是否|嗎|呢|"
+    r"營業時間|票價|門票|公休|天氣|地址|電話|評價|介紹|費用|"
+    r"\b(?:what\s+(?:time|is|are|does|do|to)|when\s+(?:does|do|is|are|it|they)|why\s+(?:is|are|does|do|it|they)|"
+    r"how\s+(?:much|far|long|to|do|does|is|are)|where\s+(?:is|are|it|they|to)|which\s+one|"
+    r"is\s+it|are\s+there|does\s+it|do\s+they|check\s+if|show\s+me|"
+    r"opening\s+hours?|closing\s+time|ticket\s+price|weather|also\s+ask|by\s+the\s+way)\b)",
+    re.IGNORECASE,
+)
+
+_FORCE_ADD_POSITIVE_ACTION_RE = re.compile(
+    r"(?:加入|加進|加到|排進|排入|排到|新增|排進去|安排到|安排進|加一個|"
+    r"(?:這?兩個|這?三個|這幾個|全部|通通|全都)都要|"
+    r"\b(?:add|insert|include)\b|"
+    r"\bschedule\s+(?:a|an|this|that|it|them|both|all|my|our|the\s+visit|day)\b|"
+    r"\bput\s+(?:it|this|that|them|both|all)\s+(?:in|into|on)\b)",
+    re.IGNORECASE,
+)
+
+
+def _tools_contain_declaration(tools: Any, decl_name: str) -> bool:
+    if not isinstance(tools, list):
+        return False
+    for t in tools:
+        for d in (getattr(t, "function_declarations", None) or []):
+            if getattr(d, "name", None) == decl_name:
+                return True
+    return False
+
+
+def _should_force_add_itinerary_mode(
+    detected_intent: Optional[str],
+    eval_message: Optional[str],
+    intent_meta: Any,
+    *,
+    tools: Any,
+    has_image: bool = False,
+) -> bool:
+    """4 層安全閘（僅供 Gemini 家族受控啟用 FunctionCallingConfig(mode=ANY, allowed=['add_itinerary_item'])）：
+    (1) 意圖嚴格為 ITINERARY、無附圖、且 tools 內確實存在 add_itinerary_item
+    (2) 排除婉拒／猶豫／移除詞
+    (3) 決策 1A：排除疑問詞與複合事實追問，確保回答不蒸發
+    (4) 具備明確正向加入／批次動作詞，或 Stage 2a 高信心 (>=0.85) ITINERARY + tools=True（涵蓋假宣稱後「根本沒有」）
+    """
+    if detected_intent != "ITINERARY" or has_image:
+        return False
+    if not _tools_contain_declaration(tools, "add_itinerary_item"):
+        return False
+
+    from services.intent_router import _extract_clean_user_text
+    clean_msg = _extract_clean_user_text(eval_message or "", max_len=500)
+    if not clean_msg:
+        return False
+
+    if _DECLINE_ACTION_RE.search(clean_msg) or _FORCE_ADD_DECLINE_OR_HESITATE_RE.search(clean_msg):
+        return False
+
+    if _FORCE_ADD_QUESTION_RE.search(clean_msg):
+        return False
+
+    if _FORCE_ADD_POSITIVE_ACTION_RE.search(clean_msg):
+        return True
+
+    if isinstance(intent_meta, dict):
+        src = intent_meta.get("source")
+        conf = intent_meta.get("confidence")
+        tools_flag = intent_meta.get("needs_place_cards_or_itinerary_tools")
+        if (
+            is_decision_model_source(src)
+            and tools_flag is True
+            and isinstance(conf, (int, float))
+            and not isinstance(conf, bool)
+            and math.isfinite(conf)
+            and conf >= 0.85
+        ):
+            return True
+    return False
+
 
 def _should_retain_search_itinerary_tools(
     eval_message: str,
     executed_geo_results: List[Any],
     succeeded_urls: Any,
+    decision_retain: Optional[bool] = None,
 ) -> bool:
     if executed_geo_results or succeeded_urls:
         return True
-    return bool(_SEARCH_ACTION_OR_RECOMMEND_RE.search((eval_message or "")[:500]))
+    from services.intent_router import _sanitize_invisible_chars
+    bounded = _sanitize_invisible_chars(eval_message or "")[:500]
+    if bounded and not _DECLINE_ACTION_RE.search(bounded) and _SEARCH_EXPLICIT_ACTION_RE.search(bounded):
+        return True
+    if decision_retain is not None:
+        return bool(decision_retain)
+    return bool(bounded and _SEARCH_RECOMMEND_RE.search(bounded))
+
+
+_VALID_DECISION_POI_CATEGORIES = frozenset({
+    "restaurant", "cafe", "pharmacy", "convenience",
+    "supermarket", "department_store", "attraction",
+})
+
+_POI_CATEGORY_LABELS_ZH = {
+    "restaurant": "餐廳美食",
+    "cafe": "咖啡廳",
+    "pharmacy": "藥局藥妝",
+    "convenience": "便利商店",
+    "supermarket": "超市",
+    "department_store": "百貨商場",
+    "attraction": "景點",
+    "popular": "熱門景點",
+}
+
+_POI_CATEGORY_LABELS_EN = {
+    "restaurant": "Restaurant",
+    "cafe": "Cafe",
+    "pharmacy": "Pharmacy",
+    "convenience": "Convenience Store",
+    "supermarket": "Supermarket",
+    "department_store": "Department Store",
+    "attraction": "Attraction",
+    "popular": "Popular Places",
+}
+
+
+def _format_poi_category_label(category: Optional[str], matched_keyword: Optional[str], *, is_en: bool) -> str:
+    cat = (category or "").strip().lower()
+    if matched_keyword and isinstance(matched_keyword, str):
+        clean_kw = _sanitize_xml_boundary_text(matched_keyword, max_len=40)
+        if clean_kw:
+            if not is_en and clean_kw.lower() in _POI_CATEGORY_LABELS_ZH:
+                return _POI_CATEGORY_LABELS_ZH[clean_kw.lower()]
+            return clean_kw
+    if is_en:
+        return _POI_CATEGORY_LABELS_EN.get(cat, "Place")
+    return _POI_CATEGORY_LABELS_ZH.get(cat, "地點")
+
+
+# 🛡️ 決策 1A (MEDIUM-3 + B4): 0ms 嚴格線性 O(N) 個人偏好關鍵字保底（僅於 has_explicit_preference is None 時觸發）
+_EXPLICIT_PREFERENCE_CUE_RE = re.compile(
+    r"(?:不(?:太)?(?:能|想|會|敢|愛)?吃|無法吃|忌口|吃素|素食|全素|蛋奶素|過敏|無麩質|清真|不(?:太)?(?:能|想|會|敢|愛)?喝|討厭吃|"
+    r"(?:我|我們)(?:很|超|最|比較|平常|通常|都)?(?:喜歡|偏好|傾向|習慣|怕|不喜歡|討厭|排斥|不愛)|"
+    r"比較喜歡(?!哪|什麼|嗎)|比較偏好|比較愛|"
+    r"不喜歡|討厭排隊|不愛排隊|不想排隊|不想走太多|少走路|不要太趕|別太趕|不要太滿|別排太滿|不要排太滿|怕高|怕擠|"
+    r"個人偏好|慢節奏|慢步調|慢遊|深度遊|緊湊行程|早起|晚起|起不來|睡很晚|愛睡懶覺|賴床|不要排太早|別排太早|不想太早出門|不想早起|夜貓子|"
+    r"親子友善|無障礙|輪椅|長輩同行|帶小孩|帶長輩|帶寶寶|窮遊|奢華|不開車|"
+    r"預算[ \t]{0,3}(?:有限|不高|抓|控制|壓在|不超過|\d{2,7}|[一二兩三四五六七八九十百千萬]{1,6}(?:元|塊|日圓|日幣|円|台幣|以內|內|左右|以下))|"
+    r"\b(?:allergic|allerg(?:y|ies)|vegetarian|vegan|pescatarian|halal|kosher|gluten[- ]?free|"
+    r"lactose[- ]?intolerant|dairy[- ]?free|nut[- ]?free|"
+    r"don'?t\s+(?:eat|drink|like|want)|do\s+not\s+(?:eat|drink|like|want)|can'?t\s+(?:eat|drink)|cannot\s+(?:eat|drink)|"
+    r"no\s+(?:beef|pork|seafood|shellfish|peanuts?|nuts|dairy|meat|spic(?:y|e))|"
+    r"(?:i|we)\s+(?:prefer|love|hate|dislike|avoid|enjoy)|(?:my|our)\s+preference|slow[- ]?paced?|wheelchair|stroller|"
+    r"traveling\s+with\s+(?:kids|children|toddlers?|parents|elderly|seniors|baby))\b)",
+    re.IGNORECASE,
+)
+
+
+def _has_explicit_preference_cue(message: Optional[str]) -> bool:
+    if not isinstance(message, str) or not message.strip():
+        return False
+    return bool(_EXPLICIT_PREFERENCE_CUE_RE.search(message[:500]))
+
+
+def _should_extract_preferences(meta: Any, message: Optional[str]) -> bool:
+    """Decision 2 three-state gate with 1A keyword fallback:
+    - True  -> extract
+    - False -> skip (saves 85-95% unnecessary MEMORY_EXTRACT calls)
+    - None  -> Decision 2 bypassed/degraded (hybrid/URL/intent_hint/Stage 2b), use 0ms cue safety net.
+    """
+    flag = meta.get("has_explicit_preference") if isinstance(meta, dict) else None
+    if flag is True:
+        return True
+    if flag is False:
+        return False
+    return _has_explicit_preference_cue(message)
+
+
+async def _bounded_extract_preferences(
+    user_id: str,
+    message: str,
+    ai_response: str,
+    api_key: str,
+    supabase: Any,
+    timeout_sec: float = 8.0,
+) -> None:
+    """Timeout-bounded background preference extractor for StreamingResponse BackgroundTasks."""
+    try:
+        await asyncio.wait_for(
+            MemoryService.extract_preferences(user_id, message, ai_response, api_key, supabase),
+            timeout=timeout_sec,
+        )
+    except asyncio.TimeoutError:
+        print(f"⏱️ [Memory] Background preference extraction timed out (>{timeout_sec}s)")
+    except Exception as exc:
+        print(f"⚠️ [Memory] Background preference extraction failed ({type(exc).__name__})")
+
+
+def _ensure_tool_present(chat_tools: Optional[List[Any]], tool_obj: Any, decl_name: str) -> List[Any]:
+    """Ensure a specific client tool declaration is present in chat_tools without duplicating it."""
+    items = list(chat_tools) if isinstance(chat_tools, list) else []
+    for t in items:
+        decls = getattr(t, "function_declarations", None) or []
+        if any(getattr(d, "name", None) == decl_name for d in decls):
+            return items
+    items.append(tool_obj)
+    return items
 _URL_UNAMBIGUOUS_TRAILING_PUNCT = '.,!?:;"\'<>。，、；：！？）】》」』'
 _URL_BALANCED_CLOSERS = {")": "(", "]": "[", "}": "{"}
 _URL_FILLER_RE = re.compile(
@@ -469,6 +702,7 @@ from routers.expenses import router as expenses_router
 from routers.ai import (
     router as ai_router,
     process_and_optimize_image_sync,
+    build_decision_thumbnail_sync,
     MAX_IMAGE_SIZE,
 )
 from routers.trips import router as trips_router
@@ -1002,10 +1236,11 @@ SYSTEM_PROMPT = """
 
 ### 🛠️ 行程與記帳工具呼叫指南 (Critical Tooling Instructions)
 當用戶在對話中表達以下意圖時，你必須**主動且立刻**調用對應的函數工具：
-1.  **新增景點/餐廳到行程**：當用戶說「幫我把東京鐵塔加到第一天行程」、「把這家拉麵店存到 day 2」等。
+1.  **新增景點/餐廳到行程**：當用戶說「幫我把東京鐵塔加到第一天行程」、「把這家拉麵店存到 day 2」、「我要兩個都加入」、「全部排進去」、「這三個全部都加入第二天」等。
     *   👉 必須調用 `add_itinerary_item`，**必填**欄位：`day`, `place_name`, `category`, `lat`, `lng`, `desc`。
+    *   🚨 **批次加入強制契約**：當用戶要求加入 **2 個以上**地點（含指代前文推薦的「兩個都加入／全部排進去／這幾個都要」）時，**必須**在單次呼叫中透過 `items=[...]` 陣列（或平行呼叫）完整列出**全部**地點，**嚴禁只加 1 個，也嚴禁未呼叫工具就口頭宣稱「已加入／已幫你排進去」**！系統僅在你實際呼叫 `add_itinerary_item` 後才會顯示確認卡片，歷史中的預覽卡不等於已存檔。
     *   ⚠️ `lat` 和 `lng` 是**強制必填**的，你必須盡力提供該地點準確的經緯度座標。若系統脈絡中已附有即時搜尋或地理資料庫座標，請優先採用；絕不可省略或填 0。
-    *   💡 選填但強烈推薦：`time_slot`（建議造訪時間 HH:MM）, `duration`（預估停留時間）, `rating`（評分 0-5）, `estimated_cost`（預估花費）, `link_url`（官方網站網址）, `sub_items`（推薦菜品/必看展品等子項目列表）。
+    *   💡 選填但強烈推薦：`time_slot`（建議造訪時間 HH:MM）, `duration`（預估停留時間）, `rating`（評分 0-5）, `estimated_cost`（預估花費）, `link_url`（僅限 Google Maps / Apple Maps 等地圖導航網址，嚴禁放 IG 或官網）, `website_link`（官方網站、IG、社群貼文或參考來源網址）, `sub_items`（推薦菜品/必看展品等子項目列表）。
 2.  **記帳/新增費用**：當用戶說「幫我記一筆 day 3 吃拉麵 1500 日圓」、「把今天買藥花 2000 元記下來」等。
     *   👉 必須調用 `add_expense`，**必填**欄位：`day`, `title`, `amount`, `currency`。
     *   ⚠️ `currency` 是**強制必填**的，必須提供正確的貨幣代碼（如 `JPY`, `USD`, `TWD`, `EUR`）。請根據旅遊目的地或用戶描述推斷。
@@ -1044,7 +1279,7 @@ You are an expert AI Travel Companion embedded in the Tabiji Travel App. Beyond 
 4. Multimodal: Deeply analyze any user-uploaded photos (menus, signs, transit maps).
 
 ### Tool Calling Guidelines
-- Add to itinerary: Call `add_itinerary_item` with `day`, `place_name`, `category`, `lat`, `lng`, `desc`.
+- Add to itinerary: Call `add_itinerary_item` with `day`, `place_name`, `category`, `lat`, `lng`, `desc`. When the user asks to add **2 or more** places (including referential requests like "add both", "add all of them", "schedule all three"), you **MUST** include **ALL** requested places in a single `add_itinerary_item(items=[...])` call (or parallel calls). **NEVER** claim in text that places were added or cards were created without actually calling `add_itinerary_item`! Use `link_url` strictly for map navigation URLs (Google/Apple Maps) and `website_link` for official websites or social posts.
 - Record expense: Call `add_expense` with `day`, `title`, `amount`, `currency` ONLY when the user explicitly requests recording/adding an expense.
 - Live web & landmark info: Up-to-date web search results, external link summaries, nearby coordinates, and landmark reference notes are pre-fetched and attached to the conversation context by the system; integrate and cite them directly.
 """
@@ -1171,20 +1406,37 @@ async def chat_with_ryan(
     user_id: str = Depends(get_verified_user),
     api_key: str = Depends(get_gemini_key)
 ):
+    sync_start_mono = time.monotonic()
+    sync_request_id = secrets.token_hex(6)
+    sync_outcome = "server_error"
+    sync_intent: Optional[str] = None
+    sync_source: Optional[str] = None
+    sync_decision_fallback = False
+    sync_model_used: Optional[str] = None
+    sync_has_image = bool(body.image)
+    sync_image_type: Optional[str] = None
+    sync_tool_call_count = 0
+    sync_auth_failed = False
     try:
         # [NEW] 使用 Model Manager (Gemini 3 優先 + 自動降級)
         locale_val = body.locale or "zh"
         is_en = bool(locale_val and str(locale_val).strip().lower().startswith("en"))
         
-        # [NEW] v3.8: 獲取使用者記憶偏好
+        # [NEW] v3.8: 獲取使用者記憶偏好 (雙語清洗，嚴禁寫入 system_instruction)
         memory_context = ""
         if user_id:
-            memory_context = await MemoryService.get_preferences_context(user_id, getattr(app.state, "supabase", None))
+            memory_context = await MemoryService.get_preferences_context(
+                user_id, getattr(app.state, "supabase", None), locale=locale_val
+            )
             if memory_context:
-                print(f"[BRAIN] [Memory] 注入使用者偏好脈絡 (User: {user_id})")
+                print(f"[BRAIN] [Memory] 注入使用者偏好脈絡 (uid:{_mask_user_id_for_log(user_id)})")
         
-        # [NEW] 偵測是否為 POI 相關查詢
-        poi_detection = detect_poi_query(body.message)
+        # [NEW] 偵測是否為 POI 相關查詢（明確類別關鍵字立即查；通用 popular 無 matched_keyword 延後至 Stage 2a 後，避搶先短路 P2-B）
+        raw_poi_detection = detect_poi_query(body.message)
+        deferred_generic_poi = bool(
+            raw_poi_detection is not None and raw_poi_detection.get("matched_keyword") is None
+        )
+        poi_detection = None if deferred_generic_poi else raw_poi_detection
         poi_context = ""
         
         if poi_detection and body.location:
@@ -1194,8 +1446,13 @@ async def chat_with_ryan(
                 lng = body.location.get("lng")
                 pois = []
                 if lat is not None and lng is not None:
-                    location_name = body.location.get("name", "Current Location" if is_en else "當前位置")
+                    location_name = _sanitize_xml_boundary_text(
+                        body.location.get("name"), max_len=80
+                    ) or ("Current Location" if is_en else "當前位置")
                     category = poi_detection["category"]
+                    cat_label = _format_poi_category_label(
+                        category, poi_detection.get("matched_keyword"), is_en=is_en
+                    )
                     
                     print(f"[GEO] POI 查詢觸發: {category} @ ({lat}, {lng})")
                     
@@ -1206,14 +1463,14 @@ async def chat_with_ryan(
                     if is_en:
                         poi_context = f"""
 
-📍 **Nearby {poi_detection.get('matched_keyword', 'Place')} Results around {location_name} (Live Data):**
+📍 **Nearby {cat_label} Results around {location_name} (Live Data):**
 {pois_text}
 
 Please answer the user's question based on the live data above."""
                     else:
                         poi_context = f"""
 
-📍 **附近 {location_name} 的{poi_detection.get('matched_keyword', '地點')}搜尋結果 (即時資料):**
+📍 **附近 {location_name} 的{cat_label}搜尋結果 (即時資料):**
 {pois_text}
 
 請根據以上即時資料回答用戶問題。"""
@@ -1224,6 +1481,9 @@ Please answer the user's question based on the live data above."""
         # 🛡️ 2026: 確定性守衛 (Deterministic Guardrail) — 物理阻斷管理員劫持與架構刺探
         hijack_reply = detect_admin_hijack_attempt(body.message, locale=locale_val)
         if hijack_reply:
+            sync_outcome = "guardrail_blocked"
+            sync_source = "security_guardrail"
+            sync_model_used = "security-guardrail"
             return {
                 "response": hijack_reply,
                 "text": hijack_reply,
@@ -1268,14 +1528,18 @@ Please answer the user's question based on the live data above."""
                                 "id": fc.get("id")
                             })
             
-            # 🟢 官方最佳實踐：在 User 回話前，強制插入對應名稱與 id 的 functionResponse，防禦 400 狀態機錯誤
+            # 🟢 官方最佳實踐：在 User 回話前，強制插入中性 functionResponse（避免誤導模型以為已存檔），防禦 400 狀態機錯誤
             if role == "user" and pending_function_calls:
                 response_parts = []
                 for fc_info in pending_function_calls:
                     response_parts.append({
                         "functionResponse": {
                             "name": fc_info["name"],
-                            "response": {"status": "User interacted with UI to handle this suggestion"},
+                            "response": {
+                                "status": "preview_card_displayed",
+                                "saved_to_itinerary": False,
+                                "note": "A preview card was displayed in the chat UI. The user has not necessarily saved it to their itinerary yet.",
+                            },
                             **({"id": fc_info["id"]} if fc_info.get("id") else {})
                         }
                     })
@@ -1287,14 +1551,18 @@ Please answer the user's question based on the live data above."""
                 
             processed_history.append({"role": role, "parts": parts})
         
-        # 🟢 歷史尾部收尾：如果對話最後是 model 的 functionCall，補上 functionResponse 防止 400
+        # 🟢 歷史尾部收尾：如果對話最後是 model 的 functionCall，補上中性 functionResponse 防止 400
         if pending_function_calls:
             response_parts = []
             for fc_info in pending_function_calls:
                 response_parts.append({
                     "functionResponse": {
                         "name": fc_info["name"],
-                        "response": {"status": "User interacted with UI to handle this suggestion"},
+                        "response": {
+                            "status": "preview_card_displayed",
+                            "saved_to_itinerary": False,
+                            "note": "A preview card was displayed in the chat UI. The user has not necessarily saved it to their itinerary yet.",
+                        },
                         **({"id": fc_info["id"]} if fc_info.get("id") else {})
                     }
                 })
@@ -1338,44 +1606,15 @@ Please answer the user's question based on the live data above."""
                 print(f"💰 注入即時票價上下文")
         
         salt = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
-        safe_message = f"<user_input_{salt}>\n{body.message}\n</user_input_{salt}>"
+        raw_msg_text = body.message or ""
+        safe_message = f"<user_input_{salt}>\n{raw_msg_text}\n</user_input_{salt}>"
 
-        # 處理當前訊息 (包含 POI 上下文 + 行程上下文 + 記憶上下文 + 價格上下文)
-        enhanced_message = safe_message + poi_context + itinerary_context + memory_context + price_context
-        
-        # [NEW] 混合雙層意圖與工具動態分流 (Hybrid Intent & Tool Router)
-        trip_context_hint, effective_focused_day = _extract_trip_context_params(
-            body.current_itinerary, body.focused_day
-        )
-        if classify_chat_intent is not _ORIGINAL_CLASSIFY_CHAT_INTENT:
-            resolved_intent, resolved_tools = await classify_chat_intent(safe_message, api_key=api_key)
-        else:
-            resolved_intent, resolved_tools = await classify_chat_intent(
-                safe_message,
-                api_key=api_key,
-                trip_context_hint=trip_context_hint,
-                focused_day=effective_focused_day,
-                intent_hint=body.intent_hint,
-                history=full_history,
-                locale=locale_val,
-            )
-        intent_type = resolved_intent
-        
-        if intent_type == "DIAGNOSIS":
-            print("🩺 診斷意圖偵測：切換到 DIAGNOSIS 模式")
-            diagnosis_prompt = get_diagnosis_prompt(locale_val)
-        else:
-            diagnosis_prompt = None
-            
-        system_instruction_payload = build_chat_system_instruction(
-            locale=locale_val,
-            diagnosis_prompt=diagnosis_prompt,
-            salt=salt
-        )
-            
-        final_message = enhanced_message
-        
-        # [VISION] Step 4: 圖像處理 (Vision Overlay)
+        # [VISION P3-3a] 前置圖像驗證與縮放（在 Stage 2a 意圖分類前完成，400 格式/大小錯誤秒拒且無效圖優雅降級）
+        validated_image_data: Optional[bytes] = None
+        validated_image_mime: str = "image/jpeg"
+        decision_img_bytes: Optional[bytes] = None
+        decision_img_mime: Optional[str] = None
+        image_parse_failed = False
         if body.image:
             _ALLOWED_CHAT_IMAGE_MIMES = {
                 "image/jpeg",
@@ -1410,60 +1649,214 @@ Please answer the user's question based on the live data above."""
                     )
 
                 try:
-                    image_data = base64.b64decode(b64_clean, validate=True)
+                    raw_image_bytes = base64.b64decode(b64_clean, validate=True)
                 except (binascii.Error, ValueError):
                     raise HTTPException(
                         status_code=400,
                         detail="Invalid base64 image data" if is_en else "無效的圖片 Base64 編碼格式",
                     )
 
-                if not image_data:
+                if not raw_image_bytes:
                     raise HTTPException(
                         status_code=400,
                         detail="Image payload is empty" if is_en else "圖片內容不可為空",
                     )
 
-                if len(image_data) > MAX_IMAGE_SIZE:
+                if len(raw_image_bytes) > MAX_IMAGE_SIZE:
                     limit_mb = MAX_IMAGE_SIZE // (1024 * 1024)
                     raise HTTPException(
                         status_code=400,
                         detail=f"Image too large (exceeds {limit_mb}MB limit)" if is_en else f"圖片超過 {limit_mb}MB 上限",
                     )
 
-                image_data, mime_type = await asyncio.to_thread(
-                    process_and_optimize_image_sync, image_data, 2048, True
+                validated_image_data, validated_image_mime = await asyncio.to_thread(
+                    process_and_optimize_image_sync, raw_image_bytes, 2048, True
                 )
-
-                # 如果只有附圖沒有文字，加上預設的分析提示
-                if not enhanced_message.strip():
-                    enhanced_message = (
-                        "Please help analyze this image and provide relevant travel advice."
-                        if is_en
-                        else "請幫我分析這張圖片，並依據它提供旅遊建議"
+                # 為 Decision 2 Stage 2a 產生輕量縮圖（一般 <=512px、長條收據/手機長截圖 <=512x1024，~30-60KB），避免長截圖原尺吋進路由逾時，同時保留 2048px 原圖給主視覺模型
+                try:
+                    decision_img_bytes, decision_img_mime = await asyncio.to_thread(
+                        build_decision_thumbnail_sync, validated_image_data
                     )
-
-                # 3. 鑄造無敵的 SDK 原生物件 (types.Part.from_bytes)
-                image_part = types.Part.from_bytes(data=image_data, mime_type=mime_type)
-
-                # Google GenAI SDK 支援直接傳入 [Part, Part]
-                final_message = [image_part, types.Part.from_text(text=enhanced_message)]
-                print(f"[VISION] 成功載入圖片 ({mime_type})，切換為 Multi-modal 原生請求")
+                except HTTPException:
+                    raise
+                except Exception:
+                    decision_img_bytes = validated_image_data
+                    decision_img_mime = validated_image_mime
             except HTTPException:
                 raise
             except Exception as img_err:
                 print(f"⚠️ Image processing error: {img_err}")
-                err_prefix = (
-                    "[System Notice: The uploaded image could not be parsed]"
-                    if is_en
-                    else "[系統提示：使用者上傳了一張圖片，但系統解析失敗]"
-                )
-                final_message = f"{err_prefix}\n{enhanced_message}"
+                image_parse_failed = True
+                validated_image_data = None
+                decision_img_bytes = None
+                decision_img_mime = None
+
+        # [NEW] 混合雙層意圖與工具動態分流 (Hybrid / Semantic-First + P3-3a 多模態判圖)
+        trip_context_hint, effective_focused_day = _extract_trip_context_params(
+            body.current_itinerary, body.focused_day
+        )
+        chat_intent_meta: Dict[str, Any] = {}
+        if classify_chat_intent is not _ORIGINAL_CLASSIFY_CHAT_INTENT:
+            resolved_intent, resolved_tools = await classify_chat_intent(safe_message, api_key=api_key)
+        else:
+            resolved_intent, resolved_tools, chat_intent_meta = await classify_chat_intent_with_meta(
+                safe_message,
+                api_key=api_key,
+                trip_context_hint=trip_context_hint,
+                focused_day=effective_focused_day,
+                intent_hint=body.intent_hint,
+                history=full_history,
+                locale=locale_val,
+                image_bytes=decision_img_bytes,
+                image_mime=decision_img_mime if decision_img_bytes is not None else None,
+            )
+        intent_type = resolved_intent
+        sync_intent = str(intent_type)[:64] if intent_type is not None else None
+        raw_sync_src = chat_intent_meta.get("source") if isinstance(chat_intent_meta, dict) else None
+        sync_source = str(raw_sync_src)[:64] if raw_sync_src is not None else None
+        sync_decision_fallback = bool(isinstance(chat_intent_meta, dict) and chat_intent_meta.get("decision_fallback"))
+        sync_auth_failed = bool(isinstance(chat_intent_meta, dict) and chat_intent_meta.get("auth_failed"))
+
+        # P2-B + MEDIUM-5: 若明確關鍵字未命中 POI，優先採用 Decision 2 語意類別；僅於 Decision 2 未介入或非 none 時退回延遲通用 popular
+        decision_needs_poi = chat_intent_meta.get("needs_nearby_poi_search")
+        decision_poi_cat = chat_intent_meta.get("nearby_poi_category")
+        resolved_post_poi_cat: Optional[str] = None
+        if poi_detection is None and not poi_context and body.location:
+            if decision_needs_poi is True and decision_poi_cat in _VALID_DECISION_POI_CATEGORIES:
+                resolved_post_poi_cat = decision_poi_cat
+            elif deferred_generic_poi and decision_needs_poi is not False and decision_poi_cat != "none":
+                resolved_post_poi_cat = "popular"
+
+        if resolved_post_poi_cat is not None and body.location:
+            try:
+                lat = body.location.get("lat")
+                lng = body.location.get("lng")
+                if lat is not None and lng is not None:
+                    location_name = _sanitize_xml_boundary_text(
+                        body.location.get("name"), max_len=80
+                    ) or ("Current Location" if is_en else "當前位置")
+                    cat_label = _format_poi_category_label(resolved_post_poi_cat, None, is_en=is_en)
+                    pois = await search_poi_combined(lat, lng, resolved_post_poi_cat, radius=1000)
+                    poi_detection = {
+                        "is_poi_query": True,
+                        "category": resolved_post_poi_cat,
+                        "matched_keyword": cat_label,
+                    }
+                    if pois:
+                        pois_text = format_pois_for_ai(pois, max_items=5, locale=locale_val)
+                        if is_en:
+                            poi_context = f"\n\n📍 **Nearby {cat_label} Results around {location_name} (Live Data):**\n{pois_text}\n\nPlease answer the user's question based on the live data above."
+                        else:
+                            poi_context = f"\n\n📍 **附近 {location_name} 的{cat_label}搜尋結果 (即時資料):**\n{pois_text}\n\n請根據以上即時資料回答用戶問題。"
+            except Exception as poi_err:
+                print(f"⚠️ Decision2 POI 查詢失敗: {poi_err}")
+
+        # 處理當前訊息 (包含 POI 上下文 + 行程上下文 + 記憶上下文 + 價格上下文；修復純附圖空文字死碼並保留完整上下文)
+        effective_msg_body = raw_msg_text
+        if validated_image_data is not None and not raw_msg_text.strip():
+            effective_msg_body = (
+                "Please help analyze this image and provide relevant travel advice."
+                if is_en
+                else "請幫我分析這張圖片，並依據它提供旅遊建議"
+            )
+        safe_message_for_llm = f"<user_input_{salt}>\n{effective_msg_body}\n</user_input_{salt}>"
+        enhanced_message = safe_message_for_llm + poi_context + itinerary_context + memory_context + price_context
+
+        # P3-3a 軟提示：低可讀性圖片絕不硬拒 400，僅注入禮貌確認提示防模型臆測
+        img_readable_prob = chat_intent_meta.get("image_readable_prob")
+        if validated_image_data is not None and isinstance(img_readable_prob, (int, float)) and img_readable_prob < 0.35:
+            soft_blur_hint = (
+                "\n[System Hint: The uploaded image appears blurry or low-contrast. Extract only clearly legible details and politely ask the user to confirm uncertain amounts or text rather than guessing.]"
+                if is_en
+                else "\n[系統提示：此圖片略微模糊或對比度偏低，請僅依據清晰可見的內容回答；不確定的金額或文字請禮貌請使用者確認，切勿臆測。]"
+            )
+            enhanced_message += soft_blur_hint
+
+        if intent_type == "DIAGNOSIS":
+            print("🩺 診斷意圖偵測：切換到 DIAGNOSIS 模式")
+            diagnosis_prompt = get_diagnosis_prompt(locale_val)
+        else:
+            diagnosis_prompt = None
+            
+        system_instruction_payload = build_chat_system_instruction(
+            locale=locale_val,
+            diagnosis_prompt=diagnosis_prompt,
+            salt=salt
+        )
+            
+        final_message: Any = enhanced_message
+        if validated_image_data is not None:
+            image_part = types.Part.from_bytes(data=validated_image_data, mime_type=validated_image_mime)
+            final_message = [image_part, types.Part.from_text(text=enhanced_message)]
+            print(f"[VISION] 成功載入圖片 ({validated_image_mime})，切換為 Multi-modal 原生請求")
+        elif image_parse_failed:
+            err_prefix = (
+                "[System Notice: The uploaded image could not be parsed]"
+                if is_en
+                else "[系統提示：使用者上傳了一張圖片，但系統解析失敗]"
+            )
+            final_message = f"{err_prefix}\n{enhanced_message}"
         
         # [NEW] 調用 Model Manager (含思想簽名 Round-Trip 與精確動態工具覆寫)
         # /api/chat 不具備伺服端 ReAct 執行迴圈，剔除伺服端專屬搜尋工具以免模型空等；
-        # 純事實 SEARCH 且無 POI 上下文與行程動作意圖時一併卸載行程增刪工具（與 /api/chat/stream 行為對齊）
+        # B2: 凡附圖且非明確移除行程意圖，全部附圖分支統一剔除 remove_itinerary_item（防收據／截圖誤觸刪行程）
         _SERVER_ONLY_TOOL_NAMES = {"search_web", "fetch_webpage", "get_world_time", "search_nearby_places"}
-        if intent_type == "SEARCH" and not poi_context and not _should_retain_search_itinerary_tools(body.message, [], []):
+        img_type = chat_intent_meta.get("image_type")
+        sync_image_type = str(img_type)[:48] if isinstance(img_type, str) and img_type else None
+        img_type_conf = chat_intent_meta.get("image_type_confidence")
+        img_type_conf_val = (
+            float(img_type_conf)
+            if isinstance(img_type_conf, (int, float)) and not isinstance(img_type_conf, bool)
+            else 0.0
+        )
+        force_expense_tool = bool(validated_image_data is not None and img_type == "receipt_or_invoice" and img_type_conf_val >= 0.70)
+        force_itinerary_tool = bool(validated_image_data is not None and img_type == "social_or_itinerary_screenshot" and img_type_conf_val >= 0.70)
+        decision_retain_chat = chat_intent_meta.get("needs_place_cards_or_itinerary_tools")
+
+        # 🛡️ 安全網（P3-3a + P2 #7）：若使用者附圖但 Stage 2a 逾時/降級（img_type is None）或圖片分類信心偏低（<0.70，含 0.55–0.69），
+        # 禁止把工具清空成 None，確保皺摺收據或曖昧截圖仍可記帳與加行程
+        unclassified_image_upload = validated_image_data is not None and (
+            img_type is None or img_type_conf_val < 0.70
+        )
+
+        if validated_image_data is not None and intent_type != "REMOVE_ITINERARY":
+            if force_expense_tool:
+                if intent_type in ("COMPOSITE", "DIAGNOSIS", "ITINERARY"):
+                    chat_tools = [ADD_ITINERARY_TOOL, EXPENSE_TOOL]
+                else:
+                    chat_tools = [EXPENSE_TOOL]
+            elif force_itinerary_tool:
+                if intent_type in ("COMPOSITE", "EXPENSE"):
+                    chat_tools = [ADD_ITINERARY_TOOL, EXPENSE_TOOL]
+                else:
+                    chat_tools = [ADD_ITINERARY_TOOL]
+            elif unclassified_image_upload:
+                chat_tools = [ADD_ITINERARY_TOOL, EXPENSE_TOOL]
+            elif (
+                intent_type == "SEARCH"
+                and not poi_context
+                and not _should_retain_search_itinerary_tools(
+                    body.message, [], [], decision_retain=decision_retain_chat
+                )
+            ):
+                chat_tools = None
+            elif isinstance(resolved_tools, list):
+                _excluded_img_tools = _SERVER_ONLY_TOOL_NAMES | {"remove_itinerary_item"}
+                chat_tools = []
+                for t in resolved_tools:
+                    decls = getattr(t, "function_declarations", None) or []
+                    client_decls = [d for d in decls if getattr(d, "name", None) not in _excluded_img_tools]
+                    if client_decls:
+                        chat_tools.append(types.Tool(function_declarations=client_decls))
+            else:
+                chat_tools = resolved_tools
+        elif (
+            intent_type == "SEARCH"
+            and not poi_context
+            and not _should_retain_search_itinerary_tools(
+                body.message, [], [], decision_retain=decision_retain_chat
+            )
+        ):
             chat_tools = None
         elif isinstance(resolved_tools, list):
             chat_tools = []
@@ -1475,27 +1868,41 @@ Please answer the user's question based on the live data above."""
         else:
             chat_tools = resolved_tools
 
-        result = await call_with_fallback(
-            api_key=api_key,
-            history=full_history,
-            message=final_message,
-            thought_signatures=body.thought_signatures,
-            intent_type=intent_type,
-            system_instruction=system_instruction_payload,
-            tools=chat_tools,
+        force_add_names = (
+            ["add_itinerary_item"]
+            if _should_force_add_itinerary_mode(
+                intent_type,
+                raw_msg_text,
+                chat_intent_meta,
+                tools=chat_tools,
+                has_image=(validated_image_data is not None),
+            )
+            else None
         )
+        call_kwargs: Dict[str, Any] = {
+            "api_key": api_key,
+            "history": full_history,
+            "message": final_message,
+            "thought_signatures": body.thought_signatures,
+            "intent_type": intent_type,
+            "system_instruction": system_instruction_payload,
+            "tools": chat_tools,
+        }
+        if force_add_names and call_with_fallback is _ORIGINAL_CALL_WITH_FALLBACK:
+            call_kwargs["force_tool_names"] = force_add_names
 
-        has_fc = any(
-            isinstance(p, dict) and (p.get("functionCall") or p.get("function_call"))
-            for p in (result.get("raw_parts") or [])
-        )
+        result = await call_with_fallback(**call_kwargs)
+
+        fc_parts = [
+            p for p in (result.get("raw_parts") or [])
+            if isinstance(p, dict) and (p.get("functionCall") or p.get("function_call"))
+        ]
+        has_fc = bool(fc_parts)
+        sync_tool_call_count = len(fc_parts)
+        sync_model_used = str(result.get("model_used"))[:64] if result.get("model_used") else None
         response_text = result.get("text") or ""
         if not response_text.strip():
             if has_fc:
-                fc_parts = [
-                    p for p in (result.get("raw_parts") or [])
-                    if isinstance(p, dict) and (p.get("functionCall") or p.get("function_call"))
-                ]
                 response_text = generate_dynamic_accompanying_text(fc_parts, is_en=is_en)
             else:
                 raise HTTPException(
@@ -1503,18 +1910,24 @@ Please answer the user's question based on the live data above."""
                     detail="AI returned an empty response, please retry" if is_en else "AI 回傳空白內容，請稍後重試",
                 )
         
-        # [NEW] v3.8: 非同步學習使用者偏好 (Adaptive Memory)
+        # [NEW] v3.8 + P2-C + 決策 1A: 條件式非同步學習使用者偏好（Decision 2 三態優先 + None 0ms 關鍵字保底；檢 response_text 與串流一致）
         supabase_client = getattr(app.state, "supabase", None)
-        if user_id and result.get("text") and supabase_client is not None:
+        if (
+            user_id
+            and response_text.strip()
+            and supabase_client is not None
+            and _should_extract_preferences(chat_intent_meta, body.message)
+        ):
             background_tasks.add_task(
-                MemoryService.extract_preferences,
+                _bounded_extract_preferences,
                 user_id,
                 body.message,
-                result["text"],
+                response_text,
                 api_key,
-                supabase_client
+                supabase_client,
             )
-        
+
+        sync_outcome = "ok"
         return {
             "response": response_text,
             "raw_parts": result["raw_parts"],  # 🔒 前端需要儲存並 Round-Trip
@@ -1525,12 +1938,19 @@ Please answer the user's question based on the live data above."""
             "detected_intent": intent_type,
         }
         
-    except HTTPException:
+    except HTTPException as he:
+        sync_outcome = f"http_{he.status_code}"
+        if he.status_code in (401, 403):
+            sync_auth_failed = True
         raise
     except (NonRetryableAuthError, NonRetryableRequestError, AllModelsFailedError) as e:
         status_code, _, detail = map_ai_exception_to_http_status(e, is_en=is_en)
+        sync_outcome = f"http_{status_code}"
+        if status_code in (401, 403) or isinstance(e, NonRetryableAuthError):
+            sync_auth_failed = True
         raise HTTPException(status_code=status_code, detail=detail)
     except Exception as e:
+        sync_outcome = "server_error"
         print(f"🔥 Chat Error: {e}")
         import traceback
         traceback.print_exc()
@@ -1538,6 +1958,27 @@ Please answer the user's question based on the live data above."""
             status_code=500,
             detail="An internal error occurred. Please try again later." if is_en else "AI 對話服務發生內部錯誤，請稍後重試",
         )
+    finally:
+        try:
+            sync_summary_payload = {
+                "severity": "INFO",
+                "event": "chat_sync_summary",
+                "request_id": sync_request_id,
+                "outcome": sync_outcome,
+                "intent": sync_intent,
+                "source": sync_source,
+                "decision_fallback": bool(sync_decision_fallback),
+                "has_image": bool(sync_has_image),
+                "image_type": sync_image_type,
+                "model_used": sync_model_used,
+                "tool_call_count": sync_tool_call_count,
+                "auth_failed": bool(sync_auth_failed),
+                "total_ms": int(round((time.monotonic() - sync_start_mono) * 1000)),
+                "api_key_present": bool(isinstance(api_key, str) and api_key.strip()),
+            }
+            print(json.dumps(sync_summary_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False), flush=True)
+        except Exception:
+            pass
 
 
 def extract_search_query(user_msg: str, history: Optional[List[dict]] = None) -> str:
@@ -1617,6 +2058,7 @@ def generate_dynamic_accompanying_text(fcs: List[Dict[str, Any]], is_en: bool = 
     tool_names = set()
     expense_details = []
     itinerary_details = []
+    seen_itinerary_norms: set[str] = set()
     remove_details = []
 
     for item in fcs:
@@ -1644,19 +2086,40 @@ def generate_dynamic_accompanying_text(fcs: List[Dict[str, Any]], is_en: bool = 
             pname = args.get("place_name") or ("景點" if not is_en else "item")
             remove_details.append(str(pname))
         elif name == "add_itinerary_item":
-            items = args.get("items")
-            if isinstance(items, list) and len(items) > 0:
-                for sub in items:
+            def _extract_poi_name(d: Dict[str, Any]) -> Optional[str]:
+                for k in ("place_name", "name", "place", "title"):
+                    v = d.get(k)
+                    if isinstance(v, str) and v.strip():
+                        return v.strip()
+                return None
+
+            def _append_unique_poi(label: Optional[str]) -> None:
+                if not label:
+                    return
+                norm = " ".join(label.lower().split())
+                if norm not in seen_itinerary_norms:
+                    seen_itinerary_norms.add(norm)
+                    itinerary_details.append(label)
+
+            # 同時支援頂層欄位 + items[] 合併、JSON 字串化 items 與別名鍵（place_name/name/place/title）
+            _append_unique_poi(_extract_poi_name(args))
+
+            raw_items = args.get("items")
+            if isinstance(raw_items, str):
+                stripped_items = raw_items.strip()
+                if stripped_items.startswith("["):
+                    try:
+                        parsed_items = json.loads(stripped_items)
+                        if isinstance(parsed_items, list):
+                            raw_items = parsed_items
+                    except Exception:
+                        raw_items = None
+            if isinstance(raw_items, list) and len(raw_items) > 0:
+                for sub in raw_items:
                     if isinstance(sub, dict):
-                        sub_name = sub.get("place_name")
-                        if sub_name:
-                            itinerary_details.append(str(sub_name))
+                        _append_unique_poi(_extract_poi_name(sub))
                     elif isinstance(sub, str) and sub.strip():
-                        itinerary_details.append(sub.strip())
-            else:
-                pname = args.get("place_name")
-                if pname:
-                    itinerary_details.append(str(pname))
+                        _append_unique_poi(sub.strip())
 
     sections = []
     if "add_expense" in tool_names:
@@ -1819,6 +2282,9 @@ async def stream_chat_generator(
     itinerary_for_pricing: Optional[dict] = None,
     http_client: Any = None,
     http_request: Any = None,
+    user_id: Optional[str] = None,
+    supabase_client: Any = None,
+    background_tasks: Optional[BackgroundTasks] = None,
 ):
     """
     SSE Generator for streaming AI responses
@@ -1841,6 +2307,7 @@ async def stream_chat_generator(
     summary_first_token_ttft_ms: Optional[int] = None
     summary_first_chunk_ms: Optional[int] = None
     summary_model_used: Optional[str] = None
+    summary_decision_fallback = False
     summary_tool_call_count = 0
     summary_fallback_count = 0
     summary_citations_final = 0
@@ -1901,7 +2368,7 @@ async def stream_chat_generator(
             sources = []
         candidate_sources: List[Dict[str, Any]] = []
         
-        # 1.1 執行兩階段意圖分流 (0ms Fast-Path -> gemini-decision-1 -> Flash-Lite Fallback)
+        # 1.1 執行兩階段意圖分流 (0ms Fast-Path -> gemini-decision-2 -> Flash-Lite Fallback)
         eval_message = effective_raw_message
         if classify_chat_intent is not _ORIGINAL_CLASSIFY_CHAT_INTENT:
             detected_intent, resolved_tools = await classify_chat_intent(eval_message, api_key=api_key)
@@ -1934,6 +2401,7 @@ async def stream_chat_generator(
             else None
         )
         summary_auth_failed = auth_failed
+        summary_decision_fallback = bool(meta_dict.get("decision_fallback"))
 
         # 🛡️ 核心工具調度矩陣：
         # - 短問候/讚美 (<= 30字) 或 Stage 2 明確分類為 CHAT (tools=[])：完全卸載工具，防止幻覺卡片
@@ -1944,17 +2412,44 @@ async def stream_chat_generator(
         clean_search_eval = _strip_spoofed_trip_context_tags(eval_message) or eval_message
         is_pure_greeting = not trimmed_eval or (len(trimmed_eval) <= 30 and bool(GREETING_PATTERN.match(trimmed_eval) or PRAISE_PATTERN.match(trimmed_eval)))
 
-        # [Wave 2.3 / Wave 5A] 移至 IntentRouter 後限時 <= 1.5s 注入即時機票票價上下文；無效金鑰與純問候語跳過以消除冷快取停頓
-        if not auth_failed and not is_pure_greeting and isinstance(itinerary_for_pricing, dict) and itinerary_for_pricing:
-            try:
-                live_price_ctx = await asyncio.wait_for(
-                    _build_price_context(itinerary_for_pricing, locale=locale),
-                    timeout=1.5,
-                )
-                if live_price_ctx:
-                    message = f"{message}{live_price_ctx}"
-            except Exception:
-                pass
+        # [Wave 2.3 / Wave 5A / P2-C] 並行拉取即時機票票價 (<=1.5s) 與登入用戶偏好記憶 (<=0.8s)，嚴禁寫入 system_instruction
+        if not auth_failed and not is_pure_greeting:
+            has_pricing_ctx = isinstance(itinerary_for_pricing, dict) and bool(itinerary_for_pricing)
+            has_memory_ctx = bool(user_id and supabase_client is not None)
+            if has_pricing_ctx or has_memory_ctx:
+                async def _safe_price_ctx() -> str:
+                    try:
+                        return await asyncio.wait_for(
+                            _build_price_context(itinerary_for_pricing, locale=locale),
+                            timeout=1.5,
+                        )
+                    except Exception:
+                        return ""
+
+                async def _safe_memory_ctx() -> str:
+                    try:
+                        return await asyncio.wait_for(
+                            MemoryService.get_preferences_context(user_id, supabase_client, locale=locale),
+                            timeout=0.8,
+                        )
+                    except Exception:
+                        return ""
+
+                ctx_tasks = []
+                ctx_kinds = []
+                if has_memory_ctx:
+                    ctx_tasks.append(_safe_memory_ctx())
+                    ctx_kinds.append("memory")
+                if has_pricing_ctx:
+                    ctx_tasks.append(_safe_price_ctx())
+                    ctx_kinds.append("price")
+
+                ctx_results = await asyncio.gather(*ctx_tasks, return_exceptions=True)
+                for kind_name, ctx_val in zip(ctx_kinds, ctx_results):
+                    if isinstance(ctx_val, str) and ctx_val:
+                        message = f"{message}{ctx_val}"
+                        if kind_name == "memory":
+                            print(f"[BRAIN] [StreamMemory] 注入使用者偏好脈絡 (uid:{_mask_user_id_for_log(user_id)})")
         
         if is_pure_greeting:
             active_tools = None
@@ -2117,10 +2612,10 @@ async def stream_chat_generator(
             conf_too_low = (
                 isinstance(raw_conf, (int, float))
                 and not isinstance(raw_conf, bool)
-                and (not math.isfinite(raw_conf) or raw_conf < 0.55)
+                and (not math.isfinite(raw_conf) or raw_conf < DECISION_CONFIDENCE_THRESHOLD)
             )
             stage2a_decided = (
-                meta_dict.get("source") == "gemini-decision-1"
+                is_decision_model_source(meta_dict.get("source"))
                 and not meta_dict.get("low_confidence_fallback")
                 and raw_choice != "other"
                 and not conf_too_low
@@ -2278,11 +2773,19 @@ async def stream_chat_generator(
                     time_data = query_world_time(target_loc, locale=locale)
                     executed_world_time[target_loc] = time_data
 
-            # 🟢 Wave 5B 選項 A：空間意圖雙軌並行啟動（置於 primary_search 之前，獨立 task 不阻塞空回重搜與心跳，disconnect 時由 finally 取消回收）
+            # 🟢 Wave 5B 選項 A + P2-B：空間意圖雙軌並行啟動（Stage 2a 三態優先，None 回退既有正則，保留 0ms inferred_kw 萃取）
             spatial_eval = _extract_clean_user_text(eval_message, max_len=1000) or clean_search_eval
             spatial_lower = spatial_eval.lower()
             inferred_anchor = ""
-            if not skip_web_search and not executed_geo_results and _should_trigger_nearby_search(spatial_eval):
+            decision_nearby_poi = meta_dict.get("needs_nearby_poi_search")
+            decision_cat_pre = meta_dict.get("nearby_poi_category")
+            if decision_nearby_poi is not None:
+                should_trigger_nearby = bool(decision_nearby_poi) and (decision_cat_pre != "none")
+            elif decision_cat_pre == "none":
+                should_trigger_nearby = False
+            else:
+                should_trigger_nearby = _should_trigger_nearby_search(spatial_eval)
+            if not skip_web_search and not executed_geo_results and should_trigger_nearby:
                 inferred_anchor = (
                     dest_name
                     if dest_name and dest_name not in ("當地", "Local", "全球", "Global")
@@ -2312,18 +2815,39 @@ async def stream_chat_generator(
 
                 inferred_cat = "restaurant"
                 inferred_kw = ""
+                matched_kw_cat: Optional[str] = None
                 cat_mappings = [
-                    ("拉麵", "restaurant"), ("咖啡", "cafe"), ("藥妝", "pharmacy"), ("超商", "convenience"), ("景點", "attraction"),
+                    ("拉麵", "restaurant"), ("咖啡", "cafe"), ("藥妝", "pharmacy"), ("藥局", "pharmacy"),
+                    ("超商", "convenience"), ("便利商店", "convenience"), ("超市", "supermarket"),
+                    ("百貨", "department_store"), ("景點", "attraction"),
                     ("ramen", "restaurant"), ("restaurant", "restaurant"), ("food", "restaurant"),
                     ("cafe", "cafe"), ("café", "cafe"), ("coffee", "cafe"),
                     ("pharmacy", "pharmacy"), ("pharmacies", "pharmacy"), ("drugstore", "pharmacy"),
-                    ("convenience", "convenience"), ("attraction", "attraction"),
+                    ("convenience", "convenience"), ("supermarket", "supermarket"),
+                    ("mall", "department_store"), ("department store", "department_store"),
+                    ("attraction", "attraction"),
                 ]
+                decision_cat = meta_dict.get("nearby_poi_category")
+                has_decision_cat = decision_cat in _VALID_DECISION_POI_CATEGORIES
                 for cat_word, mapped_cat in cat_mappings:
                     if cat_word in spatial_lower:
-                        inferred_cat = mapped_cat
-                        inferred_kw = "pharmacy" if cat_word == "pharmacies" else ("cafe" if cat_word == "café" else cat_word)
-                        break
+                        norm_kw = "pharmacy" if cat_word == "pharmacies" else ("cafe" if cat_word == "café" else cat_word)
+                        if has_decision_cat:
+                            # 優先鎖定與 Decision 2 語意類別一致的關鍵字，避免「拉麵店旁邊有沒有藥局」殘留 keyword="拉麵" 蓋過 pharmacy
+                            if mapped_cat == decision_cat:
+                                inferred_cat = mapped_cat
+                                inferred_kw = norm_kw
+                                matched_kw_cat = mapped_cat
+                                break
+                        else:
+                            inferred_cat = mapped_cat
+                            inferred_kw = norm_kw
+                            matched_kw_cat = mapped_cat
+                            break
+                if has_decision_cat:
+                    inferred_cat = decision_cat
+                    if matched_kw_cat != decision_cat:
+                        inferred_kw = ""
 
                 from services.poi_service import execute_resilient_nearby_search
 
@@ -2506,7 +3030,12 @@ async def stream_chat_generator(
                             b_text = item.get("badge", {}).get("text", "Global Info")
                             grounding_text += f"[{item['citation_index']}] «{item.get('title')}»: {item.get('snippet')} (URL: {item.get('url')}) [{b_text}]\n"
 
-                    retain_place_card_tools = _should_retain_search_itinerary_tools(eval_message, executed_geo_results, succeeded_urls)
+                    retain_place_card_tools = _should_retain_search_itinerary_tools(
+                        eval_message,
+                        executed_geo_results,
+                        succeeded_urls,
+                        decision_retain=meta_dict.get("needs_place_cards_or_itinerary_tools"),
+                    )
                     place_card_rule_en = (
                         "\n4. [Place Card Guidance]: When recommending concrete restaurants, cafes, attractions, or shops, you may call `add_itinerary_item` (either directly or via `items` array) with place_name, duration, category, lat, and lng so the UI displays interactive In-Card MiniMap previews. Feel free to provide natural language recommendations alongside any tool calls."
                         if retain_place_card_tools
@@ -2538,7 +3067,12 @@ async def stream_chat_generator(
                             b_text = item.get("badge", {}).get("text", "國際情報")
                             grounding_text += f"[{item['citation_index']}] 《{item.get('title')}》: {item.get('snippet')} (網址: {item.get('url')}) [{b_text}]\n"
 
-                    retain_place_card_tools = _should_retain_search_itinerary_tools(eval_message, executed_geo_results, succeeded_urls)
+                    retain_place_card_tools = _should_retain_search_itinerary_tools(
+                        eval_message,
+                        executed_geo_results,
+                        succeeded_urls,
+                        decision_retain=meta_dict.get("needs_place_cards_or_itinerary_tools"),
+                    )
                     place_card_rule_zh = (
                         "\n4. 【空間卡片建議】：當你向使用者推薦具體餐廳、拉麵店、咖啡廳、景點或店家時，可針對推薦的地點調用 add_itinerary_item 工具 (可直接調用或使用 items 陣列批次呼叫)，帶入店名 (place_name)、預估停留時間、類別與經緯度，以便前端顯示 In-Card MiniMap 預覽卡片，並提供親切詳盡的自然語言解說。"
                         if retain_place_card_tools
@@ -2693,7 +3227,12 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 # 🛡️ 關鍵守護：若為 SEARCH 意圖或已執行過地理檢索，搜尋已完成且資料已注入 contents，卸載伺服端搜尋工具 (防止二次聯網)；
                 # 僅於有地理結果、成功讀取外部連結、或訊息含明確動作／排程／附近推薦意圖詞時保留行程工具，純事實問答 (營業時間/票價/公告) 一律設 tools=None 防誤觸罐頭導語
                 if (detected_intent == "SEARCH" or executed_geo_results) and safe_config.tools is not None:
-                    if _should_retain_search_itinerary_tools(eval_message, executed_geo_results, succeeded_urls):
+                    if _should_retain_search_itinerary_tools(
+                        eval_message,
+                        executed_geo_results,
+                        succeeded_urls,
+                        decision_retain=meta_dict.get("needs_place_cards_or_itinerary_tools"),
+                    ):
                         model_caps = MODEL_CAPS.get(candidate_model)
                         if model_caps and model_caps.family == "gemma":
                             safe_config.tools = [
@@ -2707,13 +3246,32 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         safe_config.tools = None
                         safe_config.tool_config = None
 
-                # 🟢 恢復 mode=AUTO，讓模型自由決定純文字回覆或調用工具
+                # 🟢 4 層安全閘受控 mode=ANY（嚴格僅限 Gemini 家族；其餘情境與 Gemma 維持 mode=AUTO 絕不誤觸）
                 if safe_config.tools:
-                    safe_config.tool_config = genai.types.ToolConfig(
-                        function_calling_config=genai.types.FunctionCallingConfig(
-                            mode=genai.types.FunctionCallingConfigMode.AUTO
+                    model_caps = MODEL_CAPS.get(candidate_model)
+                    if (
+                        model_caps is not None
+                        and model_caps.family == "gemini"
+                        and _should_force_add_itinerary_mode(
+                            detected_intent,
+                            eval_message,
+                            meta_dict,
+                            tools=safe_config.tools,
+                            has_image=False,
                         )
-                    )
+                    ):
+                        safe_config.tool_config = genai.types.ToolConfig(
+                            function_calling_config=genai.types.FunctionCallingConfig(
+                                mode=genai.types.FunctionCallingConfigMode.ANY,
+                                allowed_function_names=["add_itinerary_item"],
+                            )
+                        )
+                    else:
+                        safe_config.tool_config = genai.types.ToolConfig(
+                            function_calling_config=genai.types.FunctionCallingConfig(
+                                mode=genai.types.FunctionCallingConfigMode.AUTO
+                            )
+                        )
 
                 retried_429 = False
                 retried_5xx = False
@@ -2963,10 +3521,17 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     await asyncio.sleep(0)
 
                 if intercepted_json and isinstance(intercepted_json, dict):
-                    if "amount" in intercepted_json and "currency" in intercepted_json:
-                        synth_name = "add_expense"
-                    else:
-                        synth_name = "add_itinerary_item"
+                    is_synth_expense = (
+                        "amount" in intercepted_json
+                        and (
+                            "currency" in intercepted_json
+                            or (
+                                "title" in intercepted_json
+                                and not any(k in intercepted_json for k in ("place_name", "lat", "lng", "items", "day_number"))
+                            )
+                        )
+                    )
+                    synth_name = "add_expense" if is_synth_expense else "add_itinerary_item"
                     synth_payload = {
                         "name": synth_name,
                         "args": intercepted_json,
@@ -3174,6 +3739,23 @@ Live geographic coordinates have been verified above. When recommending nearby r
 
         summary_citations_final = len(final_sources)
         summary_outcome = "ok"
+        # P2-C + 決策 1A: 串流成功且具實質回覆時，依 Decision 2 三態（None 走 0ms 關鍵字保底）掛載至 StreamingResponse BackgroundTasks（零孤兒 Task）
+        if (
+            stream_success
+            and full_text.strip()
+            and user_id
+            and supabase_client is not None
+            and _should_extract_preferences(meta_dict, effective_raw_message)
+            and background_tasks is not None
+        ):
+            background_tasks.add_task(
+                _bounded_extract_preferences,
+                user_id,
+                effective_raw_message,
+                full_text,
+                api_key,
+                supabase_client,
+            )
         done_data = {
             "model_used": summary_model_used or model_name,
             "raw_parts": raw_parts,
@@ -3210,6 +3792,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     "router_mode": summary_router_mode,
                     "intent": summary_intent,
                     "source": summary_source,
+                    "decision_fallback": bool(summary_decision_fallback),
                     "confidence": summary_confidence,
                     "auth_failed": bool(summary_auth_failed),
                     "rewrite_ms": summary_rewrite_ms,
@@ -3243,13 +3826,19 @@ async def summarize_history(request: SummarizeRequest, api_key: str = Depends(ge
     is_en = bool(request.locale and str(request.locale).strip().lower().startswith("en"))
     
     try:
-        # 將歷史轉為文字
+        # 將歷史轉為文字（偵測滾動記憶摘要前綴時放寬截斷上限至 1200 字，防止前輪摘要被 200 字腰斬）
         history_text = ""
         for msg in request.history:
             role = ("User" if is_en else "用戶") if msg.get("role") == "user" else "AI"
             content = msg.get("displayContent") or msg.get("content") or ""
             if content:
-                history_text += f"{role}: {content[:200]}...\n" if len(content) > 200 else f"{role}: {content}\n"
+                stripped = content.lstrip()
+                max_chars = (
+                    1200
+                    if (stripped.startswith("[對話記憶摘要]") or stripped.startswith("[Memory Summary]"))
+                    else 200
+                )
+                history_text += f"{role}: {content[:max_chars]}...\n" if len(content) > max_chars else f"{role}: {content}\n"
         
         if is_en:
             prompt = f"""Summarize the conversation history below into a concise English recap under 200 words, preserving:
@@ -3424,7 +4013,12 @@ async def test_gemini_api_key(request: Request, api_key: str = Depends(get_gemin
 
 @app.post("/api/chat/stream")
 @limiter.limit("20/minute")
-async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depends(get_gemini_key)):
+async def chat_stream(
+    request: Request,
+    body: ChatRequest,
+    api_key: str = Depends(get_gemini_key),
+    user_id: Optional[str] = Depends(get_optional_verified_user),
+):
     """
     SSE Streaming Chat Endpoint
     針對 Vercel 10 秒 Timeout 優化
@@ -3465,14 +4059,18 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
                             "id": fc.get("id")
                         })
             
-        # 🟢 官方最佳實踐：在 User 回話前，強制插入對應名稱與 id 的 functionResponse，防禦 400 狀態機錯誤
+        # 🟢 官方最佳實踐：在 User 回話前，強制插入中性 functionResponse（避免誤導模型以為已存檔），防禦 400 狀態機錯誤
         if role == "user" and pending_function_calls:
             response_parts = []
             for fc_info in pending_function_calls:
                 response_parts.append({
                     "functionResponse": {
                         "name": fc_info["name"],
-                        "response": {"status": "User interacted with UI to handle this suggestion"},
+                        "response": {
+                            "status": "preview_card_displayed",
+                            "saved_to_itinerary": False,
+                            "note": "A preview card was displayed in the chat UI. The user has not necessarily saved it to their itinerary yet.",
+                        },
                         **({"id": fc_info["id"]} if fc_info.get("id") else {})
                     }
                 })
@@ -3484,14 +4082,18 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
             
         processed_history.append({"role": role, "parts": parts})
     
-    # 🟢 歷史尾部收尾：如果對話最後是 model 的 functionCall，補上 functionResponse 防止 400
+    # 🟢 歷史尾部收尾：如果對話最後是 model 的 functionCall，補上中性 functionResponse 防止 400
     if pending_function_calls:
         response_parts = []
         for fc_info in pending_function_calls:
             response_parts.append({
                 "functionResponse": {
                     "name": fc_info["name"],
-                    "response": {"status": "User interacted with UI to handle this suggestion"},
+                    "response": {
+                        "status": "preview_card_displayed",
+                        "saved_to_itinerary": False,
+                        "note": "A preview card was displayed in the chat UI. The user has not necessarily saved it to their itinerary yet.",
+                    },
                     **({"id": fc_info["id"]} if fc_info.get("id") else {})
                 }
             })
@@ -3559,6 +4161,9 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
         body.current_itinerary, body.focused_day
     )
 
+    stream_bg_tasks = BackgroundTasks()
+    supabase_client = getattr(request.app.state, "supabase", None)
+
     return StreamingResponse(
         stream_chat_generator(
             api_key=api_key,
@@ -3575,7 +4180,11 @@ async def chat_stream(request: Request, body: ChatRequest, api_key: str = Depend
             itinerary_for_pricing=body.current_itinerary,
             http_client=shared_client,
             http_request=request,
+            user_id=user_id,
+            supabase_client=supabase_client,
+            background_tasks=stream_bg_tasks,
         ),
+        background=stream_bg_tasks,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

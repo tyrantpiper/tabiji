@@ -949,7 +949,7 @@ async def test_exploit_clear_day_review_locked_and_sanitizes_500():
             t.select.side_effect = do_select
             t.update.side_effect = do_update
         elif name == "itinerary_items":
-            t.select.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock(
+            t.select.return_value.eq.return_value.eq.return_value.order.return_value.execute.return_value = MagicMock(
                 data=[{"place_name": "Spot", "time_slot": "09:00", "category": "sightseeing", "notes": ""}]
             )
         return t

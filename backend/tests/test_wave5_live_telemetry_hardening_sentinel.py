@@ -32,6 +32,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 import main as backend_main
 from services import destination_taxonomy, intent_router, model_manager, poi_service
+from utils import ai_config
 from utils.ai_config import DAILY_ROUTING
 
 SYNTH_KEY_BASE = "synthetic-wave5-unit-test-token"
@@ -226,7 +227,7 @@ async def test_benign_decision_classify_bare_input_without_history_or_trip():
         genai_client=fake_client,
     )
     assert intent == "SEARCH"
-    assert meta["source"] == "gemini-decision-1"
+    assert meta["source"] == ai_config.DECISION_MODEL
     assert captured == ["但是最新的資訊呢"]
 
 
@@ -1115,7 +1116,7 @@ async def test_exploit_5e_summary_json_fields_fallback_ttft_and_zero_leak(capsys
     assert s["severity"] == "INFO"
     assert s["outcome"] == "ok"
     assert s["intent"] == "SEARCH"
-    assert s["source"] == "gemini-decision-1"
+    assert s["source"] == ai_config.DECISION_MODEL
     assert s["confidence"] == pytest.approx(0.88, abs=0.01)
     assert s["auth_failed"] is False
     assert isinstance(s["search_ms"], int) and s["search_ms"] >= 0
@@ -1522,7 +1523,7 @@ async def test_option_a_finding2_stage2a_low_conf_other_and_else_destination_anc
         genai_client=client_prompt,
     )
     assert resolved_low == "SEARCH"
-    assert meta_low["source"] == "gemini-decision-1"
+    assert meta_low["source"] == ai_config.DECISION_MODEL
     assert meta_low["low_confidence_fallback"] is True
     rewrite_inst = captured_questions[-1]["needs_query_rewrite"]["instructions"].lower()
     assert "verbose" in rewrite_inst or "long conversational" in rewrite_inst
@@ -1537,7 +1538,7 @@ async def test_option_a_finding2_stage2a_low_conf_other_and_else_destination_anc
         genai_client=client_other,
     )
     assert resolved_other == "SEARCH"
-    assert meta_other["source"] == "gemini-decision-1"
+    assert meta_other["source"] == ai_config.DECISION_MODEL
     assert meta_other["low_confidence_fallback"] is True
 
     client_high = _make_stream_client(
