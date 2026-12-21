@@ -30,7 +30,35 @@ import { debugLog } from "@/lib/debug"
 import { useLanguage, type TranslationKey } from "@/lib/LanguageContext"
 import { compressImage, isImageFile, readImageFileAsDataUrl } from "@/lib/image-utils"
 import { type ParsedItinerary, type ParsedItineraryItem } from "@/lib/itinerary-types"
+import { stashPendingAiImport } from "@/lib/ai-import-handoff"
 import * as authSession from "@/lib/auth-session"
+
+export function isGreetingMessage(msg: {
+    role?: string
+    displayContent?: string
+    rawParts?: Array<{ text?: string }>
+}): boolean {
+    if (msg.role !== "model") return false
+    if (msg.displayContent === "__GREETING__") return true
+    return Boolean(
+        Array.isArray(msg.rawParts) &&
+        msg.rawParts.length === 1 &&
+        msg.rawParts[0]?.text === "__GREETING__"
+    )
+}
+
+export function computeRollingSummaryCutIndex(
+    nonGreetingMessages: ReadonlyArray<{ role: "user" | "model" }>,
+    keepRecent: number
+): number {
+    const rawCut = nonGreetingMessages.length - keepRecent
+    if (rawCut <= 0) return 0
+    let aligned = rawCut
+    while (aligned > 0 && nonGreetingMessages[aligned]?.role !== "user") {
+        aligned -= 1
+    }
+    return aligned > 0 ? aligned : rawCut
+}
 
 // 🆕 Part 結構 (與 Gemini API 對應，支援駝峰與蛇形雙格式)
 interface Part {
@@ -291,9 +319,10 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
     const isDeepResearchRef = useRef(false)
     // 🆕 v3.5: 保存失敗的訊息用於重試
     const [lastFailedMessage, setLastFailedMessage] = useState<string | null>(null)
-    // 🆕 v3.6: 記憶摘要永動機
-    const [memorySummary, setMemorySummary] = useState<string | null>(null)
-    const [isSummarizing, setIsSummarizing] = useState(false)
+    // 🆕 v3.6 + A3: 無縫滾動記憶摘要狀態（追蹤 coveredCount 與切行程世代 ref，徹底根除 >25 句中段蒸發與舊摘要串寫）
+    const [memoryState, setMemoryState] = useState<{ summary: string; coveredCount: number } | null>(null)
+    const isSummarizingRef = useRef(false)
+    const summaryTripGenRef = useRef(0)
     const messagesEndRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     // 🆕 v5.3: 行動端 Auto-Dock 狀態 (地圖運鏡時自動下潛收合，避免遮擋主地圖)
@@ -391,8 +420,10 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                 })
             ])
 
-            // 清除長期的記憶摘要片段
-            setMemorySummary(null)
+            // 清除長期的記憶摘要片段並遞增世代鎖，作廢前一行程尚未返回的背景摘要
+            summaryTripGenRef.current += 1
+            isSummarizingRef.current = false
+            setMemoryState(null)
 
             // 更新追蹤器
             prevTripIdRef.current = activeTripId
@@ -620,17 +651,38 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         const currentController = new AbortController()
         abortControllerRef.current = currentController
 
-        // 🆕 v3.6: 記憶摘要永動機
-        const PREHEAT_THRESHOLD = 20  // 預熱觸發點
-        const MAX_HISTORY = 25        // 最大歷史條數
-        const KEEP_RECENT = 10        // 保留最近 N 條
+        // 🆕 v3.6 + A3: 無縫滾動記憶摘要永動機（過濾 __GREETING__、對齊 role==="user" 切點、絕不遺漏中段訊息）
+        const PREHEAT_THRESHOLD = 20  // 預熱／滾動觸發點（未摘要訊息數）
+        const MAX_HISTORY = 25        // 最大直傳歷史條數
+        const KEEP_RECENT = 10        // 每次壓縮至少保留最近 N 條原文
 
-        // 預熱觸發摘要（背景執行，不阻塞）
-        if (messages.length >= PREHEAT_THRESHOLD && messages.length < MAX_HISTORY && !memorySummary && !isSummarizing) {
-            setIsSummarizing(true)
+        const nonGreetingMessages = messages.filter((m) => !isGreetingMessage(m))
+        const coveredCount = memoryState?.coveredCount ?? 0
+        const uncoveredCount = nonGreetingMessages.length - coveredCount
+        const targetCut = computeRollingSummaryCutIndex(nonGreetingMessages, KEEP_RECENT)
+
+        // 預熱與滾動觸發摘要（背景執行，不阻塞）
+        if (
+            uncoveredCount >= PREHEAT_THRESHOLD &&
+            targetCut > coveredCount &&
+            !isSummarizingRef.current
+        ) {
+            isSummarizingRef.current = true
             toast.info(t('ai_summarizing'), { duration: 2000 })
 
-            const toSummarize = messages.slice(0, messages.length - KEEP_RECENT)
+            const summaryPrefix = zh ? "[對話記憶摘要]" : "[Memory Summary]"
+            const sliceToSummarize = nonGreetingMessages.slice(coveredCount, targetCut)
+            const summarizeHistoryPayload = [
+                ...(memoryState?.summary
+                    ? [{ role: "model", displayContent: `${summaryPrefix} ${memoryState.summary}` }]
+                    : []),
+                ...sliceToSummarize.map((m: Message) => ({
+                    role: m.role,
+                    displayContent: m.displayContent,
+                })),
+            ]
+            const capturedGen = summaryTripGenRef.current
+            const capturedCoveredCount = targetCut
             const targetUserId = contextUserId || localStorage.getItem("user_uuid") || ""
             void (async () => {
                 try {
@@ -650,10 +702,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                         return h
                     }
                     const payload = JSON.stringify({
-                        history: toSummarize.map((m: Message) => ({
-                            role: m.role,
-                            displayContent: m.displayContent
-                        })),
+                        history: summarizeHistoryPayload,
                         locale: lang
                     })
                     let res = await fetch(`${API_HOST}/api/chat/summarize`, {
@@ -689,36 +738,49 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                     }
                     if (!res.ok) throw new Error(`HTTP ${res.status}`)
                     const data = await res.json()
-                    if (data.summary) {
-                        setMemorySummary(data.summary)
+                    if (
+                        data.summary &&
+                        isMountedRef.current &&
+                        summaryTripGenRef.current === capturedGen
+                    ) {
+                        setMemoryState((prev) =>
+                            !prev || capturedCoveredCount >= prev.coveredCount
+                                ? { summary: String(data.summary), coveredCount: capturedCoveredCount }
+                                : prev
+                        )
                         toast.success(t('ai_summarized'))
                     }
                 } catch (err) {
                     console.error(t('ai_summary_failed'), err)
                 } finally {
-                    setIsSummarizing(false)
+                    if (summaryTripGenRef.current === capturedGen) {
+                        isSummarizingRef.current = false
+                    }
                 }
             })()
         }
 
-        // 準備 history
-        let historySource = messages
-        if (messages.length > MAX_HISTORY) {
-            if (memorySummary) {
-                // 有摘要：注入摘要 + 最近 N 條
+        // 準備 history（以 coveredCount 無縫接續，>25 句時 0 遺漏中段對話）
+        let historySource = nonGreetingMessages
+        if (nonGreetingMessages.length > MAX_HISTORY) {
+            if (memoryState?.summary && memoryState.coveredCount > 0) {
                 toast.success(t('ai_using_memory'))
-                const recentMessages = messages.slice(-KEEP_RECENT)
+                const uncoveredTail = nonGreetingMessages.slice(memoryState.coveredCount)
+                const boundedTail =
+                    uncoveredTail.length > MAX_HISTORY
+                        ? uncoveredTail.slice(-MAX_HISTORY)
+                        : uncoveredTail
                 const summaryPrefix = zh ? "[對話記憶摘要]" : "[Memory Summary]"
-                const summaryMessage = {
-                    role: "model" as const,
-                    rawParts: [{ text: `${summaryPrefix} ${memorySummary}` }],
-                    displayContent: `${summaryPrefix} ${memorySummary}`
+                const summaryMessage: Message = {
+                    role: "model",
+                    rawParts: [{ text: `${summaryPrefix} ${memoryState.summary}` }],
+                    displayContent: `${summaryPrefix} ${memoryState.summary}`
                 }
-                historySource = [summaryMessage, ...recentMessages]
+                historySource = [summaryMessage, ...boundedTail]
             } else {
                 // 無摘要：Fallback 到簡單截斷
                 toast.info(t('ai_history_limit'))
-                historySource = messages.slice(-MAX_HISTORY)
+                historySource = nonGreetingMessages.slice(-MAX_HISTORY)
             }
         }
         // 🛡️ 歷史衛生檢查：防止連續相同 role 導致 Gemini 400 錯誤
@@ -1711,9 +1773,10 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                             }
                                                         }}
                                                         onAddToItinerary={(content) => {
+                                                            if (!content?.trim()) return
+                                                            stashPendingAiImport(content)
                                                             const event = new CustomEvent("ai-import-itinerary", { detail: { content } })
                                                             window.dispatchEvent(event)
-                                                            toast.success(zh ? "已將研究成果傳送至行程匯入器" : "Sent to itinerary importer")
                                                             const navEvent = new CustomEvent("navigate-to-trips")
                                                             window.dispatchEvent(navEvent)
                                                             setIsComposerMenuOpen(false)
@@ -1816,12 +1879,14 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                             variant="outline"
                                                             className="w-full h-9 rounded-xl border-tabiji-amber/30 bg-tabiji-amber/15 text-tabiji-amber hover:bg-tabiji-amber/25 hover:border-tabiji-amber/40 font-bold gap-2 shadow-xs transition-all active:scale-95 cursor-pointer"
                                                             onClick={async () => {
-                                                                // 將內容傳遞給 ToolsView (透過事件)
+                                                                const importContent = msg.displayContent
+                                                                if (!importContent?.trim()) return
+                                                                // 寫入輕量單次暫存鍵防跨頁 3.5s 未掛載競態，再廣播事件（單一 Toast 由 CreateTripModal 發出避免雙重通知）
+                                                                stashPendingAiImport(importContent)
                                                                 const event = new CustomEvent('ai-import-itinerary', {
-                                                                    detail: { content: msg.displayContent }
+                                                                    detail: { content: importContent }
                                                                 })
                                                                 window.dispatchEvent(event)
-                                                                toast.success(t('ai_sending_to_import' as TranslationKey))
                                                                 // 自動開啟行程介面 (Itinerary View)
                                                                 const navEvent = new CustomEvent('navigate-to-trips')
                                                                 window.dispatchEvent(navEvent)

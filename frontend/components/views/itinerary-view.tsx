@@ -145,6 +145,10 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
 
     const [isCreateOpen, setIsCreateOpen] = useState(false)
     const [createInitialPrompt, setCreateInitialPrompt] = useState<string>("")
+    const handleCreateModalOpenChange = useCallback((open: boolean) => {
+        setIsCreateOpen(open)
+        if (!open) setCreateInitialPrompt("")
+    }, [])
     const [isJoinOpen, setIsJoinOpen] = useState(false)
     const haptic = useHaptic()
     const isOnline = useOnlineStatus()  // 🆕 離線狀態偵測
@@ -1752,22 +1756,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                                     }}
                                 />
 
-                                {/* Create & Join Dialogs (Controlled via Dashboard Action Pills) */}
-                                <CreateTripModal
-                                    isOpen={isCreateOpen}
-                                    onOpenChange={(open) => {
-                                        setIsCreateOpen(open)
-                                        if (!open) setCreateInitialPrompt("")
-                                    }}
-                                    userId={userId || ""}
-                                    trips={trips}
-                                    initialPrompt={createInitialPrompt}
-                                    hideTrigger={true}
-                                    onSuccess={() => {
-                                        reloadTrips()
-                                        setTimeout(() => reloadTrips(), 500)
-                                    }}
-                                />
+                                {/* Join Dialog (Controlled via Dashboard Action Pills; CreateTripModal lifted to root for detail-view ai-import-itinerary) */}
                                 <JoinTripDialog 
                                     userId={userId || ""} 
                                     onSuccess={reloadTrips} 
@@ -2260,6 +2249,29 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                     </motion.div>
                 )}
             </AnimatePresence>
+
+            {/* ✨ 常駐根層建立／AI 匯入精靈（無論位於行程總覽或行程詳情頁皆常駐掛載，確保 ai-import-itinerary 零漏接） */}
+            <CreateTripModal
+                isOpen={isCreateOpen}
+                onOpenChange={handleCreateModalOpenChange}
+                userId={userId || ""}
+                trips={trips}
+                activeTripId={activeTripId || undefined}
+                initialPrompt={createInitialPrompt}
+                hideTrigger={true}
+                onSuccess={() => {
+                    reloadTrips()
+                    if (activeTripId) {
+                        reloadTripDetail()
+                    }
+                    setTimeout(() => {
+                        reloadTrips()
+                        if (activeTripId) {
+                            reloadTripDetail()
+                        }
+                    }, 500)
+                }}
+            />
 
             {/* 🔖 Full-Page Global POI Pool Overlay (Accessible from both Home Dashboard & Trip Detail) */}
             <AnimatePresence>

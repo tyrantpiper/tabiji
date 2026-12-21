@@ -491,5 +491,305 @@ STATUS: HEALTHY
   })
 })
 
+describe("itinerary-metrics - HIGH-1 & HIGH-2 Cross-Fence & English Narrative Guard (Mantis Block G)", () => {
+  it("🛡️ HIGH-2 Exploit: benign text fence + decimal rating in prose MUST NOT swallow narrative and corrupt 85 HEALTHY into score 4", () => {
+    const reviewWithBenignFence = [
+      "[🎯 總評]",
+      "```text",
+      "09:00 淺草寺 -> 11:00 晴空塔",
+      "```",
+      "",
+      "[✅ 優點]",
+      "這家拉麵評分：4.8 顆星，動線順暢。",
+      "",
+      "```evaluation",
+      "SCORE: 85",
+      "PACING: 17",
+      "ROUTE: 17",
+      "DURATION: 17",
+      "FATIGUE: 17",
+      "TIMING: 17",
+      "STATUS: HEALTHY",
+      "```",
+    ].join("\n")
+
+    const highlights = extractAIReviewHighlights(reviewWithBenignFence)
+    expect(highlights.score).toBe(85)
+    expect(highlights.status).toBe("excellent")
+    expect(highlights.dimensions).toEqual({
+      pacing: 17,
+      route: 17,
+      duration: 17,
+      fatigue: 17,
+      timing: 17,
+    })
+    expect(highlights.cleanReviewText).toContain("09:00 淺草寺 -> 11:00 晴空塔")
+    expect(highlights.cleanReviewText).toContain("這家拉麵評分：4.8 顆星")
+    expect(highlights.cleanReviewText).not.toContain("SCORE: 85")
+  })
+
+  it("🛡️ HIGH-2 Exploit: prioritizes LAST explicit evaluation block when multiple evaluation fences exist", () => {
+    const multiEval = [
+      "[🎯 Overall Summary]",
+      "```evaluation",
+      "SCORE: 10",
+      "PACING: 2",
+      "ROUTE: 2",
+      "DURATION: 2",
+      "FATIGUE: 2",
+      "TIMING: 2",
+      "STATUS: CRITICAL",
+      "```",
+      "",
+      "[✅ Strengths]",
+      "- **Pacing**: Balanced morning and afternoon stops.",
+      "- **Route**: Minimal backtracking along Ginza Line.",
+      "- **Duration**: 90 minutes at museum is comfortable.",
+      "- **Fatigue**: Low walking strain.",
+      "- **Timing**: Sunset viewpoint timed for 17:30.",
+      "",
+      "```evaluation",
+      "SCORE: 88",
+      "PACING: 18",
+      "ROUTE: 18",
+      "DURATION: 17",
+      "FATIGUE: 17",
+      "TIMING: 18",
+      "STATUS: HEALTHY",
+      "```",
+    ].join("\n")
+
+    const highlights = extractAIReviewHighlights(multiEval)
+    expect(highlights.score).toBe(88)
+    expect(highlights.status).toBe("excellent")
+    expect(highlights.dimensions).toEqual({
+      pacing: 18,
+      route: 18,
+      duration: 17,
+      fatigue: 17,
+      timing: 18,
+    })
+    // HIGH-1 parity: English narrative bullets starting with Pacing/Route/Duration/Fatigue/Timing MUST survive
+    expect(highlights.cleanReviewText).toContain("- **Pacing**: Balanced morning and afternoon stops.")
+    expect(highlights.cleanReviewText).toContain("- **Route**: Minimal backtracking along Ginza Line.")
+    expect(highlights.cleanReviewText).toContain("- **Timing**: Sunset viewpoint timed for 17:30.")
+    expect(highlights.cleanReviewText).not.toContain("SCORE: 88")
+    expect(highlights.cleanReviewText).not.toContain("SCORE: 10")
+  })
+
+  it("🛡️ HIGH-2 Benign + Exploit: supports tilde/4-backtick evaluation fences and ignores decimal ratings in unfenced prose", () => {
+    const tildeEval = [
+      "餐廳評分：4.8 分，非常推薦！",
+      "~~~evaluation",
+      "SCORE: 90",
+      "PACING: 18",
+      "ROUTE: 18",
+      "DURATION: 18",
+      "FATIGUE: 18",
+      "TIMING: 18",
+      "STATUS: HEALTHY",
+      "~~~",
+    ].join("\n")
+    const h = extractAIReviewHighlights(tildeEval)
+    expect(h.score).toBe(90)
+    expect(h.status).toBe("excellent")
+    expect(h.cleanReviewText).toContain("餐廳評分：4.8 分")
+    expect(h.cleanReviewText).not.toContain("SCORE: 90")
+
+    const proseDecimalOnly = "[🎯 總評]\n這間居酒屋在 Tabelog 評分：4.8 分，值得排隊。"
+    const h2 = extractAIReviewHighlights(proseDecimalOnly)
+    expect(h2.score).toBeNull()
+    expect(h2.status).toBe("pending")
+
+    // Inline ```SCORE: 85``` preserves key, stray backtick info string never swallows evaluation fence, and 4-digit year never truncates
+    const inlineScore = extractAIReviewHighlights("[🎯 總評]\n行程佳。\n```SCORE: 85```")
+    expect(inlineScore.score).toBe(85)
+    expect(inlineScore.cleanReviewText).not.toContain("SCORE: 85")
+
+    const strayBacktickBeforeEval = [
+      "```foo `bar",
+      "[🎯 總評]",
+      "行程佳，2026 年旅遊評分參考：2026",
+      "```evaluation",
+      "SCORE: 87",
+      "PACING: 18",
+      "ROUTE: 17",
+      "DURATION: 17",
+      "FATIGUE: 17",
+      "TIMING: 18",
+      "STATUS: HEALTHY",
+      "```",
+    ].join("\n")
+    const h3 = extractAIReviewHighlights(strayBacktickBeforeEval)
+    expect(h3.score).toBe(87)
+    expect(h3.status).toBe("excellent")
+
+    const yearOnly = extractAIReviewHighlights("[🎯 總評]\n旅遊評分參考：2026 年最新版")
+    expect(yearOnly.score).toBeNull()
+
+    // R4 Sentinel CONFIRMED remediation: trailing benign text fence (45.8 USD / Status: Confirmed) MUST NOT hijack earlier yaml eval or get stripped
+    const trailingBenignBlock = [
+      "[🎯 總評]",
+      "```yaml",
+      "SCORE: 86",
+      "PACING: 18",
+      "ROUTE: 17",
+      "DURATION: 17",
+      "FATIGUE: 17",
+      "TIMING: 17",
+      "STATUS: HEALTHY",
+      "```",
+      "",
+      "```text",
+      "Total: 45.8 USD",
+      "Total: 2026",
+      "Duration: 20 minutes",
+      "Status: Confirmed",
+      "```",
+    ].join("\n")
+    const hBenignTrail = extractAIReviewHighlights(trailingBenignBlock)
+    expect(hBenignTrail.score).toBe(86)
+    expect(hBenignTrail.status).toBe("excellent")
+    expect(hBenignTrail.cleanReviewText).toContain("Total: 45.8 USD")
+    expect(hBenignTrail.cleanReviewText).toContain("Status: Confirmed")
+    expect(hBenignTrail.cleanReviewText).not.toContain("SCORE: 86")
+
+    // Bare prose units & alternate denominators MUST NOT corrupt score/dimensions
+    const bareProseUnits = [
+      "- **Total**: 3 days in Tokyo with balanced transit.",
+      "- **活動時長**: 20 分鐘 at Sensoji is too short.",
+      "- **Score**: 4/5 stars on Tabelog.",
+    ].join("\n")
+    const hBareUnits = extractAIReviewHighlights(bareProseUnits)
+    expect(hBareUnits.score).toBeNull()
+    expect(hBareUnits.dimensions).toBeNull()
+  })
+
+  it("🛡️ HIGH-2 Deep Review Regressions: no-space backtick info string, mid-line eval fence, colon-inside-bold, and Stage 2 time/minute/zero guards", () => {
+    // 1. No-space backtick info string (```evaluation`x) MUST NOT leak opener or wipe subsequent narrative
+    const noSpaceBt = [
+      "```evaluation`x",
+      "SCORE: 10",
+      "STATUS: CRITICAL",
+      "```",
+      "",
+      "[🎯 總評]",
+      "行程規劃順暢！",
+      "",
+      "```evaluation",
+      "SCORE: 85",
+      "PACING: 17",
+      "ROUTE: 17",
+      "DURATION: 17",
+      "FATIGUE: 17",
+      "TIMING: 17",
+      "STATUS: HEALTHY",
+      "```",
+    ].join("\n")
+    const rNoSpace = extractAIReviewHighlights(noSpaceBt)
+    expect(rNoSpace.score).toBe(85)
+    expect(rNoSpace.status).toBe("excellent")
+    expect(rNoSpace.cleanReviewText).toContain("行程規劃順暢！")
+    expect(rNoSpace.cleanReviewText).not.toContain("evaluation`x")
+    expect(rNoSpace.cleanReviewText).not.toContain("SCORE: 10")
+
+    // 2. Mid-line ```evaluation outside benign fences MUST extract cleanly and strip all fence markers while preserving prefix/suffix narrative
+    const midLineEval = [
+      "整體行程流暢。```evaluation",
+      "SCORE: 88",
+      "PACING: 18",
+      "ROUTE: 18",
+      "DURATION: 17",
+      "FATIGUE: 17",
+      "TIMING: 18",
+      "STATUS: HEALTHY",
+      "```",
+      "",
+      "[💡 在地小撇步]",
+      "記得帶傘。",
+    ].join("\n")
+    const rMid = extractAIReviewHighlights(midLineEval)
+    expect(rMid.score).toBe(88)
+    expect(rMid.status).toBe("excellent")
+    expect(rMid.dimensions).toEqual({ pacing: 18, route: 18, duration: 17, fatigue: 17, timing: 18 })
+    expect(rMid.cleanReviewText).toContain("整體行程流暢。")
+    expect(rMid.cleanReviewText).toContain("記得帶傘。")
+    expect(rMid.cleanReviewText).not.toContain("```")
+
+    // Benign control: ```evaluation mentioned INSIDE a benign markdown fence MUST remain intact
+    const benignNested = [
+      "[🎯 總評]",
+      "```markdown",
+      "Example note mentioning ```evaluation inline",
+      "```",
+      "```evaluation",
+      "SCORE: 90",
+      "PACING: 18",
+      "ROUTE: 18",
+      "DURATION: 18",
+      "FATIGUE: 18",
+      "TIMING: 18",
+      "STATUS: HEALTHY",
+      "```",
+    ].join("\n")
+    const rNested = extractAIReviewHighlights(benignNested)
+    expect(rNested.score).toBe(90)
+    expect(rNested.cleanReviewText).toContain("Example note mentioning ```evaluation inline")
+
+    // 3. Colon-inside-bold (- **SCORE:** 86/100) parses cleanly while preserving narrative (- **Pacing:** Smooth...)
+    const colonInsideBold = [
+      "[🎯 Overall Summary]",
+      "- **Pacing:** Smooth 25-minute buffers between stops.",
+      "",
+      "```evaluation",
+      "- **SCORE:** 86/100",
+      "- **PACING:** 18/20",
+      "- **ROUTE:** 17/20",
+      "- **DURATION:** 17/20",
+      "- **FATIGUE:** 17/20",
+      "- **TIMING:** 17/20",
+      "- **STATUS:** HEALTHY",
+      "```",
+    ].join("\n")
+    const rBold = extractAIReviewHighlights(colonInsideBold)
+    expect(rBold.score).toBe(86)
+    expect(rBold.status).toBe("excellent")
+    expect(rBold.dimensions).toEqual({ pacing: 18, route: 17, duration: 17, fatigue: 17, timing: 17 })
+    expect(rBold.cleanReviewText).toContain("- **Pacing:** Smooth 25-minute buffers between stops.")
+    expect(rBold.cleanReviewText).not.toContain("SCORE:")
+
+    // 4. Stage 2 fallback: MUST NOT backtrack into "20 分鐘" or clock time "22:00", MUST NOT overwrite score 0, and MUST keep "score is 85 out of 100"
+    expect(extractAIReviewHighlights("[🎯 總評]\n綜合評分待確認，交通約 20 分鐘。").score).toBeNull()
+    expect(extractAIReviewHighlights("[🎯 總評]\n評分參考：本景點營業至 22:00。").score).toBeNull()
+    expect(extractAIReviewHighlights("總分約 0 分（暫缺）\n參考分數 80 分").score).toBe(0)
+    expect(extractAIReviewHighlights("Overall score is 85 out of 100.").score).toBe(85)
+
+    // 5. R5 Sentinel archaeology edge cases: inline empty tilde mention + unclosed mid-line prose mention MUST NOT swallow narrative
+    const inlineTildeProse = [
+      "Please avoid ~~~evaluation~~~ tags in prose.",
+      "[🎯 總評]",
+      "很棒的行程！",
+      "```evaluation",
+      "SCORE: 85",
+      "PACING: 17",
+      "ROUTE: 17",
+      "DURATION: 17",
+      "FATIGUE: 17",
+      "TIMING: 17",
+      "STATUS: HEALTHY",
+      "```",
+    ].join("\n")
+    const rTildeProse = extractAIReviewHighlights(inlineTildeProse)
+    expect(rTildeProse.score).toBe(85)
+    expect(rTildeProse.cleanReviewText).toContain("很棒的行程！")
+
+    const unclosedMidlineProse = "Mentioning ```evaluation in prose without closing.\n[🎯 總評]\n行程很棒！"
+    const rUnclosedProse = extractAIReviewHighlights(unclosedMidlineProse)
+    expect(rUnclosedProse.score).toBeNull()
+    expect(rUnclosedProse.cleanReviewText).toContain("行程很棒！")
+  })
+})
+
+
 
 

@@ -24,6 +24,8 @@ import { motion, AnimatePresence } from "framer-motion"
 interface AiImportTripWizardProps {
     userId: string
     itineraryId?: string
+    initialText?: string
+    initialTextNonce?: number
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onComplete: (parsedData: any) => void
 }
@@ -237,13 +239,24 @@ const TEMPLATE_PILLS_EN = [
     }
 ]
 
-export function AiImportTripWizard({ userId, itineraryId, onComplete }: AiImportTripWizardProps) {
+export function AiImportTripWizard({
+    userId,
+    itineraryId,
+    initialText,
+    initialTextNonce,
+    onComplete,
+}: AiImportTripWizardProps) {
     const { t, lang } = useLanguage()
     const zh = lang === "zh"
     const haptic = useHaptic()
     const templatePills = zh ? TEMPLATE_PILLS_ZH : TEMPLATE_PILLS_EN
 
-    const [importText, setImportText] = useState("")
+    const [importText, setImportText] = useState(() => initialText || "")
+    const [syncedNonce, setSyncedNonce] = useState<number>(() => initialTextNonce ?? 0)
+    if ((initialTextNonce ?? 0) !== syncedNonce) {
+        setSyncedNonce(initialTextNonce ?? 0)
+        setImportText(initialText || "")
+    }
     const [imagePreview, setImagePreview] = useState<string | null>(null)
     const [imagePreviewError, setImagePreviewError] = useState(false)
     const [isCompressing, setIsCompressing] = useState(false)

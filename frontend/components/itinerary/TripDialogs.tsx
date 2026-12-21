@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -23,11 +23,18 @@ import { cn } from "@/lib/utils"
 import Image from "next/image"
 import { resolveDestinationCover } from "@/lib/destination-covers"
 
+import {
+    MAX_PENDING_AI_IMPORT_CHARS,
+    clearPendingAiImport,
+    consumePendingAiImport,
+} from "@/lib/ai-import-handoff"
+
 interface CreateTripModalProps {
     isOpen: boolean
     onOpenChange: (open: boolean) => void
     userId: string
     trips?: Trip[]
+    activeTripId?: string
     onSuccess: (trip?: { id: string; title: string }) => void
     initialPrompt?: string
     hideTrigger?: boolean
@@ -102,6 +109,7 @@ export function CreateTripModal({
     onOpenChange,
     userId,
     trips,
+    activeTripId,
     onSuccess,
     initialPrompt,
     hideTrigger = false,
@@ -143,10 +151,12 @@ export function CreateTripModal({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const [importResult, setImportResult] = useState<any | null>(null)
     const [importCoverImage, setImportCoverImage] = useState<string>("")
+    const [importInitialText, setImportInitialText] = useState<string>("")
+    const [importTextNonce, setImportTextNonce] = useState<number>(0)
 
     // 5. 儲存目標選擇 (建立新行程 vs 合併現有行程)
     const [saveTarget, setSaveTarget] = useState<'new' | 'existing'>('new')
-    const [selectedTripId, setSelectedTripId] = useState<string>(() => trips?.[0]?.id || "")
+    const [selectedTripId, setSelectedTripId] = useState<string>(() => activeTripId || trips?.[0]?.id || "")
 
     useEffect(() => {
         if (trips && trips.length > 0 && !selectedTripId) {
@@ -179,24 +189,69 @@ export function CreateTripModal({
         }
     }, [])
 
-    // 🆕 跨模組監聽：接收 ChatWidget 傳送之 AI 行程結構
+    const onOpenChangeRef = useRef(onOpenChange)
+    useEffect(() => {
+        onOpenChangeRef.current = onOpenChange
+    }, [onOpenChange])
+
+    const handleDialogOpenChange = useCallback((open: boolean) => {
+        if (!open) {
+            setImportInitialText("")
+            setImportTextNonce((n) => n + 1)
+        }
+        onOpenChangeRef.current(open)
+    }, [])
+
+    const applyIncomingAiImport = useCallback((rawContent: string) => {
+        clearPendingAiImport()
+        const trimmed = typeof rawContent === "string" ? rawContent.trim() : ""
+        if (!trimmed) return
+        const bounded = trimmed.slice(0, MAX_PENDING_AI_IMPORT_CHARS)
+        if (activeTripId) {
+            setSelectedTripId(activeTripId)
+        }
+        const parsed = tryParseItinerary(bounded)
+        if (parsed) {
+            setAiResult(parsed)
+            setActiveTab('ai_generate')
+            onOpenChangeRef.current(true)
+            toast.success(t('ai_ready_to_import') || (isZh ? "已將 AI 行程載入匯入器" : "AI itinerary loaded into importer"))
+        } else {
+            setImportResult(null)
+            setImportInitialText(bounded)
+            setImportTextNonce((n) => n + 1)
+            setActiveTab('ai_import')
+            onOpenChangeRef.current(true)
+            toast.success(
+                t('ai_ready_to_import') ||
+                    (isZh ? "已載入行程文字至 AI 匯入精靈" : "Loaded itinerary text into AI Importer")
+            )
+        }
+    }, [activeTripId, isZh, t])
+
+    // 🆕 跨模組監聽：接收 ChatWidget 傳送之 AI 行程結構（JSON 進 ai_generate、Markdown 進 ai_import，並相容跨頁 3.5s 暫存單次取用）
     useEffect(() => {
         const handleGlobalAiImport = (e: Event) => {
-            const customEvent = e as CustomEvent<{ content: string }>
-            const { content } = customEvent.detail
-            if (content) {
-                const parsed = tryParseItinerary(content)
-                if (parsed) {
-                    setAiResult(parsed)
-                    setActiveTab('ai_generate')
-                    onOpenChange(true)
-                    toast.success(t('ai_ready_to_import') || "已將 AI 行程載入匯入器")
-                }
+            const customEvent = e as CustomEvent<{ content?: string }>
+            const content = customEvent.detail?.content
+            if (typeof content === "string" && content.trim()) {
+                applyIncomingAiImport(content)
             }
         }
         window.addEventListener('ai-import-itinerary', handleGlobalAiImport)
-        return () => window.removeEventListener('ai-import-itinerary', handleGlobalAiImport)
-    }, [onOpenChange, t])
+
+        const pendingTimer = window.setTimeout(() => {
+            const stashed = consumePendingAiImport()
+            if (stashed) {
+                applyIncomingAiImport(stashed)
+            }
+        }, 0)
+
+        return () => {
+            window.clearTimeout(pendingTimer)
+            window.removeEventListener('ai-import-itinerary', handleGlobalAiImport)
+        }
+    }, [applyIncomingAiImport])
 
     // 手動建立提交
     const handleCreate = async () => {
@@ -410,7 +465,7 @@ export function CreateTripModal({
     }
 
     return (
-        <Dialog open={isOpen} onOpenChange={onOpenChange}>
+        <Dialog open={isOpen} onOpenChange={handleDialogOpenChange}>
             {!hideTrigger && (
                 <DialogTrigger asChild>
                     <Button id="tour-create-trip" className="h-24 border-2 border-dashed border-slate-300 dark:border-slate-700 bg-transparent text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-2xl flex flex-col gap-2 cursor-pointer transition-all active:scale-[0.98]">
@@ -985,8 +1040,11 @@ export function CreateTripModal({
                                     </div>
 
                                     <AiImportTripWizard
+                                        key={importTextNonce}
                                         userId={userId}
-                                        itineraryId={saveTarget === 'existing' ? (selectedTripId || trips?.[0]?.id) : undefined}
+                                        itineraryId={saveTarget === 'existing' ? (selectedTripId || activeTripId || trips?.[0]?.id) : undefined}
+                                        initialText={importInitialText}
+                                        initialTextNonce={importTextNonce}
                                         onComplete={(data) => {
                                             setImportResult(data)
                                             setImportCoverImage(resolveDestinationCover(data.title))

@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState } from "react"
+import React, { useMemo, useRef, useState } from "react"
 import { Check, Loader2, Sparkles, PlusCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -53,31 +53,56 @@ export default function BatchPOIPreviewCard({
             : resolveTripTotalDays(activeTrip)
     const effectiveStartDate = tripStartDate !== undefined ? tripStartDate : activeTrip?.start_date
 
-    // 每個項目的微調狀態 (天數、時間)
-    const [itemsState, setItemsState] = useState(() =>
-        initialItems.map((it) => ({
-            ...it,
-            day_number: it.day_number || 1,
-            time_slot: it.time_slot || "10:00",
-            isAdded: false,
-        }))
-    )
+    // 每個項目的微調狀態與加入旗標（以衍生狀態 + sourceKey 覆寫表實現串流追加第 3+ 筆新地點，同時完整保留使用者微調）
+    const [itemOverrides, setItemOverrides] = useState<
+        Record<string, { day_number?: number; time_slot?: string; isAdded?: boolean }>
+    >({})
+
+    const itemsState = useMemo(() => {
+        const keyCounts = new Map<string, number>()
+        return initialItems.map((it) => {
+            const safeName = typeof it.place_name === "string" ? it.place_name : ""
+            const baseKey = `${safeName.trim().toLowerCase().replace(/\s+/g, " ")}::${it.day_number || 1}`
+            const seq = keyCounts.get(baseKey) ?? 0
+            keyCounts.set(baseKey, seq + 1)
+            const sourceKey = `${baseKey}#${seq}`
+            const ov = itemOverrides[sourceKey]
+            return {
+                ...it,
+                place_name: safeName,
+                _sourceKey: sourceKey,
+                day_number: ov?.day_number ?? (it.day_number || 1),
+                time_slot: ov?.time_slot ?? (it.time_slot || "10:00"),
+                isAdded: Boolean(ov?.isAdded),
+            }
+        })
+    }, [initialItems, itemOverrides])
 
     const [isAddingAll, setIsAddingAll] = useState(false)
+    const [addingSingleKeys, setAddingSingleKeys] = useState<Record<string, boolean>>({})
+    const addingSingleKeysRef = useRef<Set<string>>(new Set())
     const [addingProgress, setAddingProgress] = useState<number | null>(null)
+    const [addingTotal, setAddingTotal] = useState<number>(0)
 
-    const allAdded = itemsState.every((it) => it.isAdded)
+    const hasAnySingleAdding = Object.keys(addingSingleKeys).length > 0
+    const allAdded = itemsState.length > 0 && itemsState.every((it) => it.isAdded)
 
     const handleUpdateItemDay = (index: number, newDay: number) => {
-        setItemsState((prev) =>
-            prev.map((item, i) => (i === index ? { ...item, day_number: newDay } : item))
-        )
+        const key = itemsState[index]?._sourceKey
+        if (!key) return
+        setItemOverrides((prev) => ({
+            ...prev,
+            [key]: { ...prev[key], day_number: newDay },
+        }))
     }
 
     const handleUpdateItemTime = (index: number, newTime: string) => {
-        setItemsState((prev) =>
-            prev.map((item, i) => (i === index ? { ...item, time_slot: newTime } : item))
-        )
+        const key = itemsState[index]?._sourceKey
+        if (!key) return
+        setItemOverrides((prev) => ({
+            ...prev,
+            [key]: { ...prev[key], time_slot: newTime },
+        }))
     }
 
     const handleAddSingle = async (index: number) => {
@@ -87,8 +112,10 @@ export default function BatchPOIPreviewCard({
         }
 
         const target = itemsState[index]
-        if (target.isAdded) return
+        if (!target || target.isAdded || isAddingAll || addingSingleKeysRef.current.has(target._sourceKey)) return
 
+        addingSingleKeysRef.current.add(target._sourceKey)
+        setAddingSingleKeys((prev) => ({ ...prev, [target._sourceKey]: true }))
         haptic.tap()
         try {
             const { link_url, website_link, sub_items } = splitNavigationAndMemoLinks(
@@ -113,9 +140,10 @@ export default function BatchPOIPreviewCard({
                 user_id: userId || undefined,
             })
 
-            setItemsState((prev) =>
-                prev.map((it, i) => (i === index ? { ...it, isAdded: true } : it))
-            )
+            setItemOverrides((prev) => ({
+                ...prev,
+                [target._sourceKey]: { ...prev[target._sourceKey], isAdded: true },
+            }))
             toast.success(zh ? `已加入：${target.place_name}` : `Added: ${target.place_name}`)
             void broadcastTripEvent(activeTripId, "item:mutate", { action: "create" })
 
@@ -126,6 +154,13 @@ export default function BatchPOIPreviewCard({
         } catch (err) {
             console.error("Single add failed:", err)
             toast.error(zh ? "加入失敗" : "Failed to add")
+        } finally {
+            addingSingleKeysRef.current.delete(target._sourceKey)
+            setAddingSingleKeys((prev) => {
+                const next = { ...prev }
+                delete next[target._sourceKey]
+                return next
+            })
         }
     }
 
@@ -134,12 +169,17 @@ export default function BatchPOIPreviewCard({
             toast.error(zh ? "請先選擇行程" : "Select a trip first")
             return
         }
+        if (isAddingAll || addingSingleKeysRef.current.size > 0) return
+
+        const pendingItems = itemsState.filter((it) => !it.isAdded)
+        if (pendingItems.length === 0) return
 
         setIsAddingAll(true)
+        setAddingTotal(pendingItems.length)
         haptic.tap()
 
         let successCount = 0
-        const pendingItems = itemsState.map((item, idx) => ({ ...item, originalIdx: idx })).filter((it) => !it.isAdded)
+        let failCount = 0
 
         for (let i = 0; i < pendingItems.length; i++) {
             const item = pendingItems[i]
@@ -168,26 +208,44 @@ export default function BatchPOIPreviewCard({
                     user_id: userId || undefined,
                 })
 
-                setItemsState((prev) =>
-                    prev.map((it, idx) => (idx === item.originalIdx ? { ...it, isAdded: true } : it))
-                )
+                setItemOverrides((prev) => ({
+                    ...prev,
+                    [item._sourceKey]: { ...prev[item._sourceKey], isAdded: true },
+                }))
                 successCount++
             } catch (err) {
+                failCount++
                 console.error(`Failed to add item: ${item.place_name}`, err)
             }
         }
 
         setIsAddingAll(false)
         setAddingProgress(null)
+        setAddingTotal(0)
+
+        if (successCount > 0 && failCount === 0) {
+            toast.success(zh ? `🎉 成功加入 ${successCount} 個行程項目！` : `Added ${successCount} places!`)
+        } else if (successCount > 0 && failCount > 0) {
+            toast.warning(
+                zh
+                    ? `已加入 ${successCount} 個地點，但有 ${failCount} 個加入失敗，請重試`
+                    : `Added ${successCount} places, but ${failCount} failed. Please retry.`
+            )
+        } else if (failCount > 0) {
+            toast.error(
+                zh
+                    ? `批次加入失敗（${failCount} 個地點均未能加入），請稍後重試`
+                    : `Failed to add ${failCount} places. Please retry.`
+            )
+        }
 
         if (successCount > 0) {
-            toast.success(zh ? `🎉 成功加入 ${successCount} 個行程項目！` : `Added ${successCount} places!`)
             void broadcastTripEvent(activeTripId, "item:mutate", { action: "create" })
             mutate()
             if (userId && activeTripId && activeTripId !== "undefined" && activeTripId !== "null") {
                 globalMutate([`/api/trips/${activeTripId}`, userId])
             }
-            if (onAllAdded) onAllAdded()
+            if (failCount === 0 && onAllAdded) onAllAdded()
         }
     }
 
@@ -219,7 +277,7 @@ export default function BatchPOIPreviewCard({
             {/* 地點項目清單 */}
             <div className="p-3 space-y-2 max-h-80 overflow-y-auto no-scrollbar divide-y divide-slate-100 dark:divide-slate-800/80">
                 {itemsState.map((item, idx) => (
-                    <div key={idx} className={cn("pt-2 first:pt-0 space-y-1.5")}>
+                    <div key={item._sourceKey} className={cn("pt-2 first:pt-0 space-y-1.5")}>
                         <div className="flex items-start justify-between gap-2">
                             <div className="flex-1 min-w-0">
                                 <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
@@ -235,10 +293,10 @@ export default function BatchPOIPreviewCard({
                             {/* 單一加入按鈕 */}
                             <button
                                 type="button"
-                                disabled={item.isAdded || isAddingAll}
+                                disabled={item.isAdded || isAddingAll || Boolean(addingSingleKeys[item._sourceKey])}
                                 onClick={() => handleAddSingle(idx)}
                                 className={cn(
-                                    "shrink-0 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-0.5",
+                                    "shrink-0 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-0.5 disabled:opacity-60",
                                     item.isAdded
                                         ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400"
                                         : "bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300"
@@ -248,6 +306,11 @@ export default function BatchPOIPreviewCard({
                                     <>
                                         <Check className="w-3 h-3" />
                                         {zh ? "已加" : "Added"}
+                                    </>
+                                ) : addingSingleKeys[item._sourceKey] ? (
+                                    <>
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                        {zh ? "加入中" : "Adding"}
                                     </>
                                 ) : (
                                     <>
@@ -280,7 +343,7 @@ export default function BatchPOIPreviewCard({
                 <Button
                     type="button"
                     size="sm"
-                    disabled={allAdded || isAddingAll || !activeTripId}
+                    disabled={allAdded || isAddingAll || hasAnySingleAdding || !activeTripId}
                     onClick={handleAddAll}
                     className={cn(
                         "w-full h-8 text-xs font-bold transition-all shadow-xs cursor-pointer",
@@ -293,8 +356,8 @@ export default function BatchPOIPreviewCard({
                         <>
                             <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
                             {zh
-                                ? `正在批次加入 (${addingProgress || 0}/${itemsState.length})...`
-                                : `Adding (${addingProgress || 0}/${itemsState.length})...`}
+                                ? `正在批次加入 (${addingProgress || 0}/${addingTotal || itemsState.length})...`
+                                : `Adding (${addingProgress || 0}/${addingTotal || itemsState.length})...`}
                         </>
                     ) : allAdded ? (
                         <>

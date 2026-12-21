@@ -526,20 +526,91 @@ export default function POIPreviewCard({
     )
 }
 
+const ZH_NUM_DIGIT: Record<string, number> = {
+    一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+}
+
+function parseChineseSmallInt(raw: string): number | null {
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    if (trimmed === "十") return 10
+    if (trimmed.length === 1 && ZH_NUM_DIGIT[trimmed] !== undefined) {
+        return ZH_NUM_DIGIT[trimmed]
+    }
+    const tenIdx = trimmed.indexOf("十")
+    if (tenIdx !== -1) {
+        const tensPart = trimmed.slice(0, tenIdx)
+        const onesPart = trimmed.slice(tenIdx + 1)
+        const tens = tensPart ? ZH_NUM_DIGIT[tensPart] : 1
+        const ones = onesPart ? ZH_NUM_DIGIT[onesPart] : 0
+        if (tens !== undefined && ones !== undefined) {
+            return tens * 10 + ones
+        }
+    }
+    return null
+}
+
+function parseDayNumber(raw: unknown, fallback = 1): number {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 1) {
+        return Math.floor(raw)
+    }
+    if (typeof raw === "string") {
+        const trimmed = raw.trim()
+        const m = trimmed.match(/(\d+)/)
+        if (m) {
+            const parsed = parseInt(m[1], 10)
+            if (Number.isFinite(parsed) && parsed >= 1) return parsed
+        }
+        const zhMatch = trimmed.match(/第?\s*([一二兩三四五六七八九十]{1,3})\s*天?/)
+        if (zhMatch) {
+            const zhVal = parseChineseSmallInt(zhMatch[1])
+            if (zhVal !== null && zhVal >= 1) return zhVal
+        }
+    }
+    return fallback >= 1 ? Math.floor(fallback) : 1
+}
+
+function resolveRawDayArg(args: Record<string, unknown>): unknown {
+    for (const key of ["day_number", "dayNumber", "day"] as const) {
+        const v = args[key]
+        if (typeof v === "number" && Number.isFinite(v) && v >= 1) return v
+        if (typeof v === "string" && v.trim()) return v
+    }
+    return undefined
+}
+
+function parseFiniteNumber(raw: unknown): number | undefined {
+    if (typeof raw === "number") {
+        return Number.isFinite(raw) ? raw : undefined
+    }
+    if (typeof raw === "string") {
+        const trimmed = raw.trim()
+        if (!trimmed) return undefined
+        const num = Number(trimmed)
+        return Number.isFinite(num) ? num : undefined
+    }
+    return undefined
+}
+
+function normalizePoiDedupKey(placeName: string, dayNumber?: number): string {
+    return `${placeName.trim().toLowerCase().replace(/\s+/g, " ")}::${dayNumber || 1}`
+}
+
 /**
- * 輔助解析單一 POI 參數字典
+ * 輔助解析單一 POI 參數字典（支援 place_name/name/place/title 別名、"Day 2" 數字提取與有限數值解析）
  */
-export function parseRawPoiArgs(args: Record<string, unknown>): POIData {
-    const dayVal = args.day_number ?? args.dayNumber ?? args.day ?? 1
+export function parseRawPoiArgs(args: Record<string, unknown>, fallbackDay = 1): POIData {
+    const rawName = args.place_name ?? args.name ?? args.place ?? args.title ?? ""
+    const rawDay = resolveRawDayArg(args)
     return {
-        place_name: String(args.place_name || args.name || ""),
+        place_name: typeof rawName === "string" || typeof rawName === "number" ? String(rawName).trim() : "",
         category: String(args.category || "sightseeing"),
         desc: String(args.desc || args.description || ""),
-        lat: typeof args.lat === "number" ? args.lat : undefined,
-        lng: typeof args.lng === "number" ? args.lng : undefined,
-        rating: typeof args.rating === "number" ? args.rating : undefined,
+        lat: parseFiniteNumber(args.lat),
+        lng: parseFiniteNumber(args.lng),
+        rating: parseFiniteNumber(args.rating),
         duration: String(args.duration || ""),
-        day_number: typeof dayVal === "number" ? dayVal : parseInt(String(dayVal)) || 1,
+        day_number: parseDayNumber(rawDay, fallbackDay),
         time_slot: String(args.time_slot || args.timeSlot || "12:00"),
         link_url: args.link_url ? String(args.link_url) : undefined,
         website_link: args.website_link ? String(args.website_link) : undefined,
@@ -555,11 +626,37 @@ export function parseRawPoiArgs(args: Record<string, unknown>): POIData {
 }
 
 /**
- * 🛡️ 三態歸一化解析器 (相容單物件、items 陣列、Parallel Tool Calls 多 Parts)
+ * 🛡️ 三態歸一化解析器（相容單物件、頂層+items[] 合併、字串化 items 陣列、頂層 day 繼承、Parallel Tool Calls 與 (normName, day) 去重）
  */
 export function extractItineraryFunctionCalls(rawParts: unknown[]): POIData[] {
     if (!rawParts || !Array.isArray(rawParts)) return []
     const results: POIData[] = []
+    const seenIndex = new globalThis.Map<string, number>()
+
+    const pushOrMerge = (candidate: POIData) => {
+        const cleanName = candidate.place_name?.trim()
+        if (!cleanName) return
+        const normalized: POIData = { ...candidate, place_name: cleanName }
+        const key = normalizePoiDedupKey(cleanName, normalized.day_number)
+        const existingIdx = seenIndex.get(key)
+        if (existingIdx === undefined) {
+            seenIndex.set(key, results.length)
+            results.push(normalized)
+        } else {
+            const prev = results[existingIdx]
+            results[existingIdx] = {
+                ...prev,
+                desc: prev.desc || normalized.desc,
+                lat: prev.lat ?? normalized.lat,
+                lng: prev.lng ?? normalized.lng,
+                rating: prev.rating ?? normalized.rating,
+                duration: prev.duration || normalized.duration,
+                link_url: prev.link_url || normalized.link_url,
+                website_link: prev.website_link || normalized.website_link,
+                sub_items: (prev.sub_items && prev.sub_items.length > 0) ? prev.sub_items : normalized.sub_items,
+            }
+        }
+    }
 
     for (const part of rawParts) {
         if (!part || typeof part !== 'object') continue
@@ -569,22 +666,41 @@ export function extractItineraryFunctionCalls(rawParts: unknown[]): POIData[] {
         }
         const fc = partObj.functionCall || partObj.function_call
         if (fc && fc.name === "add_itinerary_item") {
-            const args = fc.args || {}
-            // 情況 A：模型輸出 items 陣列 (Batch)
-            if (Array.isArray(args.items) && args.items.length > 0) {
-                for (const item of args.items) {
-                    if (item && typeof item === 'object') {
-                        const parsed = parseRawPoiArgs(item as Record<string, unknown>)
-                        if (parsed.place_name) results.push(parsed)
-                    } else if (typeof item === 'string' && item.trim()) {
-                        results.push({ place_name: item.trim(), category: 'attraction' })
+            const args = (fc.args && typeof fc.args === "object") ? fc.args : {}
+            const topDay = parseDayNumber(resolveRawDayArg(args), 1)
+
+            // 同時檢查頂層欄位（防止模型同時輸出頂層 place_name 與 items[] 時被 else 吃單）
+            if (args.place_name || args.name || args.place || args.title) {
+                const parsedTop = parseRawPoiArgs(args, topDay)
+                if (parsedTop.place_name) pushOrMerge(parsedTop)
+            }
+
+            // 支援陣列與 JSON 字串化陣列，並繼承頂層 day
+            let rawItems: unknown = args.items
+            if (typeof rawItems === "string") {
+                const trimmedItems = rawItems.trim()
+                if (trimmedItems.startsWith("[")) {
+                    try {
+                        const parsed = JSON.parse(trimmedItems)
+                        if (Array.isArray(parsed)) rawItems = parsed
+                    } catch {
+                        rawItems = undefined
                     }
                 }
             }
-            // 情況 B & C：模型輸出單筆或 Parallel Tool Call
-            else if (args.place_name || args.name) {
-                const parsed = parseRawPoiArgs(args)
-                if (parsed.place_name) results.push(parsed)
+            if (Array.isArray(rawItems) && rawItems.length > 0) {
+                for (const item of rawItems) {
+                    if (item && typeof item === 'object') {
+                        const parsed = parseRawPoiArgs(item as Record<string, unknown>, topDay)
+                        if (parsed.place_name) pushOrMerge(parsed)
+                    } else if (typeof item === 'string' && item.trim()) {
+                        pushOrMerge({
+                            place_name: item.trim(),
+                            category: 'attraction',
+                            day_number: topDay,
+                        })
+                    }
+                }
             }
         }
     }

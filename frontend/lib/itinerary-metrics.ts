@@ -37,23 +37,242 @@ export interface AIReviewHighlights {
   cleanReviewText: string
 }
 
+interface FencedBlock {
+  startLine: number
+  endLine: number
+  lang: string
+  infoRest: string
+  body: string
+  closed: boolean
+  isInline: boolean
+  prefixText?: string
+  suffixText?: string
+}
+
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*([a-zA-Z0-9_-]*)(.*)$/
+const MIDLINE_EVAL_FENCE_RE = /(`{3,}|~{3,})[ \t]*(?:evaluation|eval|metrics|score)\b/gi
+const EXPLICIT_EVAL_FENCE_LANGS = new Set(["evaluation", "eval", "metrics", "score"])
+const GENERIC_EVAL_FENCE_LANGS = new Set(["", "yaml", "yml", "text", "txt", "markdown", "md"])
+
+// Tight metric key line patterns (matches pure score or status lines inside generic fences or bare lines;
+// prevents multi-digit decimal backtracking like "Total: 45.8 USD", 4-digit years "2026", and non-eval "Status: Confirmed";
+// supports both "**SCORE**: 85" and colon-inside-bold "**SCORE:** 85")
+const FENCE_METRIC_LINE_RE =
+  /^(?:[-*•][ \t]*)?(?:\*\*)?(?:(?:SCORE|TOTAL_SCORE|TOTAL|OVERALL|總評分|綜合評分|總分|得分|總得分|行程評分|評分|分數)(?:\*\*)?[ \t]*[:：=＝](?:\*\*)?[ \t]*(?:\*\*)?-?\d{1,3}(?!\d|\.\d)(?:[ \t]*(?:\/[ \t]*100(?!\d)|分(?!鐘)))?(?:\*\*)?|(?:PACING|ROUTE|DURATION|FATIGUE|TIMING|時間節奏|節奏緩衝|動線順暢|路線順暢|停留合理|活動時長|體力負荷|體能負荷|時段契合|營業契合)(?:\*\*)?[ \t]*[:：=＝](?:\*\*)?[ \t]*(?:\*\*)?-?\d{1,3}(?!\d|\.\d)(?:[ \t]*(?:\/[ \t]*20(?!\d)|分(?!鐘)))?(?:\*\*)?|(?:STATUS|評估狀態)(?:\*\*)?[ \t]*[:：=＝](?:\*\*)?[ \t]*(?:\*\*)?(?:HEALTHY|WARNING|CRITICAL|EXCELLENT|GOOD|NEEDS_ATTENTION|PERFECT|健康|良好|正常|警告|警示|注意|危險|嚴重)(?:\*\*)?)[ \t]*(?:$|[#(\[（].*$)/i
+
+// Strict bare metric line filter for cleanReviewText (matches HIGH-1 backend guard: preserves "- **Pacing**: narrative...")
+const STRICT_BARE_EVAL_LINE_RE =
+  /^(?:[-*•][ \t]*)?(?:\*\*)?(?:(?:SCORE|TOTAL_SCORE|TOTAL|OVERALL|總評分|綜合評分|總分|得分|總得分|行程評分|評分|分數)(?:\*\*)?[ \t]*[:：=＝](?:\*\*)?[ \t]*(?:\*\*)?(?:100|[0-9]{1,2})(?:[ \t]*(?:\/[ \t]*100|分))?(?:\*\*)?|(?:PACING|ROUTE|DURATION|FATIGUE|TIMING|時間節奏|節奏緩衝|動線順暢|路線順暢|停留合理|活動時長|體力負荷|體能負荷|時段契合|營業契合)(?:\*\*)?[ \t]*[:：=＝](?:\*\*)?[ \t]*(?:\*\*)?(?:20|1[0-9]|0?[0-9])(?:[ \t]*(?:\/[ \t]*20|分))?(?:\*\*)?|(?:STATUS|評估狀態)(?:\*\*)?[ \t]*[:：=＝](?:\*\*)?[ \t]*(?:\*\*)?(?:HEALTHY|WARNING|CRITICAL)(?:\*\*)?)[ \t]*$/i
+
+function countExpandedIndent(line: string): number {
+  let indent = 0
+  for (let idx = 0; idx < line.length; idx++) {
+    const ch = line[idx]
+    if (ch === " ") indent += 1
+    else if (ch === "\t") indent += 4 - (indent % 4)
+    else break
+  }
+  return indent
+}
+
+function findMidlineEvalFenceStart(line: string): number {
+  MIDLINE_EVAL_FENCE_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = MIDLINE_EVAL_FENCE_RE.exec(line)) !== null) {
+    const idx = match.index
+    if (idx > 0 && line[idx - 1] !== "`" && line[idx - 1] !== "~") {
+      return idx
+    }
+  }
+  return -1
+}
+
 /**
- * 🛡️ 具備極致容錯性之五維量規區塊解析正則 (支援中英雙軌、代碼塊容錯與無圍欄降級)
+ * 🛡️ O(N) single-pass CommonMark-aligned fenced code block scanner.
+ * Never crosses closing fences into subsequent narrative prose, and handles
+ * mid-line ```evaluation / ~~~evaluation openers ONLY outside open fences.
+ */
+function scanFencedBlocks(lines: string[]): FencedBlock[] {
+  const blocks: FencedBlock[] = []
+  let i = 0
+  const n = lines.length
+  while (i < n) {
+    let effectiveLine = lines[i]
+    let prefixText: string | undefined
+    let m = effectiveLine.match(FENCE_OPEN_RE)
+    if (!m) {
+      const midIdx = findMidlineEvalFenceStart(effectiveLine)
+      if (midIdx > 0) {
+        const trimmedPrefix = effectiveLine.slice(0, midIdx).trimEnd()
+        if (trimmedPrefix) {
+          prefixText = trimmedPrefix
+        }
+        effectiveLine = effectiveLine.slice(midIdx)
+        m = effectiveLine.match(FENCE_OPEN_RE)
+      }
+    }
+    if (!m) {
+      i += 1
+      continue
+    }
+    const fenceStr = m[1]
+    const fenceChar = fenceStr[0]
+    const fenceLen = fenceStr.length
+    const rawLang = (m[2] || "").trim().toLowerCase()
+    const rawRest = m[3] || ""
+    const rest = rawRest.trim()
+    const trimmedLeading = effectiveLine.replace(/^[ \t]+/, "")
+    const afterOpen = trimmedLeading.slice(fenceLen).trim()
+    // Language tag is valid when followed by whitespace/EOL or stray backtick (e.g. ```evaluation`x),
+    // never directly by key-value delimiter (e.g. ```SCORE: 85```)
+    const lang = rawRest && !/^[ \t`]/.test(rawRest) ? "" : rawLang
+
+    // Inline single-line fence (e.g. ```evaluation SCORE: 85```, ```SCORE: 85```, or ~~~STATUS: HEALTHY~~~)
+    // Guard: "~~~evaluation ~~~\nSCORE: 90\n~~~" has empty restInner, so it is a multiline tilde opener, NOT inline.
+    const inlineCloseIdx = afterOpen.indexOf(fenceStr)
+    if (inlineCloseIdx > 0) {
+      const fullInner = afterOpen.slice(0, inlineCloseIdx).trim()
+      const restCloseIdx = rest.indexOf(fenceStr)
+      const restInner = restCloseIdx >= 0 ? rest.slice(0, restCloseIdx).trim() : ""
+      const inlineBody = FENCE_METRIC_LINE_RE.test(fullInner)
+        ? fullInner
+        : EXPLICIT_EVAL_FENCE_LANGS.has(lang)
+          ? restInner
+          : fullInner
+      if (
+        inlineBody.length > 0 &&
+        (EXPLICIT_EVAL_FENCE_LANGS.has(lang) ||
+          FENCE_METRIC_LINE_RE.test(fullInner) ||
+          FENCE_METRIC_LINE_RE.test(restInner))
+      ) {
+        const trailingAfterClose = afterOpen.slice(inlineCloseIdx + fenceLen).trim()
+        const suffixText =
+          trailingAfterClose && trailingAfterClose !== "." && trailingAfterClose !== "。"
+            ? trailingAfterClose
+            : undefined
+        blocks.push({
+          startLine: i,
+          endLine: i,
+          lang,
+          infoRest: rest,
+          body: inlineBody,
+          closed: true,
+          isInline: true,
+          prefixText,
+          suffixText,
+        })
+        i += 1
+        continue
+      }
+      if (fenceChar === "`" || (fenceChar === "~" && afterOpen.slice(inlineCloseIdx + fenceLen).trim().length > 0)) {
+        i += 1
+        continue
+      }
+    }
+
+    // CommonMark 4.5: backtick info strings cannot contain backticks unless opening an explicit eval block
+    if (fenceChar === "`" && afterOpen.includes("`") && !EXPLICIT_EVAL_FENCE_LANGS.has(lang)) {
+      i += 1
+      continue
+    }
+
+    const openIndent = prefixText !== undefined ? 0 : countExpandedIndent(lines[i])
+    const maxCloseIndent = openIndent <= 3 ? 3 : openIndent + 3
+    let j = i + 1
+    let closed = false
+    while (j < n) {
+      const s = lines[j].trim()
+      if (s.length >= fenceLen && s === fenceChar.repeat(s.length)) {
+        const closeIndent = countExpandedIndent(lines[j])
+        if (closeIndent <= maxCloseIndent) {
+          closed = true
+          break
+        }
+      }
+      j += 1
+    }
+    const endLine = closed ? j : n - 1
+    const bodyLines = lines.slice(i + 1, closed ? j : n)
+    const body = bodyLines.join("\n")
+    blocks.push({
+      startLine: i,
+      endLine,
+      lang,
+      infoRest: rest,
+      body,
+      closed,
+      isInline: false,
+      prefixText,
+    })
+    i = closed ? j + 1 : n
+  }
+  return blocks
+}
+
+function isEvaluationFencedBlock(block: FencedBlock): boolean {
+  if (EXPLICIT_EVAL_FENCE_LANGS.has(block.lang)) {
+    // Guard: an unclosed mid-line prose mention like "Mentioning ```evaluation in prose" with zero metric lines
+    // must NOT swallow subsequent narrative to EOF.
+    if (
+      !block.closed &&
+      block.prefixText !== undefined &&
+      block.body.trim().length > 0 &&
+      !FENCE_METRIC_LINE_RE.test(block.infoRest) &&
+      !block.body.split("\n").some((ln) => FENCE_METRIC_LINE_RE.test(ln.trim()))
+    ) {
+      return false
+    }
+    return true
+  }
+  if (!GENERIC_EVAL_FENCE_LANGS.has(block.lang)) return false
+  if (FENCE_METRIC_LINE_RE.test(block.infoRest)) return true
+  return block.body
+    .split("\n")
+    .some((ln) => FENCE_METRIC_LINE_RE.test(ln.trim()))
+}
+
+/**
+ * 🛡️ 具備極致容錯性之五維量規區塊解析器 (O(N) 非跨圍欄單一區塊解析、優先鎖定最後一個明確 evaluation 區塊)
  * 兼容: SCORE: 85, **SCORE**: 85/100, 總分: 85, PACING: 18/20, 時間節奏: 18 等格式
  */
-function parseEvaluationBlock(text: string): {
+function parseEvaluationBlock(
+  text: string,
+  fencedBlocks: FencedBlock[]
+): {
   score: number | null
   dimensions: AIReviewDimensions | null
   statusTag: string | null
 } {
-  // 1. 優先精準鎖定包含評分或量規關鍵字的 code block (杜絕抓到一般 markdown 或前置文字圍欄)
-  const blockMatch = text.match(/```(?:evaluation|eval|metrics|score|yaml|text|markdown)?\s*([\s\S]*?(?:SCORE|PACING|ROUTE|DURATION|FATIGUE|TIMING|STATUS|總分|評分|綜合評分)[\s\S]*?)(?:```|$)/i)
-  const targetContent = blockMatch && blockMatch[1].trim().length > 0 ? blockMatch[1] : text
+  // 1. 優先鎖定「最後一個」明確標記 evaluation|eval|metrics|score 的非空圍欄區塊
+  let lockedBlock: FencedBlock | null = null
+  for (let idx = fencedBlocks.length - 1; idx >= 0; idx--) {
+    const blk = fencedBlocks[idx]
+    if (EXPLICIT_EVAL_FENCE_LANGS.has(blk.lang) && blk.body.trim().length > 0) {
+      lockedBlock = blk
+      break
+    }
+  }
+  // 2. 次選：最後一個包含明確評分鍵值行的通用圍欄區塊 (如 ```yaml\n總評分: 86...)
+  if (!lockedBlock) {
+    for (let idx = fencedBlocks.length - 1; idx >= 0; idx--) {
+      const blk = fencedBlocks[idx]
+      if (isEvaluationFencedBlock(blk) && blk.body.trim().length > 0) {
+        lockedBlock = blk
+        break
+      }
+    }
+  }
+
+  const targetContent = lockedBlock ? lockedBlock.body : text
 
   const extractVal = (keyPattern: string, max: number): number | null => {
-    const reg = new RegExp(`(?:\\*\\*)?(?:${keyPattern})(?:\\*\\*)?\\s*[:：=＝]\\s*(-?\\d{1,3})(?:\\s*(?:\\/${max}|分))?`, "i")
-    // 先自鎖定的區塊解析，若區塊內無匹配則 fallback 至全文匹配
-    const match = targetContent.match(reg) || text.match(reg)
+    // 嚴格防止小數（如 4.8 / 45.8）、四位數年份（如 2026）、異分母（4/5）與時間單位（20 分鐘 / 3 days）誤抓；
+    // 同時相容 **SCORE**: 85 與 **SCORE:** 85；且當已鎖定單一圍欄區塊時，絕不回退全文污染
+    const reg = new RegExp(
+      `(?:^|\\n)[ \\t]*(?:[-*•][ \\t]*)?(?:\\*\\*)?(?:${keyPattern})(?:\\*\\*)?[ \\t]*[:：=＝](?:\\*\\*)?[ \\t]*(?:\\*\\*)?(-?\\d{1,3})(?!\\d|\\.\\d)(?:[ \\t]*(?:\\/[ \\t]*${max}(?!\\d)|分(?!鐘)))?(?:\\*\\*)?[ \\t]*(?=$|\\r?\\n|[#(\\[（])`,
+      "i"
+    )
+    const match = targetContent.match(reg)
     if (!match) return null
     const num = parseInt(match[1], 10)
     return isNaN(num) ? null : Math.max(0, Math.min(max, num))
@@ -73,8 +292,8 @@ function parseEvaluationBlock(text: string): {
     score = pacing + route + duration + fatigue + timing
   }
 
-  const statusReg = /(?:STATUS|評估狀態)\s*[:：=＝]\s*([A-Za-z_\u4e00-\u9fa5]+)/i
-  const statusMatch = targetContent.match(statusReg) || text.match(statusReg)
+  const statusReg = /(?:^|\n)[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:STATUS|評估狀態)(?:\*\*)?[ \t]*[:：=＝](?:\*\*)?[ \t]*(?:\*\*)?([A-Za-z_\u4e00-\u9fa5]+)/i
+  const statusMatch = targetContent.match(statusReg)
   const statusTag = statusMatch ? statusMatch[1].toUpperCase() : null
 
   return {
@@ -86,7 +305,7 @@ function parseEvaluationBlock(text: string): {
 
 /**
  * 🤖 從 AI 審核報告文字萃取評分、五維量規、狀態與警訊快覽
- * 具備三階安全降級防線，徹底杜絕「20 分鐘」誤抓為 20 分
+ * 具備三階安全降級防線，徹底杜絕「20 分鐘」與「4.8 顆星」誤抓為評分
  */
 export function extractAIReviewHighlights(
   reviewText: string | undefined | null
@@ -102,19 +321,53 @@ export function extractAIReviewHighlights(
     }
   }
 
-  const normalized = reviewText.replace(/\\n/g, "\n")
-  // 清理機器標籤圍欄 (僅移除帶有 evaluation/eval/metrics/score 標記或包含評分參數的代碼圍欄)
-  let cleanReviewText = normalized
-    .replace(/```(?:evaluation|eval|metrics|score)[\s\S]*?(?:```|$)/gi, "")
-    .replace(/```(?:yaml|text|markdown)?\s*(?:SCORE|PACING)[\s\S]*?(?:```|$)/gi, "")
-    .trim()
-  
-  // 若為無圍欄裸寫機器行，過濾結尾的機器參數行
-  cleanReviewText = cleanReviewText
-    .split("\n")
-    .filter((line) => !/^(?:SCORE|TOTAL_SCORE|PACING|ROUTE|DURATION|FATIGUE|TIMING|STATUS)\s*[:：=＝]/i.test(line.trim()))
-    .join("\n")
-    .trim()
+  const normalized = reviewText.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n")
+  const rawLines = normalized.split(/\r?\n/)
+  const fencedBlocks = scanFencedBlocks(rawLines)
+
+  // 標記並移除評估圍欄區塊（非跨圍欄，完整保留良性 text/markdown 圍欄、行中圍欄前綴與正文）
+  const removedLineIndices = new Set<number>()
+  const protectedLineIndices = new Set<number>()
+  const lineReplacements = new Map<number, string>()
+  for (const blk of fencedBlocks) {
+    if (isEvaluationFencedBlock(blk)) {
+      for (let ln = blk.startLine; ln <= blk.endLine; ln++) {
+        removedLineIndices.add(ln)
+      }
+      const retainedParts: string[] = []
+      if (blk.prefixText && !STRICT_BARE_EVAL_LINE_RE.test(blk.prefixText.trim())) {
+        retainedParts.push(blk.prefixText)
+      }
+      if (blk.suffixText && !STRICT_BARE_EVAL_LINE_RE.test(blk.suffixText.trim())) {
+        retainedParts.push(blk.suffixText)
+      }
+      if (retainedParts.length > 0) {
+        lineReplacements.set(blk.startLine, retainedParts.join(" "))
+      }
+    } else {
+      for (let ln = blk.startLine; ln <= blk.endLine; ln++) {
+        protectedLineIndices.add(ln)
+      }
+    }
+  }
+
+  // 若為無圍欄裸寫機器行，僅過濾右側為純分數或狀態枚舉的機器行（保留英文 - **Pacing**: narrative 正文）
+  const keptLines: string[] = []
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    if (removedLineIndices.has(idx)) {
+      const replacement = lineReplacements.get(idx)
+      if (replacement !== undefined) {
+        keptLines.push(replacement)
+      }
+      continue
+    }
+    const line = rawLines[idx]
+    if (!protectedLineIndices.has(idx) && STRICT_BARE_EVAL_LINE_RE.test(line.trim())) {
+      continue
+    }
+    keptLines.push(line)
+  }
+  const cleanReviewText = keptLines.join("\n").trim()
 
   const lines = cleanReviewText.split("\n").map((l) => l.trim()).filter(Boolean)
 
@@ -142,18 +395,24 @@ export function extractAIReviewHighlights(
     }
   }
 
-  // 2. 第一階防禦：優先解析結構化機器標籤區塊 (雙軌容錯)
-  const parsedBlock = parseEvaluationBlock(normalized)
+  // 2. 第一階防禦：優先解析結構化機器標籤區塊 (非跨圍欄單一區塊鎖定；無圍欄時排除良性非評估代碼塊防污染)
+  const unprotectedText = rawLines
+    .filter((_, idx) => !protectedLineIndices.has(idx))
+    .join("\n")
+  const parsedBlock = parseEvaluationBlock(unprotectedText, fencedBlocks)
   let score: number | null = parsedBlock.score
   const dimensions: AIReviewDimensions | null = parsedBlock.dimensions
 
-  // 3. 第二階防禦：若無機器區塊，採用嚴格關鍵字特徵掃描 (強制排除「分鐘/分車程/秒」)
+  // 3. 第二階防禦：若無機器區塊，採用嚴格關鍵字特徵掃描 (強制排除「分鐘/分車程/秒」、時刻「22:00」、小數「4.8」、四位數年份與非 /100 異分母如 4/5)
   if (score === null) {
     for (const line of lines) {
-      // 必須包含明確的評分語境，且後方絕非「鐘」或時間單位
+      if (score !== null) break
+      // 必須包含明確的評分語境，且數字後方絕非時間單位（分鐘/分車程/minutes/hours/days）、時刻（22:00）、小數點或非 /100 異分母
       if (/(?:評分|綜合評分|總分|得分|score)/i.test(line)) {
-        const scoreMatch = line.match(/(?:評分|綜合評分|總分|得分|score)[^\d]*(\d{1,3})(?:\s*(?:分|\/100))?(?!\s*鐘|\s*秒)/i)
-        if (scoreMatch && !score) {
+        const scoreMatch = line.match(
+          /(?:評分|綜合評分|總分|得分|score)[^\d]*(\d{1,3})(?!\d|\.\d|\s*[:：]\d|\s*分[鐘車路步])(?:\s*(?:分|\/\s*100(?!\d)))?(?!\s*\/|\s*鐘|\s*秒|\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours|day|days)\b)/i
+        )
+        if (scoreMatch) {
           const parsed = parseInt(scoreMatch[1], 10)
           if (parsed >= 0 && parsed <= 100) {
             score = parsed
