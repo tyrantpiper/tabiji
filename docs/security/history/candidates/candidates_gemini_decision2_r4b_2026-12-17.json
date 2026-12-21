@@ -1,0 +1,32 @@
+[
+  {
+    "id": "frontend/lib/itinerary-metrics.ts:non_cross_fence_eval_parser_r4",
+    "file_path": "frontend/lib/itinerary-metrics.ts",
+    "start_line": 35,
+    "end_line": 355,
+    "severity": "high",
+    "trust_boundary": "browser_to_edge",
+    "attack_vector": "cross_fence_metric_corruption_and_narrative_strip",
+    "hypothesis": "Verify after R4b remediation that FENCE_METRIC_LINE_RE and extractVal prevent multi-digit decimal backtracking ('Total: 45.8 USD'), 4-digit integer prefix matches ('2026'), non-evaluation status words ('Status: Confirmed'), bare prose units ('3 days', '20 分鐘'), and alternate denominators ('4/5 stars'), while preserving benign fenced blocks, English narrative bullets, and last explicit evaluation fence priority."
+  },
+  {
+    "id": "backend/services/poi_service.py:photon_fallback_and_cafe_detection_r4",
+    "file_path": "backend/services/poi_service.py",
+    "start_line": 2095,
+    "end_line": 2205,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "photon_chinese_term_regression_and_category_gap",
+    "hypothesis": "Verify after R4b remediation that two-stage keyword-first category matching prevents default food/restaurant category from hijacking explicit Chinese keywords ('咖啡廳', '便利商店', '超市', '百貨公司', '藥店'), preserves specific venue names, and uses the normalized English term in both primary and osm_tag-free fallback retry Photon requests."
+  },
+  {
+    "id": "backend/routers/ai.py:eval_stripper_bare_line_and_toctou_r4",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1495,
+    "end_line": 1690,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "evaluation_parser_bypass_and_narrative_deletion",
+    "hypothesis": "Verify after R4b hardening that _strip_existing_evaluation_block, _EVAL_FENCE_KEY_RE, and _BARE_EVAL_LINE_RE preserve benign fences (including 'Total: 45.8 USD' / 'Status: Confirmed') and English narrative bullets while stripping all forged evaluation blocks (literal \\n, mid-line ```evaluation with lookbehind guard, no-space ```evaluation`x, single-line ~~~ before benign ~~~ fences, TOTAL/Chinese dimension keys) in strict O(N) time."
+  }
+]

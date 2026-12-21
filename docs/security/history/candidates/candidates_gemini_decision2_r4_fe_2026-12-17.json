@@ -1,0 +1,12 @@
+[
+  {
+    "id": "frontend/lib/itinerary-metrics.ts:non_cross_fence_eval_parser_r4",
+    "file_path": "frontend/lib/itinerary-metrics.ts",
+    "start_line": 35,
+    "end_line": 355,
+    "severity": "high",
+    "trust_boundary": "browser_to_edge",
+    "attack_vector": "cross_fence_metric_corruption_and_narrative_strip",
+    "hypothesis": "Verify whether scanFencedBlocks, parseEvaluationBlock, and extractAIReviewHighlights parse fenced blocks in strict O(N) without crossing closing fences into narrative prose, prioritize the last explicit evaluation|eval|metrics|score block, prevent decimal prose ratings (e.g. 4.8) from corrupting total scores, and preserve English narrative bullets like '- **Pacing**: ...' in cleanReviewText."
+  }
+]

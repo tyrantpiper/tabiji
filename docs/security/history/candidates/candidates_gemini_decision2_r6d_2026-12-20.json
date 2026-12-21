@@ -1,0 +1,22 @@
+[
+  {
+    "id": "backend/main.py:r6_mode_any_4layer_gate",
+    "file_path": "backend/main.py",
+    "start_line": 195,
+    "end_line": 340,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "forced_tool_calling_abuse_redos_and_decline_bypass",
+    "hypothesis": "Re-verify after R6b remediation: _DECLINE_ACTION_RE and _FORCE_ADD_DECLINE_OR_HESITATE_RE now cover 不需要/免了/不必/無需/no need/iOS curly apostrophe U+2019/0-24 char bounded gaps/non-add itinerary mutation verbs (修改/改到/移動/update/move/reschedule), _FORCE_ADD_QUESTION_RE blocks unpunctuated composite questions and show-me read queries, and _FORCE_ADD_POSITIVE_ACTION_RE scopes schedule to transitive phrases."
+  },
+  {
+    "id": "backend/services/stream_sanitizer.py:r6_protocol_json_whitelist_and_zero_swallow",
+    "file_path": "backend/services/stream_sanitizer.py",
+    "start_line": 180,
+    "end_line": 295,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "memory_exhaustion_and_protocol_text_swallow",
+    "hypothesis": "Re-verify after R6b remediation: StreamLookaheadSanitizer._try_complete_json now enforces len(s) > _MAX_JSON_ACCUMULATOR_CHARS BEFORE _find_earliest_json_start(s) == -1 early return, guaranteeing bounded memory and zero swallowed text even without an opening '{' or '['."
+  }
+]

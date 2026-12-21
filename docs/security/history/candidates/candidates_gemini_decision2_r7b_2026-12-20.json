@@ -1,0 +1,22 @@
+[
+  {
+    "id": "backend/services/stream_sanitizer.py:r7_indented_fence_holdback_and_protocol_whitelist",
+    "file_path": "backend/services/stream_sanitizer.py",
+    "start_line": 1,
+    "end_line": 380,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "protocol_json_leak_holdback_dos_and_expense_mismatch",
+    "hypothesis": "Verify R7 StreamLookaheadSanitizer fixes: dynamic 72-char partial trigger holdback (_find_partial_trigger_holdback), parent-context allow_name_only whitelist, finite numeric _is_finite_amount check, split closing fence stripping, multi-object parent day inheritance, and bounded _MAX_JSON_ACCUMULATOR_CHARS cannot be abused for memory exhaustion, ReDoS, or text swallowing."
+  },
+  {
+    "id": "backend/routers/trips.py:r7_2a_atomic_lock_update_delete_item",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 3440,
+    "end_line": 3555,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "toctou_private_review_disclosure_and_bola_on_delete_update",
+    "hypothesis": "Verify R7 2A fixes in update_item (is_private True->False) and delete_item (is_private=True): authorization runs before deletion/mutation, and both clear day_ai_reviews via _clear_single_day_ai_review_locked BEFORE mutating itinerary_items inside the same trip_lock(trip_id), eliminating TOCTOU private-review disclosure to concurrent join_trip without deadlock."
+  }
+]

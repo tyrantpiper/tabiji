@@ -1,0 +1,42 @@
+[
+  {
+    "id": "backend/main.py:r6_mode_any_4layer_gate",
+    "file_path": "backend/main.py",
+    "start_line": 195,
+    "end_line": 325,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "forced_tool_calling_abuse_redos_and_decline_bypass",
+    "hypothesis": "Audit _DECLINE_ACTION_RE, _SEARCH_EXPLICIT_ACTION_RE, _FORCE_ADD_* regexes and _should_force_add_itinerary_mode for ReDoS backtracking, bypass via declining/composite factual questions, or accidental forced tool calling when has_image=True."
+  },
+  {
+    "id": "backend/main.py:r6_b2_image_tool_strip_and_sync_summary",
+    "file_path": "backend/main.py",
+    "start_line": 1765,
+    "end_line": 1975,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "multimodal_tool_escalation_and_pii_log_leakage",
+    "hypothesis": "Verify ALL non-REMOVE_ITINERARY image branches in /api/chat strip remove_itinerary_item and verify chat_sync_summary structured JSON logs contain zero PII, user message text, image payloads, or API keys."
+  },
+  {
+    "id": "backend/services/stream_sanitizer.py:r6_protocol_json_whitelist_and_zero_swallow",
+    "file_path": "backend/services/stream_sanitizer.py",
+    "start_line": 15,
+    "end_line": 175,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "regex_redos_memory_exhaustion_and_protocol_spoofing",
+    "hypothesis": "Audit JSON_TRIGGER_RE for ReDoS, _MAX_JSON_ACCUMULATOR_CHARS bounded memory cap, _is_protocol_json strict whitelist rejecting benign JSON without swallowing text, and earliest '{'/'[' decoding."
+  },
+  {
+    "id": "backend/services/memory_service.py:r6_threadsafe_ttl_cache_isolation",
+    "file_path": "backend/services/memory_service.py",
+    "start_line": 20,
+    "end_line": 270,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "cross_tenant_cache_leakage_and_stale_invalidation",
+    "hypothesis": "Audit MemoryService 60s TTL cache for cross-user leakage, locale mixing, Python id() reuse collision via weakref.ref, thread safety, DB error cache poisoning, and try...finally invalidation."
+  }
+]

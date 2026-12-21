@@ -1,0 +1,32 @@
+[
+  {
+    "id": "backend/main.py:r5b_midconf_chat_image_tool_gate",
+    "file_path": "backend/main.py",
+    "start_line": 1655,
+    "end_line": 1735,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "tool_gate_regression_and_privilege_boundary",
+    "hypothesis": "Verify that unclassified_image_upload (img_type is None or img_type_conf_val < 0.70) preserves ADD_ITINERARY_TOOL and EXPENSE_TOOL even when intent_type is CHAT (resolved_tools=[]), while high-confidence unrelated CHAT images (e.g. image_type='other', conf=0.95) do NOT receive hallucinated tools and server-only tools remain stripped from /api/chat."
+  },
+  {
+    "id": "backend/services/model_manager.py:r5b_gemma_tool_config_cleanup",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 1575,
+    "end_line": 1655,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "fallback_tool_drop_and_400_tool_config_mismatch",
+    "hypothesis": "Verify that sanitize_config_for_model preserves caller declarations in Depth=1 flat form for Gemma, strips non-whitelisted/server-only declarations, and clears dangling safe.tool_config whenever safe.tools becomes None so Google API never rejects with 400 INVALID_ARGUMENT."
+  },
+  {
+    "id": "frontend/lib/itinerary-metrics.ts:r5b_tilde_and_unclosed_midline_prose_guard",
+    "file_path": "frontend/lib/itinerary-metrics.ts",
+    "start_line": 35,
+    "end_line": 410,
+    "severity": "high",
+    "trust_boundary": "browser_to_edge",
+    "attack_vector": "cross_fence_metric_corruption_and_narrative_strip",
+    "hypothesis": "Verify after R5b hardening that inline empty tilde prose mentions ('Please avoid ~~~evaluation~~~ tags in prose.') and unclosed mid-line prose mentions ('Mentioning ```evaluation in prose without closing.') never swallow subsequent narrative to EOF, while valid multiline '~~~evaluation ~~~\\nSCORE: 90\\n~~~' and truncated mid-line evaluation blocks with metric lines still parse and strip cleanly."
+  }
+]

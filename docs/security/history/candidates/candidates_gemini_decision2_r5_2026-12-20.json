@@ -1,0 +1,42 @@
+[
+  {
+    "id": "frontend/lib/itinerary-metrics.ts:r5_midline_backtick_bold_stage2_hardening",
+    "file_path": "frontend/lib/itinerary-metrics.ts",
+    "start_line": 35,
+    "end_line": 390,
+    "severity": "high",
+    "trust_boundary": "browser_to_edge",
+    "attack_vector": "cross_fence_metric_corruption_and_narrative_strip",
+    "hypothesis": "Verify after R5 remediation that no-space backtick info strings (```evaluation`x), mid-line ```evaluation openers outside benign fences, colon-inside-bold (- **SCORE:** 86/100), and Stage 2 fallback negative lookaheads ('20 分鐘', '22:00', score=0 preservation) cannot wipe review narrative, leak fence markers, or misparse duration/clock times as itinerary scores, while keeping linear O(N) scanning and benign fence integrity."
+  },
+  {
+    "id": "backend/routers/ai.py:r5_tilde_inline_and_bold_colon_hardening",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1495,
+    "end_line": 1680,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "evaluation_parser_bypass_and_narrative_deletion",
+    "hypothesis": "Verify after R5 remediation that single-line tilde eval fences (~~~STATUS: CRITICAL~~~) followed by narrative and a later ~~~ fence containing eval keys never swallow narrative prose, while multiline ~~~evaluation ~~~ blocks still strip cleanly and colon-inside-bold bare lines (- **SCORE:** 85/100) are stripped without affecting narrative bullets (- **Pacing:** Smooth...)."
+  },
+  {
+    "id": "backend/routers/trips.py:r5_join_trip_2a_canonical_key_and_uid_norm",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 1435,
+    "end_line": 1595,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "cross_temporal_private_review_disclosure",
+    "hypothesis": "Verify after R5 remediation that non-canonical leading-zero day_ai_reviews keys (e.g. '01') cannot bypass atomic per-day RPC deletion to leak solo private reviews upon non-owner join_trip, and that uppercase JWT user_id values are normalized to lowercase before calling patch_trip_day_data_atomic while public response strictly omits created_by."
+  },
+  {
+    "id": "backend/main.py:r5_1a_preference_cues_and_midconf_chat_image_tools",
+    "file_path": "backend/main.py",
+    "start_line": 265,
+    "end_line": 325,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "regex_redos_and_tool_gate_regression",
+    "hypothesis": "Verify after R5 remediation that _EXPLICIT_PREFERENCE_CUE_RE remains strictly linear O(N) with zero ReDoS risk on adversarial 500-char input, triggers accurately on explicit dietary/pace cues without false positives on ordinary queries, and that mid-low confidence attached image tool preservation never leaks tools to high-confidence unrelated CHAT images."
+  }
+]

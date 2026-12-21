@@ -1,0 +1,22 @@
+[
+  {
+    "id": "backend/routers/trips.py:r7_2a_atomic_lock_update_delete_item",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 3460,
+    "end_line": 3588,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "toctou_private_review_disclosure_and_bola_on_delete_update",
+    "hypothesis": "Re-verify after R7c remediation: update_item unconditionally enters trip_lock(item_row['itinerary_id']), re-checks membership and live is_private inside the lock (eliminating the half-locked else-branch TOCTOU BOLA and res.data disclosure), Fail-Closed aborts with HTTP 503 if _clear_single_day_ai_review_locked fails before updating, and delete_item enforces the identical locked recheck + Fail-Closed 503 invariant."
+  },
+  {
+    "id": "backend/services/stream_sanitizer.py:r7_protocol_whitelist_and_holdback",
+    "file_path": "backend/services/stream_sanitizer.py",
+    "start_line": 18,
+    "end_line": 165,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "regex_redos_and_protocol_json_whitelist_bypass",
+    "hypothesis": "Re-verify after R7c remediation: _is_finite_amount catches OverflowError on huge ints and checks len(val) > 64 before comma-stripping; _is_protocol_json narrows parent context to _ITINERARY_PARENT_CTX_KEYS with non-None/non-blank validation and gates string items on has_parent_itinerary_ctx; _PARTIAL_TRIGGER_HOLDBACK_CHARS is 80 covering worst-case JSON_TRIGGER_RE prefix."
+  }
+]

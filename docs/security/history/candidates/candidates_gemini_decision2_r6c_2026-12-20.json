@@ -1,0 +1,42 @@
+[
+  {
+    "id": "backend/routers/trips.py:r6_2a_single_day_and_join_failclosed_clear",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 1525,
+    "end_line": 1625,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "cross_temporal_private_review_disclosure_and_lock_race",
+    "hypothesis": "Audit _clear_trip_day_ai_reviews_on_join: verify Fail-Closed behavior when itinerary_items privacy query fails or returns non-list (only skipping clear when data is an explicit empty list []), canonical INT4 day key check, and trip_lock serialization."
+  },
+  {
+    "id": "backend/routers/trips.py:r6_async_delete_and_update_item_bola",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 3440,
+    "end_line": 3530,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "bola_authorization_before_deletion_and_private_declassify_leak",
+    "hypothesis": "Audit async delete_item and update_item declassify hook: verify Authorization-Before-Deletion (non-member 403, non-owner private 403), run_in_threadpool DB offload, and single-day review clearing on private delete/declassify."
+  },
+  {
+    "id": "frontend/lib/ai-import-handoff.ts:r6_session_storage_handoff_boundary",
+    "file_path": "frontend/lib/ai-import-handoff.ts",
+    "start_line": 1,
+    "end_line": 65,
+    "severity": "medium",
+    "trust_boundary": "browser_to_edge",
+    "attack_vector": "storage_dos_replay_and_private_mode_crash",
+    "hypothesis": "Audit ai-import-handoff.ts sessionStorage handoff for size cap (MAX_PENDING_AI_IMPORT_CHARS), TTL expiry, single-consume atomic removal, and Safari Private Browsing SecurityError/QuotaExceededError resilience."
+  },
+  {
+    "id": "backend/routers/ai.py:r6_b1_time_sort_and_b3_zero_pii_calibrate",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1665,
+    "end_line": 1755,
+    "severity": "low",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "pii_log_leakage_and_score_coercion",
+    "hypothesis": "Audit _calibrate_day_review_scores structured emit_decision_fallback_log emissions for zero PII/itinerary content leakage and safe score/confidence clamping."
+  }
+]

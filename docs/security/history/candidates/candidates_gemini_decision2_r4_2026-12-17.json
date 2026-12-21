@@ -1,0 +1,52 @@
+[
+  {
+    "id": "backend/routers/ai.py:eval_stripper_bare_line_and_toctou_r4",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1495,
+    "end_line": 1685,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "evaluation_parser_bypass_and_narrative_deletion",
+    "hypothesis": "Verify whether _strip_existing_evaluation_block and _BARE_EVAL_LINE_RE properly preserve English narrative bullets (such as '- **Pacing**: ...'), eliminate all 8 forged evaluation fence bypasses (literal \\n, mid-line ```evaluation, backtick info string, single-line ~~~, TOTAL and Chinese dimension keys) without polynomial regex backtracking, and enforce the _MAX_DECISION_REVIEW_ITEMS / _MAX_DECISION_SUMMARY_CHARS bounds in _calibrate_day_review_scores."
+  },
+  {
+    "id": "backend/routers/trips.py:join_trip_atomic_review_clear_2a",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 1438,
+    "end_line": 1575,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "cross_temporal_private_review_disclosure",
+    "hypothesis": "Verify whether join_trip and _clear_trip_day_ai_reviews_on_join atomically clear existing shared day_ai_reviews (via patch_trip_day_data_atomic RPC and safe RMW fallback including optional legacy column) whenever a non-owner newly joins, avoid clearing when the owner rejoins or an existing member retries, and strictly omit created_by from the HTTP response payload."
+  },
+  {
+    "id": "backend/services/model_manager.py:gemma_caller_tool_preservation_r4",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 1575,
+    "end_line": 1615,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "fallback_tool_drop_and_schema_depth_violation",
+    "hypothesis": "Verify whether sanitize_config_for_model for Gemma models preserves caller-specified client declarations (add_itinerary_item, add_expense, remove_itinerary_item) by translating them through _GEMMA_FLAT_DECL_BY_NAME while enforcing Depth=1 flat schemas, stripping unsupported grounding/server-only tools, and keeping tool-disabled intents at tools=None."
+  },
+  {
+    "id": "backend/services/poi_service.py:photon_fallback_and_cafe_detection_r4",
+    "file_path": "backend/services/poi_service.py",
+    "start_line": 2095,
+    "end_line": 2160,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "photon_chinese_term_regression_and_category_gap",
+    "hypothesis": "Verify whether execute_resilient_nearby_search Photon fallback properly maps generic Chinese category terms (including '便利商店', '超市', '百貨公司', '藥店', '咖啡廳') to English search terms with accurate osm_tag values (shop:convenience, shop:supermarket, shop:department_store) without breaking specific venue keyword queries."
+  },
+  {
+    "id": "backend/utils/ai_config.py:decision_model_env_validation_r4",
+    "file_path": "backend/utils/ai_config.py",
+    "start_line": 15,
+    "end_line": 55,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "model_identifier_injection_and_routing_mismatch",
+    "hypothesis": "Verify whether startup DECISION_MODEL, get_decision_model(), and is_decision_model_source() reject malformed, oversized, whitespace, control-character, or path-traversal model strings via _VALID_DECISION_MODEL_RE while allowing valid runtime overrides to satisfy stage2a_decided checks."
+  }
+]

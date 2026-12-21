@@ -1,0 +1,32 @@
+[
+  {
+    "id": "backend/services/memory_service.py:r6_threadsafe_ttl_cache_isolation",
+    "file_path": "backend/services/memory_service.py",
+    "start_line": 195,
+    "end_line": 315,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "cross_tenant_cache_leakage_and_stale_invalidation",
+    "hypothesis": "Re-verify after R6 remediation: get_preferences_context checks norm_uid after stripping whitespace, snapshots read_epoch via _get_user_epoch_locked(norm_uid) under _PREF_CACHE_LOCK before run_in_threadpool DB query (incremented atomically by invalidate_user_cache), refuses to cache non-list or soft-error responses, verifies sb_ref() is supabase, and extract_preferences calls invalidate_user_cache in try...finally."
+  },
+  {
+    "id": "backend/main.py:r6_mode_any_4layer_gate",
+    "file_path": "backend/main.py",
+    "start_line": 195,
+    "end_line": 325,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "forced_tool_calling_abuse_redos_and_decline_bypass",
+    "hypothesis": "Audit _DECLINE_ACTION_RE, _SEARCH_EXPLICIT_ACTION_RE, _FORCE_ADD_* regexes and _should_force_add_itinerary_mode for ReDoS backtracking, bypass via declining/composite factual questions, or accidental forced tool calling when has_image=True."
+  },
+  {
+    "id": "backend/services/stream_sanitizer.py:r6_protocol_json_whitelist_and_zero_swallow",
+    "file_path": "backend/services/stream_sanitizer.py",
+    "start_line": 180,
+    "end_line": 295,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "memory_exhaustion_and_protocol_text_swallow",
+    "hypothesis": "Audit StreamLookaheadSanitizer._try_complete_json and flush() for bounded accumulator (_MAX_JSON_ACCUMULATOR_CHARS), earliest '{'/'[' decoding, _is_protocol_json whitelist enforcement, and zero text swallowing on non-protocol or malformed JSON."
+  }
+]

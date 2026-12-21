@@ -1,0 +1,12 @@
+[
+  {
+    "id": "backend/services/memory_service.py:r6_threadsafe_ttl_cache_isolation",
+    "file_path": "backend/services/memory_service.py",
+    "start_line": 20,
+    "end_line": 270,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "cross_tenant_cache_leakage_and_stale_invalidation",
+    "hypothesis": "Audit MemoryService 60s TTL cache for cross-user leakage, locale mixing, Python id() reuse collision via weakref.ref, thread safety, TOCTOU stale writeback after invalidation, DB error cache poisoning, and try...finally invalidation."
+  }
+]

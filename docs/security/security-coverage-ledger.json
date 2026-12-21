@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-15T17:29:00Z",
+  "last_audit_date": "2026-12-20T15:38:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 539,
-    "audited_targets": 539,
+    "total_targets": 575,
+    "audited_targets": 575,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 288,
-    "dismissed_hypotheses": 198
+    "remediated_vulnerabilities": 297,
+    "dismissed_hypotheses": 225
   },
   "targets": [
     {
@@ -7124,6 +7124,567 @@
       "validator_details": "Bounded _extract_ascii_global_topic to 500 chars with linear non-backtracking Latin/ASCII token extraction blocking CJK, Thai, emoji, and control chars across all three _compose_global_query inputs (global_dest, topic_text, global_terms), aligned dest_re negative lookarounds with [A-Za-z0-9_\\u00C0-\\u024F] Latin-Extended word boundaries, and deduplicated repeated destination occurrences across all 4 (in_topic, in_terms) combinations.",
       "remediated_at": "2026-12-15T17:29:00Z",
       "resolution": "Verified by agy.exe --sandbox runner.py R3+R4 (CONFIRMED in_terms dedupe & diacritic boundary -> fixed -> re-verified DISMISSED), backend/tests/test_five_clouds_waves_0_to_3_sentinel.py, and docs/security/history/patches/patch_candidate_five_clouds_waves_0_to_3_2026-12-15.diff"
+    },
+    {
+      "id": "backend/services/decision_client.py:d2_retry_clamp_and_circuit_isolation",
+      "target_type": "backend_ai_decision_client",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "timeout_retry_and_numeric_boundary",
+        "circuit_breaker_isolation",
+        "auth_error_propagation"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R2): clamp_unit_prob/clamp_finite_float reject None/bool/NaN/Inf, _disable_speakeasy_retries handles both RetryConfig in-place and UNSET replacement, never calls record_model_error, and propagates confirmed key auth failures via DecisionCallResult.",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R2 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/utils/deps.py:get_optional_verified_user_local_jwt_boundary",
+      "target_type": "backend_auth_dependency",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "authentication_bypass",
+        "x_user_id_spoofing",
+        "jwt_json_nesting_dos",
+        "external_auth_network_blocking"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R2): reads Authorization Bearer only (never X-User-ID), enforces O(n) RFC 7515 Compact JWS and 32-level JSON nesting guard, runs local HS256 memory verification only (zero supabase.auth.get_user calls), and degrades silently to None on invalid/external tokens.",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R2 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/services/memory_service.py:dual_xml_sanitization_and_pii_log_boundary",
+      "target_type": "backend_memory_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "prompt_boundary_escape",
+        "fallback_json_type_confusion",
+        "memory_cap_bypass",
+        "pii_uuid_logging"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R2) + defense-in-depth tightening: dual XML sanitization on message/ai_response/read-path, strict isinstance/allowlist validation on fallback JSON and read categories, <=5 write / <=20 read / <=120-char caps, SHA-256 masked uid logging, and type-only error logging.",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R2 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/services/geocode_service.py:d2_country_lru_cache_and_prompt_boundary",
+      "target_type": "backend_geocode_service",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "shared_cache_poisoning",
+        "unbounded_cache_growth",
+        "prompt_boundary_escape"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R1): auth_failed and transient/timeout errors never write negative cache entries, _COUNTRY_DETECT_CACHE is bounded at 512 LRU entries and cleared in __reset_geocode_runtime_state_for_testing(), and inputs are sanitized via _sanitize_xml_boundary_text(max_len=160).",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R1 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/services/intent_router.py:multimodal_and_three_state_decision_routing",
+      "target_type": "backend_intent_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "spoofed_tag_bypass",
+        "three_state_coercion",
+        "disallowed_image_mime",
+        "multimodal_tool_drop"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R2): multimodal inputs still pass eval_text through _strip_spoofed_trip_context_tags(_extract_clean_user_text), missing Decision 2 keys remain strictly None, MIME allowlist restricts to 6 raster types, and empty-text images bypass CHAT short-circuit with Fail-Open fallback.",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R2 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/main.py:multimodal_chat_and_stream_memory_isolation",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "image_validation_ordering",
+        "corrupt_image_isolation",
+        "system_instruction_privilege_boundary",
+        "background_task_gating"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R1): /api/chat validates MIME allowlist, base64, and MAX_IMAGE_SIZE (400) before Decision 2, excludes corrupt bytes from Decision 2, isolates memory_context to user message (never system_instruction), and gates background extraction strictly on has_explicit_preference is True.",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R1 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/main.py:stream_chat_memory_and_background_task_boundary",
+      "target_type": "backend_stream_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "system_instruction_privilege_boundary",
+        "pii_uuid_logging",
+        "stream_timeout_isolation"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R2): stream_chat_generator fetches preferences concurrently within 0.8s asyncio.wait_for, appends strictly to user message (never system_instruction), masks uid in logs via _mask_user_id_for_log, and binds conditional preference extraction to StreamingResponse BackgroundTasks.",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R2 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/routers/ai.py:day_review_rule1_privacy_and_score_calibration",
+      "target_type": "backend_ai_review_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "private_item_disclosure",
+        "bola",
+        "private_item_oracle",
+        "prompt_boundary_escape",
+        "score_tampering"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R2): Rule-1 Fail-Closed privacy gate keeps is_private items solely for verified solo owners (0 other trip_members), filters before empty-day response (zero Private Item Oracle), selects only existing production columns, sanitizes XML boundaries, and deterministically overwrites trailing evaluation block.",
+      "audited_at": "2026-12-17T08:52:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R2 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/services/intent_router.py:multimodal_fallback_and_stage2b_image_guard",
+      "target_type": "backend_intent_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "auth_failed_bypass",
+        "non_image_tool_leak",
+        "multimodal_fallback_redos"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R3): auth_failed short-circuit strictly precedes P3-3a Fail-Open branches, has_image validates non-empty bytes/bytearray, _extract_clean_user_text evaluates once via walrus operator (max_len=500) with <=30-char greeting/praise guard, and Stage 2b CHAT promotion applies strictly to image-bearing turns.",
+      "audited_at": "2026-12-17T09:50:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R3 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/main.py:unclassified_image_tool_gate_and_poi_keyword_alignment",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "image_400_validation_bypass",
+        "server_only_tool_leak",
+        "text_only_factual_tool_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R3): 400 size/MIME/base64 checks run before build_decision_thumbnail_sync, corrupt payloads zero out validated_image_data/decision_img_bytes before routing, unclassified_image_upload flows through _SERVER_ONLY_TOOL_NAMES stripping, and text-only factual SEARCH still unloads tools cleanly.",
+      "audited_at": "2026-12-17T09:50:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R3 (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/routers/ai.py:decision_thumbnail_sync_boundary",
+      "target_type": "backend_image_sanitizer",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "exif_orientation",
+        "alpha_transparency_composite",
+        "extreme_aspect_ratio_zero_dim",
+        "decompression_bomb_and_unidentified_image"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified by agy.exe --sandbox (R3b): build_decision_thumbnail_sync runs exif_transpose, composites RGBA/LA/PA/RGBa/P-transparency onto white, clamps max_standard/max_tall_short/max_tall_long and output dimensions to >=1px, bounds tall screenshots/receipts (aspect > 2.0) to <=512x1024, and maps DecompressionBombError to HTTP 400 and UnidentifiedImageError to ValueError.",
+      "audited_at": "2026-12-17T09:50:00Z",
+      "resolution": "Verified safe by agy.exe --sandbox runner.py R3b (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "backend/routers/ai.py:eval_fence_stripper_redos_and_tamper_boundary",
+      "target_type": "backend_ai_review_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "cross_fence_narrative_deletion",
+        "regex_redos",
+        "commonmark_45_fence_tampering",
+        "unclosed_fence_eval_swallowing"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Replaced cross-fence regex with O(N) single-pass CommonMark 4.5 fence state machine; agy.exe --sandbox confirmed info-string, inline backtick, indented-closing, tilde-info, and unclosed-fence edge cases across R3c/R3e/R3f, all patched and re-verified DISMISSED in R3g (0.00ms on 100KB adversarial fences).",
+      "remediated_at": "2026-12-17T09:50:00Z",
+      "resolution": "Verified remediated by agy.exe --sandbox runner.py R3g (DISMISSED) and backend/tests/test_gemini_decision2_upgrade_sentinel.py"
+    },
+    {
+      "id": "frontend/lib/itinerary-metrics.ts:non_cross_fence_eval_parser_r4",
+      "target_type": "frontend_itinerary_metrics_parser",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "cross_fence_metric_corruption",
+        "multidigit_decimal_backtracking",
+        "bare_prose_unit_misparsing",
+        "english_narrative_bullet_deletion"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "R4 agy.exe --sandbox CONFIRMED decimal backtracking (Total: 45.8 USD), Status: Confirmed generic-fence hijack, and bare prose unit/denominator misparsing (3 days, 20 分鐘, 4/5 stars); remediated with O(N) non-cross-fence scanner, last explicit eval block lock, (?!\\d|\\.\\d) lookahead, denominator/unit boundary guards, and unprotected bare-text fallback. Re-verified DISMISSED (worktree_verified=true) in R4b.",
+      "remediated_at": "2026-12-20T06:53:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R4b DISMISSED and frontend/__tests__/itinerary-dashboard-metrics.test.ts)"
+    },
+    {
+      "id": "backend/services/poi_service.py:photon_fallback_and_cafe_detection_r4",
+      "target_type": "backend_poi_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "photon_chinese_term_regression",
+        "retry_query_normalization_bypass",
+        "default_category_keyword_hijack",
+        "missing_supermarket_department_store_cafe"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "R4 agy.exe --sandbox CONFIRMED osm_tag-free Photon retry reverting to raw Chinese clean_kw / underscored department_store and default food/restaurant category hijacking explicit Chinese keywords; remediated with two-stage keyword-first category_rules matching and normalized term in both primary and retry requests. Re-verified DISMISSED in R4b.",
+      "remediated_at": "2026-12-20T06:53:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R4b DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/routers/ai.py:eval_stripper_bare_line_and_toctou_r4",
+      "target_type": "backend_ai_review_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "english_narrative_bullet_deletion",
+        "forged_eval_fence_8_pocs",
+        "summary_tpm_bound",
+        "solo_private_review_toctou"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe in R4b (worktree_verified=true): tightened _BARE_EVAL_LINE_RE to pure 0-100/0-20 scores or HEALTHY|WARNING|CRITICAL at EOL, handled literal \\n, mid-line eval fences outside benign fences with (?<!`)(?<!~), backtick info strings, single-line ~~~ before benign ~~~ fences, TOTAL/Chinese dimension keys, 30-item/4000-char Decision 2 cap, and trip_lock solo re-check.",
+      "audited_at": "2026-12-20T06:53:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R4b DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/routers/trips.py:join_trip_atomic_review_clear_2a",
+      "target_type": "backend_trip_membership_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "cross_temporal_private_review_disclosure",
+        "created_by_uuid_leakage",
+        "concurrent_content_rmw_overwrite",
+        "pg_42703_legacy_column_guard"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R4): join_trip omits created_by from HTTP response, triggers atomic _clear_trip_day_ai_reviews_on_join only when member_inserted and is_non_owner, reuses deployed patch_trip_day_data_atomic RPC under trip_lock with RMW fallback, and updates legacy day_ai_reviews column only when present in fetched row.",
+      "audited_at": "2026-12-20T06:48:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R4 DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/services/model_manager.py:gemma_caller_tool_preservation_r4",
+      "target_type": "backend_model_manager",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "fallback_tool_drop",
+        "gemma_schema_depth_violation",
+        "grounding_tool_leakage"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R4): sanitize_config_for_model Gemma branch maps actual caller declaration names in safe.tools through _GEMMA_FLAT_DECL_BY_NAME with deduplication, preserving force_expense_tool / force_itinerary_tool / unclassified_image_upload at Depth=1 while stripping unsupported grounding/server-only tools and keeping tool-disabled intents at None.",
+      "audited_at": "2026-12-20T06:48:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R4 DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/utils/ai_config.py:decision_model_env_validation_r4",
+      "target_type": "backend_ai_config",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "model_identifier_injection",
+        "path_traversal_env_override",
+        "stage2a_source_drift"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R4): _VALID_DECISION_MODEL_RE strictly enforces 1-64 ASCII model identifiers on both startup DECISION_MODEL and runtime get_decision_model(), rejecting whitespace, control chars, URL chars, and traversal sequences; is_decision_model_source() dynamically aligns stage2a_decided with active runtime overrides.",
+      "audited_at": "2026-12-20T06:48:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R4 DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "frontend/lib/itinerary-metrics.ts:r5_midline_backtick_bold_stage2_hardening",
+      "target_type": "frontend_metrics_parser",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "no_space_backtick_info_narrative_wipe",
+        "midline_eval_fence_leakage",
+        "stage2_minute_clock_backtracking",
+        "colon_inside_bold_parse_failure",
+        "inline_tilde_and_unclosed_midline_prose_swallow"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R5 + R5b, worktree_verified=true): aligned no-space backtick info string handling with backend, added O(N) mid-line eval opener parsing outside benign fences with unclosed prose-mention guard and inline empty tilde guard, added colon-inside-bold support, and closed Stage 2 minute/clock-time backtracking and falsy-zero overwrite.",
+      "audited_at": "2026-12-20T07:32:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R5/R5b DISMISSED and frontend/__tests__/itinerary-dashboard-metrics.test.ts)"
+    },
+    {
+      "id": "backend/routers/ai.py:r5_tilde_inline_and_bold_colon_hardening",
+      "target_type": "backend_ai_review_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "single_line_tilde_narrative_wipe_before_eval_tilde",
+        "colon_inside_bold_bare_metric_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R5): single-line tilde eval fences are stripped in Step 1 before multiline scanning while preserving multiline tilde openers (~~~evaluation ~~~), and symmetric bold markers strip colon-inside-bold bare scores (- **SCORE:** 85/100) while preserving narrative bullets (- **Pacing:** Smooth...).",
+      "audited_at": "2026-12-20T07:27:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R5 DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/routers/trips.py:r5_join_trip_2a_canonical_key_and_uid_norm",
+      "target_type": "backend_trip_membership_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "leading_zero_day_key_rpc_bypass",
+        "uppercase_uuid_rpc_membership_mismatch",
+        "created_by_uuid_leakage"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R5): _clear_trip_day_ai_reviews_on_join enforces canonical non-negative INT4 day keys (rejecting leading zeros like '01' so locked RMW clears the entire map) and normalizes p_user_id to lowercase before calling patch_trip_day_data_atomic while public response omits created_by.",
+      "audited_at": "2026-12-20T07:27:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R5 DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:r5b_midconf_chat_image_tool_gate",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "regex_redos_preference_cue_fallback",
+        "midconf_chat_image_tool_drop",
+        "highconf_unrelated_image_tool_leak",
+        "bool_confidence_coercion"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R5 preference regex + R5b tool gate): _EXPLICIT_PREFERENCE_CUE_RE is strictly linear O(N) on [:500] with expanded ZH/EN cues; unclassified_image_upload retains ADD_ITINERARY_TOOL and EXPENSE_TOOL even on CHAT intent while high-confidence unrelated CHAT images (other >=0.70) stay tool-free and bool confidence values are rejected.",
+      "audited_at": "2026-12-20T07:32:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R5/R5b DISMISSED and backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/services/model_manager.py:r5b_gemma_tool_config_cleanup",
+      "target_type": "backend_model_manager",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "dangling_tool_config_on_empty_tools",
+        "partial_tool_strip_dangling_allowed_function_names",
+        "grounding_only_retrieval_config_preservation",
+        "caller_config_in_place_mutation"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "R5b Sentinel CONFIRMED partial tool stripping and grounding-only tools could leave dangling allowed_function_names or function_calling_config causing 400 INVALID_ARGUMENT; remediated in Section 3b with immutable allowed_function_names pruning/dropping while preserving retrieval_config and callable tools, then re-verified DISMISSED in R5c.",
+      "remediated_at": "2026-12-20T07:35:00Z",
+      "audited_at": "2026-12-20T07:35:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (R5b CONFIRMED -> patched -> R5c DISMISSED and locked in backend/tests/test_gemini_decision2_upgrade_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:r6_mode_any_4layer_gate",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "forced_tool_calling_abuse",
+        "regex_redos",
+        "decline_and_ios_apostrophe_bypass",
+        "composite_question_text_evaporation",
+        "non_add_mutation_collision"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "R6b Sentinel CONFIRMED decline/gap asymmetry (iOS curly apostrophe U+2019, 不需要/免了/no need), bare schedule noun + non-add mutation verbs, and unpunctuated composite factual questions; remediated with synchronized bounded 0-24 gap O(N) patterns, transitive schedule scoping, and read-query blocking, then re-verified DISMISSED in R6d.",
+      "remediated_at": "2026-12-20T14:40:00Z",
+      "audited_at": "2026-12-20T14:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (R6b CONFIRMED -> patched -> R6d DISMISSED and locked in backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:r6_b2_image_tool_strip_and_sync_summary",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "multimodal_remove_tool_escalation",
+        "sync_telemetry_pii_leakage",
+        "api_key_log_exposure"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R6a): every non-REMOVE_ITINERARY image branch strips remove_itinerary_item (strict whitelists for receipt/screenshot/unclassified and exclusion set on fallback), and chat_sync_summary logs strictly bounded non-PII operational metadata with allow_nan=False.",
+      "audited_at": "2026-12-20T14:26:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R6a DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/services/stream_sanitizer.py:r6_protocol_json_whitelist_and_zero_swallow",
+      "target_type": "backend_stream_sanitizer",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "unbounded_json_accumulator_memory_exhaustion",
+        "protocol_json_whitelist_spoofing",
+        "non_protocol_text_swallow",
+        "flush_decode_data_loss"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "R6b Sentinel CONFIRMED _MAX_JSON_ACCUMULATOR_CHARS check executed after start_idx == -1 early return, allowing unbounded accumulation when in_json=True without '{'/'['; remediated by moving length cap before _find_earliest_json_start while preserving zero-swallow flush, then re-verified DISMISSED in R6d.",
+      "remediated_at": "2026-12-20T14:40:00Z",
+      "audited_at": "2026-12-20T14:40:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (R6b CONFIRMED -> patched -> R6d DISMISSED and locked in backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/services/memory_service.py:r6_threadsafe_ttl_cache_isolation",
+      "target_type": "backend_memory_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "cross_tenant_cache_leakage",
+        "toctou_stale_writeback_after_invalidation",
+        "soft_error_negative_cache_poisoning",
+        "whitespace_uid_asymmetry",
+        "python_id_reuse_aliasing"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "R6_mem Sentinel CONFIRMED TOCTOU stale writeback race, soft-error/non-list negative-cache poisoning, and whitespace-only user_id asymmetry; remediated with bounded per-user invalidation epochs (_PREF_USER_EPOCHS), typed soft-error/list guards, and early norm_uid check alongside weakref(supabase) + threading.Lock, then re-verified DISMISSED in R6b.",
+      "remediated_at": "2026-12-20T14:34:00Z",
+      "audited_at": "2026-12-20T14:34:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (R6_mem CONFIRMED -> patched -> R6b DISMISSED and locked in backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/routers/trips.py:r6_2a_single_day_and_join_failclosed_clear",
+      "target_type": "backend_trip_membership_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "fail_open_private_query_bypass",
+        "leading_zero_day_key_rpc_bypass",
+        "trip_lock_serialization_race"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R6c): _clear_trip_day_ai_reviews_on_join defaults should_clear=True (Fail-Closed), skipping clear ONLY when itinerary_items(is_private=True) explicitly returns an empty list [], serialized inside trip_lock with canonical INT4 key validation.",
+      "audited_at": "2026-12-20T14:37:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R6c DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/routers/trips.py:r6_async_delete_and_update_item_bola",
+      "target_type": "backend_trip_item_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "bola_authorization_before_deletion",
+        "private_item_declassify_review_leak",
+        "sync_db_event_loop_blocking"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R6c): async delete_item enforces Authorization-Before-Deletion (member + owner private checks before delete), offloads all sync Supabase calls via run_in_threadpool, and both delete_item (private) and update_item (is_private True->False) atomically clear that day's day_ai_reviews under trip_lock.",
+      "audited_at": "2026-12-20T14:37:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R6c DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "frontend/lib/ai-import-handoff.ts:r6_session_storage_handoff_boundary",
+      "target_type": "frontend_client_handoff",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "session_storage_dos_unbounded_payload",
+        "stale_import_replay_after_ttl",
+        "safari_private_mode_security_error"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R6c): enforces 100k char cap, 60s TTL expiry, single-consume atomic removeItem prior to parsing, SSR typeof window guards, and full try/catch isolation for Safari Private Mode SecurityError/QuotaExceededError.",
+      "audited_at": "2026-12-20T14:37:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R6c DISMISSED and frontend/__tests__/batch-poi-and-import-handoff-sentinel.test.tsx)"
+    },
+    {
+      "id": "backend/routers/ai.py:r6_b1_time_sort_and_b3_zero_pii_calibrate",
+      "target_type": "backend_ai_review_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "telemetry_pii_and_key_leakage",
+        "score_and_confidence_coercion"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R6c): _calibrate_day_review_scores gates auth_failed logs, emits only whitelisted dimension keys and exception class names to emit_decision_fallback_log with zero itinerary/PII/key data, and clamps all scores/confidences strictly to [0,20]/[0,100]/[0,1].",
+      "audited_at": "2026-12-20T14:37:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R6c DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/main.py:r7_b2_receipt_itinerary_and_decline_gates",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "multimodal_tool_escalation_on_receipt_itinerary",
+        "colloquial_decline_and_invisible_char_bypass"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R7): force_expense_tool now includes ITINERARY mounting strictly [ADD_ITINERARY_TOOL, EXPENSE_TOOL] with zero remove_itinerary_item across all non-REMOVE_ITINERARY image branches, has_image blocks mode=ANY, and _should_retain_search_itinerary_tools strips invisible chars before linear O(N) colloquial decline matching.",
+      "audited_at": "2026-12-20T15:38:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R7 DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/routers/trips.py:r7_2a_join_soft_error_failclosed",
+      "target_type": "backend_trip_join_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "cross_temporal_private_review_soft_error_failopen",
+        "non_reentrant_lock_deadlock_on_review_clear"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R7): _clear_trip_day_ai_reviews_on_join enforces Fail-Closed clearing for any truthy non-mock priv_res.error, _clear_single_day_ai_review_locked executes safely inside caller-held trip_lock without re-acquiring, and RPC failure falls back cleanly to locked RMW clearing.",
+      "audited_at": "2026-12-20T15:38:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R7 DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/services/stream_sanitizer.py:r7_fence_strip_and_bounded_flush",
+      "target_type": "backend_stream_sanitizer",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "memory_exhaustion_unbounded_accumulator",
+        "split_closing_fence_text_swallow",
+        "multi_object_flush_day_drop"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (R7c): _MAX_JSON_ACCUMULATOR_CHARS precedes bracket scan, split closing fences strip cleanly without swallowing prose, non-protocol/unclosed JSON flushes verbatim, and multi-object flush preserves parent day without mutating caller dicts.",
+      "audited_at": "2026-12-20T15:38:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R7c DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/routers/trips.py:r7_2a_atomic_lock_update_delete_item",
+      "target_type": "backend_trip_item_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "toctou_private_review_disclosure",
+        "half_locked_update_item_bola_and_res_data_leak",
+        "fail_open_review_clear_exception_swallow"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "CONFIRMED in R7b & R7c (fail-open exception swallow on review clear + half-locked else-branch TOCTOU BOLA/res.data disclosure in update_item + pre-lock delete_item), remediated by unconditionally acquiring trip_lock(tid) in both update_item and delete_item with locked membership/is_private re-check and Fail-Closed HTTP 503 abort before mutating/deleting, then re-verified DISMISSED by agy.exe --sandbox in R7d.",
+      "remediated_at": "2026-12-20T15:38:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R7d DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
+    },
+    {
+      "id": "backend/services/stream_sanitizer.py:r7_protocol_whitelist_and_holdback",
+      "target_type": "backend_stream_sanitizer",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "regex_redos_trigger_and_fence",
+        "int_overflow_error_dos_in_amount_check",
+        "prose_json_items_whitelist_swallow"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-17_gemini_decision2.md",
+      "validator_details": "CONFIRMED in R7c (math.isfinite OverflowError on 400-digit ints, unbounded comma string pre-strip, ungated string-list items & generic parent keys swallowing prose JSON, and 72<73 worst-case holdback), remediated with OverflowError catch + 64-char pre-check + dedicated _ITINERARY_PARENT_CTX_KEYS + gated string items + 80-char holdback, then re-verified DISMISSED by agy.exe --sandbox in R7d.",
+      "remediated_at": "2026-12-20T15:38:00Z",
+      "resolution": "docs/security/history/patches/patch_candidate_gemini_decision2_2026-12-17.diff (verified by R7d DISMISSED and backend/tests/test_batch_itinerary_and_prelaunch_guards_sentinel.py)"
     }
   ],
   "known_design_intents": {

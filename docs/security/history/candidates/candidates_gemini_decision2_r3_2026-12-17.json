@@ -1,0 +1,42 @@
+[
+  {
+    "id": "backend/services/intent_router.py:multimodal_fallback_and_stage2b_image_guard",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 890,
+    "end_line": 985,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "multimodal_fallback_bypass_and_auth_fail_isolation",
+    "hypothesis": "Verify whether the updated P3-3a image Fail-Open branches in classify_chat_intent_with_meta (short greeting image timeout and Stage 2b CHAT promotion) could bypass confirmed auth_failed short-circuit, leak tools on non-image messages, or cause ReDoS via repeated _extract_clean_user_text calls."
+  },
+  {
+    "id": "backend/main.py:unclassified_image_tool_gate_and_poi_keyword_alignment",
+    "file_path": "backend/main.py",
+    "start_line": 1445,
+    "end_line": 1615,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "multimodal_thumbnail_dos_and_tool_escalation",
+    "hypothesis": "Verify whether build_decision_thumbnail_sync or unclassified_image_upload in /api/chat could allow oversized/corrupt images to bypass 400 validation, expose server-only tools (_SERVER_ONLY_TOOL_NAMES) to the client, or leak tools on text-only factual SEARCH queries."
+  },
+  {
+    "id": "backend/routers/ai.py:decision_thumbnail_sync_boundary",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 230,
+    "end_line": 295,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "image_processing_dos_and_alpha_handling",
+    "hypothesis": "Verify whether build_decision_thumbnail_sync properly handles EXIF orientation, RGBA/LA/PA/P transparency, zero/non-positive dimensions, extreme aspect ratios, UnidentifiedImageError, and DecompressionBombError."
+  },
+  {
+    "id": "backend/routers/ai.py:eval_fence_stripper_redos_and_tamper_boundary",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1495,
+    "end_line": 1595,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "regex_redos_and_evaluation_block_tampering",
+    "hypothesis": "Verify whether the O(N) line-by-line CommonMark 4.5 fence parser _strip_existing_evaluation_block avoids catastrophic backtracking (ReDoS), preserves legitimate non-evaluation fenced blocks and narrative sections across multiple fences, and strips forged evaluation blocks (3+/4+ backticks, tildes, inline backtick spans, indented/unclosed fences, bulleted SCORE lines) before deterministic overwrite."
+  }
+]

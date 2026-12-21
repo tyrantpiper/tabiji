@@ -1,0 +1,32 @@
+[
+  {
+    "id": "backend/routers/trips.py:r7_2a_atomic_lock_update_delete_item",
+    "file_path": "backend/routers/trips.py",
+    "start_line": 3460,
+    "end_line": 3592,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "toctou_private_review_disclosure_and_bola_on_delete_update",
+    "hypothesis": "Re-verify after R7b remediation: update_item (whenever item_row.is_private or request.is_private is not None) and delete_item (after lookup) re-verify member + private visibility inside trip_lock(tid), clear day_ai_reviews via _clear_single_day_ai_review_locked Fail-Closed (aborting with HTTP 503 on error before mutating/deleting), and never execute an unguarded DELETE when lookup finds no row."
+  },
+  {
+    "id": "backend/services/stream_sanitizer.py:r7_protocol_whitelist_and_holdback",
+    "file_path": "backend/services/stream_sanitizer.py",
+    "start_line": 18,
+    "end_line": 141,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "regex_redos_and_protocol_json_whitelist_bypass",
+    "hypothesis": "Verify R7 StreamLookaheadSanitizer helpers: JSON_TRIGGER_RE and _CLOSING_FENCE_RE/_PENDING_FENCE_PREFIX_RE are strictly linear O(N) with zero ReDoS, _is_finite_amount rejects bool/NaN/Inf/long strings, _is_protocol_json parent-context allow_name_only does not match non-protocol prose JSON, and _find_partial_trigger_holdback is strictly bounded to 72 chars."
+  },
+  {
+    "id": "backend/services/stream_sanitizer.py:r7_fence_strip_and_bounded_flush",
+    "file_path": "backend/services/stream_sanitizer.py",
+    "start_line": 225,
+    "end_line": 380,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "memory_exhaustion_and_protocol_text_swallow",
+    "hypothesis": "Verify R7 StreamLookaheadSanitizer completion & flush: _MAX_JSON_ACCUMULATOR_CHARS is enforced before _find_earliest_json_start, split closing markdown fences are stripped without swallowing normal text, non-protocol or unclosed JSON is returned verbatim, and multi-object flush propagates parent day without mutating caller dicts or crashing on malformed items."
+  }
+]

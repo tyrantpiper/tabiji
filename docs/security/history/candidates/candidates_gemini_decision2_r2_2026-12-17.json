@@ -1,0 +1,62 @@
+[
+  {
+    "id": "backend/services/decision_client.py:d2_retry_clamp_and_circuit_isolation",
+    "file_path": "backend/services/decision_client.py",
+    "start_line": 1,
+    "end_line": 160,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "timeout_retry_and_numeric_boundary",
+    "hypothesis": "Verify whether call_decision or clamp_unit_prob allows bool/NaN/Infinity coercion, fails to disable Speakeasy retry backoff across RetryConfig and UNSET states, pollutes generative model circuit breakers, or swallows confirmed key authentication failures."
+  },
+  {
+    "id": "backend/utils/deps.py:get_optional_verified_user_local_jwt_boundary",
+    "file_path": "backend/utils/deps.py",
+    "start_line": 375,
+    "end_line": 465,
+    "severity": "high",
+    "trust_boundary": "public_to_authenticated",
+    "attack_vector": "authentication_bypass_and_jwt_validation",
+    "hypothesis": "Verify whether get_optional_verified_user could accept unverified X-User-ID headers, trigger external synchronous supabase.auth.get_user network calls, bypass O(n) JSON nesting depth limits, or raise unhandled exceptions that disrupt /api/chat/stream."
+  },
+  {
+    "id": "backend/services/memory_service.py:dual_xml_sanitization_and_pii_log_boundary",
+    "file_path": "backend/services/memory_service.py",
+    "start_line": 1,
+    "end_line": 205,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "prompt_boundary_escape_and_pii_logging",
+    "hypothesis": "Verify whether user messages, AI responses, or stored user_preferences rows can escape XML boundary delimiters, crash on non-dict fallback JSON items, bypass item/length caps, or emit raw user UUIDs into application logs."
+  },
+  {
+    "id": "backend/services/intent_router.py:multimodal_and_three_state_decision_routing",
+    "file_path": "backend/services/intent_router.py",
+    "start_line": 380,
+    "end_line": 770,
+    "severity": "medium",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "multimodal_routing_bypass_and_state_coercion",
+    "hypothesis": "Verify whether multimodal image inputs or missing Decision 2 answer keys can bypass spoofed-tag sanitization, coerce missing keys to False instead of None, accept disallowed MIME types, or drop tools on empty-text image fallback."
+  },
+  {
+    "id": "backend/routers/ai.py:day_review_rule1_privacy_and_score_calibration",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1535,
+    "end_line": 1795,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "private_item_disclosure_and_bola",
+    "hypothesis": "Verify whether POST /api/ai/trips/{trip_id}/days/{day}/ai-review could leak owner is_private itinerary items into shared day_ai_reviews when trip_members has other members or fails, reveal hidden items via Private Item Oracle, select non-existent DB columns, or allow prompt boundary escape in place_name/notes."
+  },
+  {
+    "id": "backend/main.py:stream_chat_memory_and_background_task_boundary",
+    "file_path": "backend/main.py",
+    "start_line": 2065,
+    "end_line": 2125,
+    "severity": "high",
+    "trust_boundary": "authenticated_to_internal",
+    "attack_vector": "privilege_boundary_and_timeout_isolation",
+    "hypothesis": "Verify whether stream_chat_generator injects user preferences into system_instruction instead of user message, leaks raw UUID in logs, or lets a slow preference DB lookup block the stream past 0.8s."
+  }
+]
