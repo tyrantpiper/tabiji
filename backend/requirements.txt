@@ -6,7 +6,7 @@ httpx
 supabase
 google-genai>=3.7.0
 python-dotenv
-rapidfuzz>=3.14.7
+rapidfuzz>=4.0.1
 slowapi>=0.1.10
 aiofiles>=25.1.0
 cryptography>=51.0.1
