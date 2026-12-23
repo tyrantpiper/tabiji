@@ -1,0 +1,353 @@
+[
+  {
+    "id": "backend/routers/travel_data.py:holidays_endpoint_validation_and_rate_limit",
+    "file_path": "backend/routers/travel_data.py",
+    "start_line": 1,
+    "end_line": 348,
+    "severity": "high",
+    "attack_vector": "input_validation_and_rate_limit_bypass",
+    "hypothesis": "GET /api/travel-data/holidays/{year}/{country_spec} accepts malformed year/subdiv/path traversal inputs, causes 500 errors, leaks PII in logs, or lacks public IP rate limiting and cache headers."
+  },
+  {
+    "id": "cloudflare/holidays-static/worker.js:edge_fallback_cache_cors_path_guard",
+    "file_path": "cloudflare/holidays-static/worker.js",
+    "start_line": 1,
+    "end_line": 243,
+    "severity": "high",
+    "attack_vector": "cache_poisoning_cors_and_path_traversal",
+    "hypothesis": "Fallback Worker caches transient 5xx as 200 supported=false, allows path traversal or arbitrary CORS reflection with credentials, fails to set Cache-Control/nosniff headers on env.ASSETS.fetch responses, or leaks bodies on aborted/HEAD requests."
+  },
+  {
+    "id": "backend/services/holiday_service.py:validation_and_bounded_lru_cache",
+    "file_path": "backend/services/holiday_service.py",
+    "start_line": 255,
+    "end_line": 485,
+    "severity": "high",
+    "attack_vector": "dos_and_input_validation",
+    "hypothesis": "Unbounded LRU cache eviction via unsupported country/subdiv lookups, unhandled exceptions in holidays.country_holidays(), or unsafe country_spec parsing."
+  },
+  {
+    "id": "backend/services/holiday_service.py:context_formatter_bounds_and_xml_guard",
+    "file_path": "backend/services/holiday_service.py",
+    "start_line": 945,
+    "end_line": 1394,
+    "severity": "high",
+    "attack_vector": "dos_bounds_and_prompt_injection",
+    "hypothesis": "Holiday context builders for chat and single-day review allow unbounded loops over user-supplied itinerary payloads (daily_locations, activities, total_days), overflow on large day_num or inf/huge keys, or inject unsanitized XML/system-context delimiters into LLM prompts."
+  },
+  {
+    "id": "backend/main.py:format_itinerary_context_holiday_and_boundary_guard",
+    "file_path": "backend/main.py",
+    "start_line": 1090,
+    "end_line": 1430,
+    "severity": "high",
+    "attack_vector": "prompt_injection_and_malformed_payload_crash",
+    "hypothesis": "format_itinerary_context() crashes on malformed itinerary payloads (None/bool/huge ints/non-dict entries/non-str holiday_block), leaks [PRIVATE] memo lines, or allows system prompt boundary injection via ASCII/fullwidth delimiters, memo split-rejoin, or client_timezone."
+  },
+  {
+    "id": "backend/routers/ai.py:day_review_step1_and_auth_holiday_guard",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1665,
+    "end_line": 1985,
+    "severity": "high",
+    "attack_vector": "bola_side_channel_and_step1_injection",
+    "hypothesis": "Day review Step 1 holiday calibration leaks private owner POI coordinates in shared trips (violating Rule-1 private isolation), breaks day=0 guard or 2-arg mock compatibility, crashes on huge/malformed content JSON, or injects unsanitized/empty XML boundary content into Step 1 LLM input."
+  },
+  {
+    "id": "backend/routers/ai.py:day_review_step2_prompt_and_rule1_toctou",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1960,
+    "end_line": 2115,
+    "severity": "high",
+    "attack_vector": "step2_prompt_injection_and_rule1_toctou",
+    "hypothesis": "Day review Step 2 prompt injects unsanitized or empty <day_calendar_context> tags, lacks prompt-injection defense covering <day_calendar_context>, or compromises Rule-1 private item TOCTOU lock/write boundary."
+  },
+  {
+    "id": ".github/workflows/deploy-holidays-static.yml:ci_cd_secret_and_injection_guard",
+    "file_path": ".github/workflows/deploy-holidays-static.yml",
+    "start_line": 1,
+    "end_line": 70,
+    "severity": "high",
+    "attack_vector": "ci_cd_least_privilege_and_secret_leakage",
+    "hypothesis": "Workflow requests excessive permissions, leaks CLOUDFLARE_API_TOKEN/ACCOUNT_ID in logs, is vulnerable to script injection, or fails destructively when secrets are absent."
+  },
+  {
+    "id": ".gitignore:static_dist_and_teamwork_hygiene",
+    "file_path": ".gitignore",
+    "start_line": 1,
+    "end_line": 111,
+    "severity": "medium",
+    "attack_vector": "build_artifact_and_secret_exclusion",
+    "hypothesis": "Adding cloudflare/holidays-static/dist/ broke existing .env, .agents/teamwork/, or secret ignore rules in .gitignore."
+  },
+  {
+    "id": "cloudflare/holidays-static/wrangler.jsonc:edge_static_route_isolation",
+    "file_path": "cloudflare/holidays-static/wrangler.jsonc",
+    "start_line": 1,
+    "end_line": 22,
+    "severity": "medium",
+    "attack_vector": "edge_route_hijack_and_public_dev_exposure",
+    "hypothesis": "Wrangler config exposes workers.dev/preview URLs, routes overly broad paths that hijack main app/API traffic, or forces run_worker_first burning free CPU/request quota."
+  },
+  {
+    "id": "backend/scripts/generate_static_holidays.py:path_traversal_and_sw_isolation",
+    "file_path": "backend/scripts/generate_static_holidays.py",
+    "start_line": 1,
+    "end_line": 133,
+    "severity": "high",
+    "attack_vector": "filesystem_write_safety_and_header_injection",
+    "hypothesis": "Static holiday generator allows path traversal outside target dist directory, writes into frontend/public/ bloating Serwist precache, or emits unsafe _headers directives."
+  },
+  {
+    "id": "backend/requirements.txt:holidays_dependency_pinning",
+    "file_path": "backend/requirements.txt",
+    "start_line": 1,
+    "end_line": 29,
+    "severity": "medium",
+    "attack_vector": "supply_chain_and_version_compatibility",
+    "hypothesis": "Adding holidays>=0.111 introduces unpinned/non-existent versions, conflicting dependencies, or breaks existing backend requirements."
+  },
+  {
+    "id": "backend/services/holiday_service.py:constants_zh_map_and_text_helpers",
+    "file_path": "backend/services/holiday_service.py",
+    "start_line": 1,
+    "end_line": 255,
+    "severity": "medium",
+    "attack_vector": "input_sanitization_and_bounded_state",
+    "hypothesis": "Module-level cache reset, holiday text helpers, or translation maps contain unbounded mutable state, ReDoS patterns, or unsafe text concatenation."
+  },
+  {
+    "id": "backend/services/holiday_service.py:geo_anchors_and_flight_filter",
+    "file_path": "backend/services/holiday_service.py",
+    "start_line": 485,
+    "end_line": 745,
+    "severity": "high",
+    "attack_vector": "redos_and_untrusted_input_parsing",
+    "hypothesis": "Coordinate parser, Haversine anchors, regex text matcher, or DEFAULT_FLIGHTS placeholder filter suffer from ReDoS, NaN/Inf/OverflowError crashes, or untrusted non-string type errors."
+  },
+  {
+    "id": "backend/services/holiday_service.py:text_iata_and_flight_extraction",
+    "file_path": "backend/services/holiday_service.py",
+    "start_line": 745,
+    "end_line": 950,
+    "severity": "medium",
+    "attack_vector": "redos_and_malformed_flight_payload",
+    "hypothesis": "infer_country_from_text, infer_country_from_iata, is_default_placeholder_flight, and extract_valid_arrival_airport crash on malformed/oversized inputs or misclassify default placeholder flights."
+  },
+  {
+    "id": "backend/routers/ai.py:day_review_score_questions_injection",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 1410,
+    "end_line": 1475,
+    "severity": "medium",
+    "attack_vector": "llm_rubric_prompt_injection",
+    "hypothesis": "_DAY_REVIEW_SCORE_QUESTIONS omits <day_calendar_context> prompt-injection defense in one or more of the 5 scoring dimensions."
+  },
+  {
+    "id": "frontend/lib/stores/holidayStore.ts:offline_fetch_credential_and_idb_safety",
+    "file_path": "frontend/lib/stores/holidayStore.ts",
+    "start_line": 1,
+    "end_line": 254,
+    "severity": "high",
+    "attack_vector": "credential_leak_and_storage_resilience",
+    "hypothesis": "holidayStore sends Authorization/cookies on public holiday fetches, leaks guest bootstrap sessions, crashes in Safari private mode IDB, leaks singleflight promises on L2 IDB hit, fails to bound years/timeouts, or misaligns TTL for unsupported countries."
+  },
+  {
+    "id": "frontend/lib/country-resolver.ts:geo_bbox_and_anchors_part1",
+    "file_path": "frontend/lib/country-resolver.ts",
+    "start_line": 1,
+    "end_line": 240,
+    "severity": "medium",
+    "attack_vector": "geo_misclassification_and_malformed_coords",
+    "hypothesis": "Country resolver coordinate bounding boxes or city anchors crash on NaN/Infinity/string/boolean coords or fall back to Tokyo default."
+  },
+  {
+    "id": "frontend/lib/country-resolver.ts:text_iata_flight_resolver_part2",
+    "file_path": "frontend/lib/country-resolver.ts",
+    "start_line": 241,
+    "end_line": 509,
+    "severity": "medium",
+    "attack_vector": "redos_and_default_flight_leakage",
+    "hypothesis": "Text/IATA/flight country resolution suffers from ReDoS on long titles, fails to filter DEFAULT_FLIGHTS placeholder, or leaks Tokyo fallback."
+  },
+  {
+    "id": "frontend/lib/getLeanItinerary.ts:llm_payload_pii_stripping_and_flight_filter",
+    "file_path": "frontend/lib/getLeanItinerary.ts",
+    "start_line": 1,
+    "end_line": 434,
+    "severity": "high",
+    "attack_vector": "pii_leakage_to_llm_and_malformed_trip",
+    "hypothesis": "getLeanItinerary leaks sensitive flight fields (pnr, seat, terminal) or private coordinates into LLM context, drops real configured TPE->NRT flights, or crashes/coerces on malformed coords."
+  },
+  {
+    "id": "frontend/lib/hooks/useTripHolidays.ts:hook_bounds_and_react_purity",
+    "file_path": "frontend/lib/hooks/useTripHolidays.ts",
+    "start_line": 1,
+    "end_line": 125,
+    "severity": "medium",
+    "attack_vector": "unbounded_fetch_and_tokyo_fallback",
+    "hypothesis": "useTripHolidays triggers out-of-range year fetches, accepts Tokyo fallback locations, or introduces React Compiler / infinite-effect hazards."
+  },
+  {
+    "id": "frontend/lib/i18n/timeline.ts:i18n_xss_and_locale_parity",
+    "file_path": "frontend/lib/i18n/timeline.ts",
+    "start_line": 1,
+    "end_line": 138,
+    "severity": "low",
+    "attack_vector": "xss_and_missing_locale_keys",
+    "hypothesis": "New holiday translation keys contain unsafe HTML/script strings or break en/zh key parity."
+  },
+  {
+    "id": "frontend/lib/itinerary-types.ts:type_contract_safety",
+    "file_path": "frontend/lib/itinerary-types.ts",
+    "start_line": 1,
+    "end_line": 303,
+    "severity": "low",
+    "attack_vector": "type_contract_regression",
+    "hypothesis": "Adding flight_info?: unknown to Trip weakens type safety or breaks existing Trip interface contracts."
+  },
+  {
+    "id": "frontend/components/itinerary/CalendarRangeSheet.tsx:holiday_fetch_bounds_part1",
+    "file_path": "frontend/components/itinerary/CalendarRangeSheet.tsx",
+    "start_line": 1,
+    "end_line": 230,
+    "severity": "medium",
+    "attack_vector": "out_of_range_fetch_and_compiler_purity",
+    "hypothesis": "CalendarRangeSheet fetches holiday years outside [2020, 2035] burning edge quota or introduces React Compiler bailouts/effect loops."
+  },
+  {
+    "id": "frontend/components/itinerary/CalendarRangeSheet.tsx:holiday_render_xss_part2",
+    "file_path": "frontend/components/itinerary/CalendarRangeSheet.tsx",
+    "start_line": 231,
+    "end_line": 484,
+    "severity": "medium",
+    "attack_vector": "xss_and_ui_overflow",
+    "hypothesis": "CalendarRangeSheet renders holiday names unsafely (dangerouslySetInnerHTML) or lacks overflow/truncation guards for long holiday names."
+  },
+  {
+    "id": "frontend/components/itinerary/ItineraryHeader.tsx:holiday_badge_a11y_and_xss",
+    "file_path": "frontend/components/itinerary/ItineraryHeader.tsx",
+    "start_line": 1,
+    "end_line": 273,
+    "severity": "low",
+    "attack_vector": "xss_and_a11y_regression",
+    "hypothesis": "ItineraryHeader renders holiday indicators unsafely, omits accessible aria-label, or breaks React Compiler purity."
+  },
+  {
+    "id": "frontend/components/itinerary/TripMasterOverview.tsx:holiday_pill_isolation",
+    "file_path": "frontend/components/itinerary/TripMasterOverview.tsx",
+    "start_line": 1,
+    "end_line": 431,
+    "severity": "medium",
+    "attack_vector": "tokyo_default_leak_and_xss",
+    "hypothesis": "TripMasterOverview passes resolveDayLocation() Tokyo defaults into holiday rendering or renders holiday pills without truncation/XSS safety."
+  },
+  {
+    "id": "frontend/components/itinerary/AiGrillMeWizard.tsx:calendar_country_wiring",
+    "file_path": "frontend/components/itinerary/AiGrillMeWizard.tsx",
+    "start_line": 1,
+    "end_line": 654,
+    "severity": "low",
+    "attack_vector": "country_injection_and_state_regression",
+    "hypothesis": "AiGrillMeWizard passes untrusted/unvalidated countryCode to CalendarRangeSheet or regresses existing date selection state."
+  },
+  {
+    "id": "frontend/components/itinerary/TripDialogs.tsx:calendar_country_wiring",
+    "file_path": "frontend/components/itinerary/TripDialogs.tsx",
+    "start_line": 1,
+    "end_line": 1220,
+    "severity": "low",
+    "attack_vector": "country_injection_and_state_regression",
+    "hypothesis": "CreateTripModal passes unvalidated countryCode to CalendarRangeSheet or regresses trip creation modal behavior."
+  },
+  {
+    "id": "frontend/components/views/itinerary-view.tsx:holiday_banner_and_trip_switch_guard",
+    "file_path": "frontend/components/views/itinerary-view.tsx",
+    "start_line": 630,
+    "end_line": 2250,
+    "severity": "medium",
+    "attack_vector": "stale_trip_holiday_leak_and_xss",
+    "hypothesis": "ItineraryView displays stale previous-trip holidays during trip switching, passes Tokyo fallback, or renders unescaped holiday text."
+  },
+  {
+    "id": "frontend/components/chat-widget.tsx:daily_locations_chat_context_wiring",
+    "file_path": "frontend/components/chat-widget.tsx",
+    "start_line": 205,
+    "end_line": 260,
+    "severity": "low",
+    "attack_vector": "pii_leakage_to_chat_payload",
+    "hypothesis": "Passing daily_locations to getLeanItinerary inside ChatWidget leaks private user data or breaks existing chat context construction."
+  },
+  {
+    "id": "backend/tests/conftest.py:holiday_singleton_isolation",
+    "file_path": "backend/tests/conftest.py",
+    "start_line": 145,
+    "end_line": 188,
+    "severity": "medium",
+    "attack_vector": "cross_test_state_pollution",
+    "hypothesis": "conftest.py fails to reset holiday_service singleton cache before and after yield, enabling cross-test state contamination."
+  },
+  {
+    "id": "backend/tests/test_holiday_service.py:test_hygiene_and_no_live_network",
+    "file_path": "backend/tests/test_holiday_service.py",
+    "start_line": 1,
+    "end_line": 334,
+    "severity": "low",
+    "attack_vector": "test_secret_leak_and_live_network",
+    "hypothesis": "test_holiday_service.py embeds real secrets/PII, makes live external network requests, or omits negative security assertions."
+  },
+  {
+    "id": "backend/tests/test_holiday_ai_context.py:ai_context_tests_part1",
+    "file_path": "backend/tests/test_holiday_ai_context.py",
+    "start_line": 1,
+    "end_line": 450,
+    "severity": "medium",
+    "attack_vector": "test_secret_leak_and_benign_control",
+    "hypothesis": "test_holiday_ai_context.py part 1 embeds real or Secret-Scanning-triggering API keys/secrets/PII, hits live endpoints, or lacks benign control coverage."
+  },
+  {
+    "id": "backend/tests/test_holiday_ai_context.py:adversarial_tests_part2",
+    "file_path": "backend/tests/test_holiday_ai_context.py",
+    "start_line": 451,
+    "end_line": 944,
+    "severity": "low",
+    "attack_vector": "test_secret_leak_and_benign_control",
+    "hypothesis": "test_holiday_ai_context.py part 2 embeds real credentials/PII, hits live endpoints, or uses weakened assertions."
+  },
+  {
+    "id": "frontend/__tests__/country-resolver.test.ts:test_hygiene_and_coverage",
+    "file_path": "frontend/__tests__/country-resolver.test.ts",
+    "start_line": 1,
+    "end_line": 265,
+    "severity": "low",
+    "attack_vector": "test_secret_leak_and_coverage_gap",
+    "hypothesis": "country-resolver.test.ts contains real PII/secrets or omits DEFAULT_FLIGHTS and misclassification security regression checks."
+  },
+  {
+    "id": "frontend/__tests__/holidayStore.test.ts:test_hygiene_and_credential_checks",
+    "file_path": "frontend/__tests__/holidayStore.test.ts",
+    "start_line": 1,
+    "end_line": 449,
+    "severity": "medium",
+    "attack_vector": "test_secret_leak_and_credential_guard",
+    "hypothesis": "holidayStore.test.ts contains real tokens/secrets, triggers CodeQL URL substring alerts, or fails to verify credentials:omit and zero Authorization header."
+  },
+  {
+    "id": "frontend/__tests__/holidays-static-worker.test.ts:worker_security_test_hygiene",
+    "file_path": "frontend/__tests__/holidays-static-worker.test.ts",
+    "start_line": 1,
+    "end_line": 228,
+    "severity": "low",
+    "attack_vector": "test_secret_leak_and_worker_guard",
+    "hypothesis": "holidays-static-worker.test.ts contains real secrets or fails to verify 5xx no-store, path traversal 400, CORS allowlist, and 499 abort handling."
+  },
+  {
+    "id": "frontend/__tests__/holiday-ui-components.test.tsx:ui_rtl_test_hygiene",
+    "file_path": "frontend/__tests__/holiday-ui-components.test.tsx",
+    "start_line": 1,
+    "end_line": 354,
+    "severity": "low",
+    "attack_vector": "test_secret_leak_and_ui_safety",
+    "hypothesis": "holiday-ui-components.test.tsx embeds real credentials/PII or hits real network endpoints during UI component tests."
+  }
+]

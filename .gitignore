@@ -35,6 +35,8 @@ node_modules/
 out/
 build/
 dist/
+cloudflare/holidays-static/dist/
+cloudflare/holidays-static/.wrangler/
 .vercel/
 supabase/.temp/
 frontend/public/sw.js.map

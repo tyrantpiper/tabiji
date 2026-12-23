@@ -14,8 +14,14 @@ import re
 import time
 import logging
 import urllib.parse
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 import httpx
+from services.holiday_service import (
+    MAX_HOLIDAY_YEAR,
+    MIN_HOLIDAY_YEAR,
+    get_public_holidays,
+    parse_country_spec,
+)
 from utils.limiter import limiter, get_public_ip_rate_limit_key
 
 logger = logging.getLogger("ryan-travel-api")
@@ -306,4 +312,37 @@ async def search_airports(
         logger.warning(f"[TP] Autocomplete search failed for '{query}': {e}")
 
     return {"query": query, "airports": []}
+
+
+@router.get("/holidays/{year}/{country_spec}")
+@limiter.limit("120/minute", key_func=get_public_ip_rate_limit_key)
+async def get_holidays(
+    request: Request,
+    response: Response,
+    year: str,
+    country_spec: str,
+    subdiv: str | None = Query(None, max_length=16, description="Optional subdivision code (e.g. SCT, ENG)"),
+):
+    """
+    Public holiday calendar endpoint (zero external network, backed by python-holidays).
+    Compatible with both `/holidays/2026/JP.json` and `/holidays/2026/JP?subdiv=...`.
+    """
+    clean_year = year.strip()
+    if year != clean_year or not clean_year.isascii() or not clean_year.isdigit() or len(clean_year) != 4:
+        raise HTTPException(400, f"Invalid year (expected {MIN_HOLIDAY_YEAR}-{MAX_HOLIDAY_YEAR})")
+    year_int = int(clean_year)
+    if year_int < MIN_HOLIDAY_YEAR or year_int > MAX_HOLIDAY_YEAR:
+        raise HTTPException(400, f"Year out of range ({MIN_HOLIDAY_YEAR}-{MAX_HOLIDAY_YEAR})")
+
+    try:
+        country, resolved_subdiv = parse_country_spec(country_spec, subdiv_param=subdiv)
+    except ValueError:
+        raise HTTPException(400, "Invalid country specification")
+
+    payload = get_public_holidays(year_int, country, resolved_subdiv)
+    max_age = 2592000 if payload.get("supported") else 86400
+    response.headers["Cache-Control"] = f"public, max-age={max_age}, s-maxage={max_age}"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Holiday-Source"] = "fastapi-python-holidays"
+    return payload
 

@@ -1091,6 +1091,67 @@ def root_status():
 
 # --- AI 聊天機器人 (Ryan) ---
 
+_CTX_INVISIBLE_CHARS_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u180b-\u180e"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\ufe00-\ufe0f"
+    r"\uffa0\U000e0000-\U000e01ef]"
+)
+_CTX_SYSTEM_DELIMITER_RE = re.compile(
+    r"(?:[-—–_=]{1,16}\s{0,8})?(?:END\s+OF\s+)?SYSTEM\s+CONTEXT(?:\s{0,8}[:\-—–_=]{1,16})?",
+    re.IGNORECASE,
+)
+_CTX_END_DELIMITER_RE = re.compile(
+    r"(?:[-—–_=]{1,16}\s{0,8})?END\s+OF\s+SYSTEM\s+CONTEXT(?:\s{0,8}[:\-—–_=]{1,16})?",
+    re.IGNORECASE,
+)
+_CTX_DELIM_FOLD_TABLE = str.maketrans(
+    {
+        **{chr(0xFF21 + i): chr(0x41 + i) for i in range(26)},
+        **{chr(0xFF41 + i): chr(0x61 + i) for i in range(26)},
+        "\uff0d": "-",
+        "\uff1d": "=",
+        "\uff3f": "_",
+        "\uff1a": ":",
+        "\u3000": " ",
+        "\uff3b": "[",
+        "\uff3d": "]",
+    }
+)
+
+
+def _safe_ctx_str(val: Any, default: str = "") -> str:
+    """Convert arbitrary values to str without raising ValueError on huge ints (>4300 digits)."""
+    if val is None:
+        return default
+    if isinstance(val, str):
+        return val
+    try:
+        return str(val)
+    except (ValueError, TypeError):
+        return default
+
+
+def _replace_ctx_pattern(text: str, pattern: re.Pattern) -> str:
+    folded = text.translate(_CTX_DELIM_FOLD_TABLE)
+    matches = list(pattern.finditer(folded))
+    if not matches:
+        return text
+    parts: List[str] = []
+    last_end = 0
+    for m in matches:
+        parts.append(text[last_end:m.start()])
+        parts.append("[filtered-boundary]")
+        last_end = m.end()
+    parts.append(text[last_end:])
+    return "".join(parts)
+
+
+def _neutralize_context_delimiters(text: str) -> str:
+    """Single-pass linear O(n) neutralization of ASCII and fullwidth system-context delimiters."""
+    cleaned = _CTX_INVISIBLE_CHARS_RE.sub("", text[:65536])
+    return _replace_ctx_pattern(cleaned, _CTX_SYSTEM_DELIMITER_RE)
+
+
 # [NEW] v3.5: 行程上下文格式化函數 (v3.9: 整合 Temporal Service 確定性進度標記)
 def format_itinerary_context(
     itinerary: Optional[dict],
@@ -1108,29 +1169,127 @@ def format_itinerary_context(
         calculate_temporal_itinerary_context,
         format_temporal_header
     )
+    from utils.helpers import MAX_TRIP_DAYS
 
-    is_en = bool(locale and str(locale).strip().lower().startswith("en"))
+    def _sanitize_ctx_text(val: Any, default: str = "", single_line: bool = False) -> str:
+        if val is None:
+            return default
+        text = _neutralize_context_delimiters(_safe_ctx_str(val, default=default))
+        if single_line:
+            text = text.replace("\r", " ").replace("\n", " ")
+        return text
+
+    def _coerce_day_int(val: Any) -> Optional[int]:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, int):
+            return val if 1 <= val <= MAX_TRIP_DAYS else None
+        if isinstance(val, str):
+            s = val.strip()
+            if s.isascii() and s.isdigit() and len(s) <= 4:
+                n = int(s)
+                return n if 1 <= n <= MAX_TRIP_DAYS else None
+        return None
+
+    safe_locale = _safe_ctx_str(locale, default="zh").strip()[:32] or "zh"
+    is_en = safe_locale.lower().startswith("en")
+    safe_itinerary = itinerary if isinstance(itinerary, dict) else None
+    safe_client_time = client_time[:64] if isinstance(client_time, str) else None
+
+    safe_client_timezone: Optional[str] = None
+    if isinstance(client_timezone, str):
+        cleaned_tz = _CTX_INVISIBLE_CHARS_RE.sub("", client_timezone[:128]).strip()
+        if (
+            cleaned_tz
+            and "\r" not in cleaned_tz
+            and "\n" not in cleaned_tz
+            and not _CTX_SYSTEM_DELIMITER_RE.search(cleaned_tz.translate(_CTX_DELIM_FOLD_TABLE))
+        ):
+            safe_client_timezone = cleaned_tz
+
+    safe_focused_day_arg = _coerce_day_int(focused_day)
+
+    total_days = 0
+    clean_days: List[Dict[str, Any]] = []
+    temporal_itinerary: Optional[Dict[str, Any]] = None
+    if safe_itinerary:
+        raw_days = safe_itinerary.get("days")
+        if isinstance(raw_days, list):
+            for day_entry in raw_days[:MAX_TRIP_DAYS]:
+                if not isinstance(day_entry, dict):
+                    continue
+                raw_items = day_entry.get("items")
+                clean_items = (
+                    [it for it in raw_items[:200] if isinstance(it, dict)]
+                    if isinstance(raw_items, list)
+                    else []
+                )
+                clean_days.append({**day_entry, "items": clean_items})
+
+        raw_total_days = safe_itinerary.get("total_days", 0)
+        if raw_total_days is not None and not isinstance(raw_total_days, bool):
+            try:
+                parsed_td = int(raw_total_days)
+                if parsed_td < 0:
+                    total_days = min(MAX_TRIP_DAYS, len(clean_days))
+                else:
+                    total_days = min(MAX_TRIP_DAYS, parsed_td)
+            except (TypeError, ValueError, OverflowError):
+                total_days = 0
+
+        temporal_days = [
+            {
+                "day_number": _coerce_day_int(d.get("day_number")),
+                "items": [
+                    {
+                        "place": _safe_ctx_str(it.get("place"), default="?"),
+                        "time": it.get("time") if isinstance(it.get("time"), str) else "",
+                        "category": it.get("category") if isinstance(it.get("category"), str) else "",
+                    }
+                    for it in d["items"]
+                ],
+            }
+            for d in clean_days
+        ]
+        temporal_itinerary = {
+            "title": _safe_ctx_str(safe_itinerary.get("title")),
+            "destination": _safe_ctx_str(safe_itinerary.get("destination")),
+            "dest_country": _safe_ctx_str(safe_itinerary.get("dest_country")),
+            "dest_city": _safe_ctx_str(safe_itinerary.get("dest_city")),
+            "start_date": _safe_ctx_str(safe_itinerary.get("start_date")),
+            "end_date": _safe_ctx_str(safe_itinerary.get("end_date")),
+            "total_days": total_days,
+            "days": temporal_days,
+        }
 
     temporal_info = calculate_temporal_itinerary_context(
-        itinerary,
-        client_time_iso=client_time,
-        client_tz_str=client_timezone,
-        focused_day=focused_day,
-        locale=locale
+        temporal_itinerary,
+        client_time_iso=safe_client_time,
+        client_tz_str=safe_client_timezone,
+        focused_day=safe_focused_day_arg,
+        locale=safe_locale
     )
 
-    header_block = format_temporal_header(temporal_info, locale=locale)
+    raw_header = format_temporal_header(temporal_info, locale=safe_locale)
+    header_block = _safe_ctx_str(raw_header)
+    if header_block and _CTX_END_DELIMITER_RE.search(
+        _CTX_INVISIBLE_CHARS_RE.sub("", header_block).translate(_CTX_DELIM_FOLD_TABLE)
+    ):
+        header_block = _replace_ctx_pattern(_CTX_INVISIBLE_CHARS_RE.sub("", header_block), _CTX_END_DELIMITER_RE)
 
-    if not itinerary:
+    if not safe_itinerary:
         return header_block
-    
-    itinerary_title = itinerary.get("title", "Untitled" if is_en else "未命名")
-    start_date = itinerary.get("start_date", "?")
-    end_date = itinerary.get("end_date", "?")
-    total_days = itinerary.get("total_days", 0)
-    actual_focused_day = focused_day or itinerary.get("focused_day") or 1
-    weather_context = itinerary.get("weather_context")
-    
+
+    itinerary_title = _sanitize_ctx_text(
+        safe_itinerary.get("title"),
+        default="Untitled" if is_en else "未命名",
+        single_line=True,
+    )
+    start_date = _sanitize_ctx_text(safe_itinerary.get("start_date"), default="?", single_line=True)
+    end_date = _sanitize_ctx_text(safe_itinerary.get("end_date"), default="?", single_line=True)
+    actual_focused_day = safe_focused_day_arg or _coerce_day_int(safe_itinerary.get("focused_day")) or 1
+    weather_context = safe_itinerary.get("weather_context")
+
     if is_en:
         lines = [
             header_block,
@@ -1149,24 +1308,34 @@ def format_itinerary_context(
             f"起訖日期: {start_date} ~ {end_date} (共 {total_days} 天)",
             ""
         ]
-    
-    tag_map = {p["place"]: p.get("tag", "") for p in temporal_info.get("items_progress", [])}
 
-    days = itinerary.get("days", [])
-    for day in days:
-        day_num = day.get("day_number", 0)
-        date_str = day.get("date", "")
-        is_focused = (day_num == actual_focused_day)
-        
+    raw_items_progress = temporal_info.get("items_progress", []) if isinstance(temporal_info, dict) else []
+    tag_map: Dict[str, str] = {}
+    if isinstance(raw_items_progress, list):
+        for p in raw_items_progress:
+            if isinstance(p, dict) and p.get("place") is not None:
+                p_key = _safe_ctx_str(p.get("place"))
+                if p_key:
+                    tag_map[p_key] = _sanitize_ctx_text(p.get("tag"), default="", single_line=True)
+
+    effective_total_days = total_days if total_days > 0 else len(clean_days)
+
+    for day in clean_days:
+        raw_day_num = day.get("day_number", 0)
+        day_num_int = _coerce_day_int(raw_day_num)
+        safe_day_num = _sanitize_ctx_text(raw_day_num, default="0", single_line=True)
+        date_str = _sanitize_ctx_text(day.get("date"), default="", single_line=True)
+        is_focused = (day_num_int is not None and day_num_int == actual_focused_day)
+
         # 🛡️ Sliding Window Logic
         # 如果是正在查看的天數，或是行程較短（< 4天），顯示完整細節
         # 否則只顯示簡略地點，大幅節省 Token
-        show_full_detail = is_focused or total_days <= 3
-        
+        show_full_detail = is_focused or effective_total_days <= 3
+
         prefix = "[REF] " if is_focused else "• "
-        lines.append(f"{prefix}**Day {day_num}** ({date_str}):")
-        
-        items = day.get("items", [])
+        lines.append(f"{prefix}**Day {safe_day_num}** ({date_str}):")
+
+        items = day["items"]
         if not items:
             lines.append("  (No activities planned for this day yet)" if is_en else "  (此日尚未規劃活動)")
             continue
@@ -1174,39 +1343,74 @@ def format_itinerary_context(
         if show_full_detail:
             # 完整細節模式
             for item in items:
-                time = item.get("time", "?")
-                place = item.get("place", "?")
-                category = item.get("category", "")
+                time_str = _sanitize_ctx_text(item.get("time"), default="?", single_line=True)
+                raw_place = item.get("place")
+                place = _sanitize_ctx_text(raw_place, default="?", single_line=True)
+                raw_category = item.get("category", "")
+                category = raw_category if isinstance(raw_category, str) else ""
                 icon = {
                     "transport": "[T]", "food": "[F]", "hotel": "[H]", "shopping": "[S]", "sightseeing": "[P]"
                 }.get(category, "📍")
-                
+
                 highlight = "⭐ " if item.get("is_highlight") else ""
-                item_tag = f" {tag_map[place]}" if place in tag_map and tag_map[place] else ""
-                lines.append(f"  {time} {icon} {highlight}{place}{item_tag}")
-                
+                place_key = _safe_ctx_str(raw_place, default="?") if raw_place is not None else "?"
+                item_tag = f" {tag_map[place_key]}" if place_key in tag_map and tag_map[place_key] else ""
+                lines.append(f"  {time_str} {icon} {highlight}{place}{item_tag}")
+
                 # Notes/Guide/Memo (僅限 Focused Day)
                 notes = item.get("notes")
                 if notes:
-                    clean_notes = notes.replace('\n', ' ')
-                    lines.append(f"    [Guide] {clean_notes}")
-                
+                    clean_notes = _sanitize_ctx_text(notes, single_line=True)
+                    if clean_notes:
+                        lines.append(f"    [Guide] {clean_notes}")
+
                 memo = item.get("memo")
                 if memo:
-                    safe_memo_lines = [line_text for line_text in memo.split('\n') if "[PRIVATE]" not in line_text]
-                    if safe_memo_lines:
-                        lines.append(f"    [Memo] {' '.join(safe_memo_lines)}")
+                    memo_str = _safe_ctx_str(memo)[:65536]
+                    non_private_lines = [
+                        line_text
+                        for line_text in memo_str.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                        if "[PRIVATE]" not in line_text
+                        and "[PRIVATE]" not in _CTX_INVISIBLE_CHARS_RE.sub("", line_text).translate(_CTX_DELIM_FOLD_TABLE).upper()
+                    ]
+                    joined_memo = _sanitize_ctx_text(" ".join(non_private_lines), single_line=True).strip()
+                    if joined_memo:
+                        lines.append(f"    [Memo] {joined_memo}")
         else:
             # 精簡模式：只顯示地點名稱，幫助 AI 維持上下文
-            places = [item.get("place", "?") for item in items]
+            places = [_sanitize_ctx_text(item.get("place"), default="?", single_line=True) for item in items]
             label_hl = "Highlights" if is_en else "亮點"
             lines.append(f"  📍 {label_hl}: {', '.join(places[:5])}{' ...' if len(places) > 5 else ''}")
-        
+
     lines.append("")
     if weather_context:
-        weather_hdr = "[WEATHER] **Real-Time Weather Context:**" if is_en else "[WEATHER] **實時天氣脈絡:**"
-        lines.append(f"{weather_hdr}\n{weather_context}\n")
-        
+        safe_weather = _sanitize_ctx_text(weather_context)
+        if safe_weather.strip():
+            weather_hdr = "[WEATHER] **Real-Time Weather Context:**" if is_en else "[WEATHER] **實時天氣脈絡:**"
+            lines.append(f"{weather_hdr}\n{safe_weather}\n")
+
+    try:
+        from services.holiday_service import (
+            build_itinerary_holidays_context,
+            neutralize_system_context_delimiters,
+        )
+
+        holiday_block = build_itinerary_holidays_context(safe_itinerary, locale=safe_locale)
+        if isinstance(holiday_block, str) and holiday_block.strip():
+            safe_holiday_block = _sanitize_ctx_text(neutralize_system_context_delimiters(holiday_block))
+            if safe_holiday_block.strip():
+                lines.append(safe_holiday_block)
+    except Exception:
+        pass
+
+    # Final defense-in-depth: neutralize any delimiter forged by cross-field adjacency inside itinerary body
+    for idx in range(2, len(lines)):
+        ln = lines[idx]
+        if ln and _CTX_SYSTEM_DELIMITER_RE.search(
+            _CTX_INVISIBLE_CHARS_RE.sub("", ln).translate(_CTX_DELIM_FOLD_TABLE)
+        ):
+            lines[idx] = _neutralize_context_delimiters(ln)
+
     lines.append("--- END OF SYSTEM CONTEXT ---\n")
     return "\n".join(lines)
 

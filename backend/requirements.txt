@@ -16,6 +16,7 @@ pillow-heif
 prometheus-client
 ddgs>=9.16.1
 tzdata>=2026.6
+holidays>=0.111,<1.0
 
 # Production Server
 gunicorn

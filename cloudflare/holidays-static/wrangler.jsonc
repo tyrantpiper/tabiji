@@ -1,0 +1,22 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "tabijiapp-static-holidays",
+  "main": "worker.js",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["enable_request_signal"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": false
+  },
+  "routes": [
+    { "pattern": "tabijiapp.com/api/travel-data/holidays/*", "zone_name": "tabijiapp.com" },
+    { "pattern": "www.tabijiapp.com/api/travel-data/holidays/*", "zone_name": "tabijiapp.com" }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
