@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useRef, useCallback } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,6 +22,7 @@ import { motion, AnimatePresence } from "framer-motion"
 import { cn } from "@/lib/utils"
 import Image from "next/image"
 import { resolveDestinationCover } from "@/lib/destination-covers"
+import { resolveCountryFromText } from "@/lib/country-resolver"
 
 import {
     MAX_PENDING_AI_IMPORT_CHARS,
@@ -136,6 +137,7 @@ export function CreateTripModal({
     const [coverImage, setCoverImage] = useState("")
     const [isCreating, setIsCreating] = useState(false)
     const [isCalendarOpen, setIsCalendarOpen] = useState(false)
+    const modalCountryCode = useMemo(() => resolveCountryFromText(title), [title])
 
     // 3. 原地 AI 智能生成狀態
     const [aiMode, setAiMode] = useState<'wizard' | 'freeform'>('wizard')
@@ -1063,6 +1065,7 @@ export function CreateTripModal({
                 onOpenChange={setIsCalendarOpen}
                 currentStartDate={startDate}
                 currentEndDate={endDate}
+                countryCode={modalCountryCode}
                 onConfirm={async (newStart, newEnd) => {
                     setStartDate(newStart)
                     setEndDate(newEnd)

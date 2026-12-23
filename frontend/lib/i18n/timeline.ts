@@ -64,6 +64,11 @@ export const timelineTranslations = {
         cal_merge_to_last: "Merge items to last day (Recommended)",
         cal_delete_truncated: "Delete truncated days",
         cal_cancel: "Cancel",
+
+        // Public Holiday Awareness
+        hol_public_holiday: "Public Holiday",
+        hol_range_title: "Local Public Holidays",
+        hol_day_banner_hint: "Check closures & holiday crowds",
     },
     zh: {
         // Card actions
@@ -124,5 +129,10 @@ export const timelineTranslations = {
         cal_merge_to_last: "合併景點至最後一天 (推薦)",
         cal_delete_truncated: "直接刪除被截斷天數",
         cal_cancel: "取消",
+
+        // Public Holiday Awareness
+        hol_public_holiday: "國定假日",
+        hol_range_title: "行程區間含當地國定假日",
+        hol_day_banner_hint: "留意景點公休與人潮",
     },
 } as const

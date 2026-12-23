@@ -22,6 +22,7 @@ import { resolveDayLocation, type ResolvedLocation } from "@/lib/location-resolv
 import { DailyWeatherStrip } from "@/components/itinerary/DailyWeatherStrip"
 import { MultiDayMasterMap } from "@/components/itinerary/MultiDayMasterMap"
 import { useWeatherStore, fetchFiveDayForecastWithDedup } from "@/lib/stores/weatherStore"
+import { PublicHoliday, getHolidayDisplayName } from "@/lib/stores/holidayStore"
 import type { POIBasicData } from "@/components/POIDetailDrawer"
 
 interface TripMasterOverviewProps {
@@ -29,6 +30,7 @@ interface TripMasterOverviewProps {
     dayNumbers: number[]
     getDateInfo: (dayNum: number) => { date: string; week: string }
     dailyLocs: Record<number, DailyLocation>
+    holidaysByDay?: Record<number, PublicHoliday>
     onSelectDay: (day: number) => void
     onAddActivityToDay: (day: number) => void
     onAddPOI?: (poi: POIBasicData, time: string, notes?: string, targetDay?: number) => void
@@ -63,11 +65,12 @@ export function TripMasterOverview({
     dayNumbers,
     getDateInfo,
     dailyLocs,
+    holidaysByDay,
     onSelectDay,
     onAddActivityToDay,
     onAddPOI,
 }: TripMasterOverviewProps) {
-    const { t } = useLanguage()
+    const { t, lang } = useLanguage()
 
     // 📊 Metrics Calculation
     const metrics = useMemo(() => {
@@ -282,6 +285,8 @@ export function TripMasterOverview({
                     const isWeatherLoading = clusterKey ? loadingMap[clusterKey] : false
                     const hasActivities = activities.length > 0
                     const dayTotalCost = activities.reduce((sum, item) => sum + Number(item.cost ?? item.cost_amount ?? 0), 0)
+                    const dayHoliday = holidaysByDay?.[d]
+                    const dayHolidayName = dayHoliday ? getHolidayDisplayName(dayHoliday, lang) : undefined
 
                     return (
                         <motion.div
@@ -308,6 +313,15 @@ export function TripMasterOverview({
                                                 <span className="text-[11px] font-medium text-[#1E2927] dark:text-[#E5EBEA] bg-black/5 dark:bg-white/10 px-2 py-0.5 rounded-full border border-black/10 dark:border-white/10 flex items-center gap-1 shrink-0">
                                                     <MapPin className="w-3 h-3 text-[#1E2927] dark:text-[#E5EBEA]" />
                                                     {dailyLocation.split(",")[0].trim()}
+                                                </span>
+                                            )}
+                                            {dayHolidayName && (
+                                                <span
+                                                    title={dayHolidayName}
+                                                    className="inline-flex items-center gap-1 max-w-[180px] text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 rounded-full border border-rose-200/80 dark:border-rose-800/60"
+                                                >
+                                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                                                    <span className="truncate">{dayHolidayName}</span>
                                                 </span>
                                             )}
                                         </div>

@@ -14,6 +14,16 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useHaptic } from "@/lib/hooks"
 import { useLanguage } from "@/lib/LanguageContext"
+import {
+    MAX_HOLIDAY_YEAR,
+    MIN_HOLIDAY_YEAR,
+    PublicHoliday,
+    buildHolidayCacheKey,
+    ensureHolidays,
+    getHolidayDisplayName,
+    normalizeCountrySpec,
+    useHolidayStore,
+} from "@/lib/stores/holidayStore"
 
 interface CalendarRangeSheetProps {
     isOpen: boolean
@@ -22,6 +32,7 @@ interface CalendarRangeSheetProps {
     currentEndDate?: string | null
     onConfirm: (startDate: string, endDate: string) => Promise<void>
     isUpdating?: boolean
+    countryCode?: string | null
 }
 
 // 🛡️ Timezone-safe date helpers
@@ -56,10 +67,13 @@ export function CalendarRangeSheet({
     currentEndDate,
     onConfirm,
     isUpdating = false,
+    countryCode = null,
 }: CalendarRangeSheetProps) {
     const { t, lang } = useLanguage()
     const zh = lang === 'zh'
     const haptic = useHaptic()
+    const holidayCache = useHolidayStore((s) => s.cache)
+    const normalizedCountry = normalizeCountrySpec(countryCode)
 
     // Today string in local time
     const todayYMD = useMemo(() => {
@@ -135,6 +149,52 @@ export function CalendarRangeSheet({
         }
         return list
     }, [currentStartDate, todayYMD, todayParts, zh])
+
+    // Intersect visible calendar years with [2020, 2035] for holiday prefetch
+    const holidayYears = useMemo(() => {
+        const set = new Set<number>()
+        for (const item of monthsList) {
+            if (item.year >= MIN_HOLIDAY_YEAR && item.year <= MAX_HOLIDAY_YEAR) {
+                set.add(item.year)
+            }
+        }
+        return Array.from(set).sort((a, b) => a - b)
+    }, [monthsList])
+
+    const holidayYearsKey = holidayYears.join(',')
+
+    useEffect(() => {
+        if (!isOpen || !normalizedCountry || !holidayYearsKey) return
+        for (const y of holidayYears) {
+            void ensureHolidays(y, normalizedCountry)
+        }
+    }, [isOpen, normalizedCountry, holidayYearsKey, holidayYears])
+
+    const holidayByYmd = useMemo(() => {
+        const map: Record<string, PublicHoliday> = {}
+        if (!normalizedCountry) return map
+        for (const y of holidayYears) {
+            const entry = holidayCache[buildHolidayCacheKey(y, normalizedCountry)]
+            if (!entry) continue
+            for (const h of entry.holidays) {
+                map[h.date] = h
+            }
+        }
+        return map
+    }, [normalizedCountry, holidayYears, holidayCache])
+
+    const rangeHolidays = useMemo(() => {
+        if (!selectedStart || !normalizedCountry) return [] as PublicHoliday[]
+        const rangeEnd = selectedEnd || selectedStart
+        const hits: PublicHoliday[] = []
+        for (const [ymd, h] of Object.entries(holidayByYmd)) {
+            if (ymd >= selectedStart && ymd <= rangeEnd) {
+                hits.push(h)
+            }
+        }
+        hits.sort((a, b) => a.date.localeCompare(b.date))
+        return hits
+    }, [selectedStart, selectedEnd, normalizedCountry, holidayByYmd])
 
     // Calculate selected duration
     const durationInfo = useMemo(() => {
@@ -298,11 +358,15 @@ export function CalendarRangeSheet({
                                         const isInRange = selectedStart && selectedEnd && ymd >= selectedStart && ymd <= selectedEnd
                                         const isSingleDay = selectedStart && selectedEnd && selectedStart === selectedEnd && isStart
                                         const isToday = ymd === todayYMD
+                                        const dayHoliday = holidayByYmd[ymd]
+                                        const dayHolidayLabel = dayHoliday ? getHolidayDisplayName(dayHoliday, lang) : undefined
 
                                         return (
                                             <button 
                                                 type="button"
-                                                key={ymd} 
+                                                key={ymd}
+                                                title={dayHolidayLabel ? `${ymd} · ${dayHolidayLabel}` : undefined}
+                                                aria-label={dayHolidayLabel ? `${ymd} ${dayHolidayLabel}` : ymd}
                                                 className={cn(
                                                     "relative h-10 w-full flex items-center justify-center cursor-pointer select-none transition-colors p-0 border-none bg-transparent outline-hidden",
                                                     isInRange && !isStart && !isEnd ? "bg-slate-100 dark:bg-slate-800/70" : "",
@@ -324,11 +388,21 @@ export function CalendarRangeSheet({
                                                     )}
                                                 >
                                                     <span>{dayNum}</span>
-                                                    {isToday && (
-                                                        <span className={cn(
-                                                            "w-1 h-1 rounded-full -mt-0.5",
-                                                            (isStart || isEnd) ? "bg-white dark:bg-slate-900" : "bg-emerald-500"
-                                                        )} />
+                                                    {(isToday || dayHoliday) && (
+                                                        <span className="flex items-center justify-center gap-0.5 -mt-0.5">
+                                                            {isToday && (
+                                                                <span className={cn(
+                                                                    "w-1 h-1 rounded-full",
+                                                                    (isStart || isEnd) ? "bg-white dark:bg-slate-900" : "bg-emerald-500"
+                                                                )} />
+                                                            )}
+                                                            {dayHoliday && (
+                                                                <span className={cn(
+                                                                    "w-1 h-1 rounded-full",
+                                                                    (isStart || isEnd) ? "bg-rose-300 dark:bg-rose-500" : "bg-rose-500"
+                                                                )} />
+                                                            )}
+                                                        </span>
                                                     )}
                                                 </div>
                                             </button>
@@ -341,7 +415,30 @@ export function CalendarRangeSheet({
                 </div>
 
                 {/* 🎯 4. Bottom Sticky Action & Summary Bar */}
-                <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
+                <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
+                    {rangeHolidays.length > 0 && (
+                        <div className="rounded-xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/60 px-3 py-2">
+                            <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 mb-1 flex items-center gap-1.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                                <span className="truncate">{t('hol_range_title') || '行程區間含當地國定假日'}</span>
+                            </p>
+                            <div className="max-h-20 overflow-y-auto space-y-1 pr-1">
+                                {rangeHolidays.map((h) => (
+                                    <div
+                                        key={h.date}
+                                        className="flex items-center gap-2 text-[11px] text-rose-800 dark:text-rose-200 min-w-0"
+                                    >
+                                        <span className="font-mono font-semibold text-rose-600 dark:text-rose-300 shrink-0">
+                                            {h.date.slice(5)}
+                                        </span>
+                                        <span className="truncate">
+                                            {getHolidayDisplayName(h, lang)}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                     <div className="flex items-center justify-between">
                         <div className="space-y-0.5">
                             <p className="text-xs text-slate-400 font-medium">

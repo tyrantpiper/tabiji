@@ -55,6 +55,8 @@ import { saveTripSnapshot } from "@/lib/idb-storage"
 import { PoiPoolView } from "@/components/poi/PoiPoolView"
 import { POIItem } from "@/lib/poi-types"
 import { buildTripContext } from "@/lib/affiliate-utils"
+import { useTripHolidays } from "@/lib/hooks/useTripHolidays"
+import { getHolidayDisplayName } from "@/lib/stores/holidayStore"
 
 /**
  * 🔧 Helper to access day data with number/string key fallback
@@ -630,6 +632,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
     // 🆕 2026: Store-based GC is now handled by the weatherStore itself
 
     const [dailyLocs, setDailyLocs] = useState<Record<number, DailyLocation>>({})
+    const [dailyLocsTripId, setDailyLocsTripId] = useState<string | null>(null)
     const [isLocEditOpen, setIsLocEditOpen] = useState(false)
     const [currentTimezone, setCurrentTimezone] = useState<string>("Asia/Tokyo")  // 當前顯示地點的時區
 
@@ -637,6 +640,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
     // This prevents "ghost date" flash from previous trip's cached data
     useEffect(() => {
         setDailyLocs({})   // Clear immediately
+        setDailyLocsTripId(null)
         setWeatherData([]) // Clear weather
     }, [activeTripId])
 
@@ -659,6 +663,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             }
             debugLog("🔍 DEBUG: normalizedLocs (after conversion) =", JSON.stringify(normalizedLocs))
             setDailyLocs(normalizedLocs)
+            setDailyLocsTripId(currentTrip.id)
         }
     }, [currentTrip])
 
@@ -1692,14 +1697,26 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
 
     // Calculate total days via Single Source of Truth (guards 0ms optimistic shorten + preserves existing items)
     const totalDays = resolveTripTotalDays(currentTrip)
-    const dayNumbers = Array.from({ length: totalDays }, (_, i) => i + 1)
+    const dayNumbers = useMemo(() => Array.from({ length: totalDays }, (_, i) => i + 1), [totalDays])
 
-    // 🔧 FIX: Prevent stale date display when switching trips OR on initial load
+    // 🔧 FIX: Prevent stale date & holiday display when switching trips OR on initial load
     // SWR may return cached data from previous trip before fetching new one
+    const isTripSynced = Boolean(currentTrip && currentTrip.id === activeTripId)
     const shouldShowDateSkeleton =
-        !currentTrip ||                              // No data yet (first load)
-        (currentTrip.id !== activeTripId) ||         // Trip ID mismatch (switching)
+        !isTripSynced ||                             // No data yet (first load) or trip ID mismatch (switching)
         (isValidating && !currentTrip?.start_date)   // Validating with no valid date
+
+    // Public holiday awareness for Header, Master Overview, Day Banner & Calendar Picker
+    // Gate both currentTrip and dailyLocs on matching activeTripId so stale previous-trip
+    // state never leaks across SWR-cached or async trip switches
+    const syncedDailyLocs = isTripSynced && dailyLocsTripId === activeTripId ? dailyLocs : undefined
+    const { holidaysByDay, primaryCountryCode: primaryHolidayCountry } = useTripHolidays(
+        isTripSynced ? currentTrip : null,
+        dayNumbers,
+        syncedDailyLocs
+    )
+    const currentDayHoliday = day >= 1 ? holidaysByDay[day] : undefined
+    const currentDayHolidayName = currentDayHoliday ? getHolidayDisplayName(currentDayHoliday, lang) : undefined
 
     const getDateInfo = (dayNum: number) => {
         const rawStart = currentTrip?.start_date
@@ -1857,6 +1874,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                         }, userId || "")
 
                         setDailyLocs(newLocs)
+                        setDailyLocsTripId(activeTripId)
                         await reloadTripDetail()
                     } catch (e) {
                         console.error("🔥 Location sync failed:", e)
@@ -1890,6 +1908,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                     }}
                     onDeleteDay={handleDeleteDay}
                     getDateInfo={getDateInfo}
+                    holidaysByDay={holidaysByDay}
                     userId={userId}
                     onRefresh={reloadTripDetail}
                     onOpenPoiDrawer={handleOpenPoiPool}
@@ -1904,6 +1923,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                         dayNumbers={dayNumbers}
                         getDateInfo={getDateInfo}
                         dailyLocs={dailyLocs}
+                        holidaysByDay={holidaysByDay}
                         onSelectDay={(targetDay) => {
                             setDay(targetDay)
                             scrollerEl?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -1931,6 +1951,27 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                             currentTimezone={currentTimezone}
                             onEditLocation={() => setIsLocEditOpen(true)}
                         />
+
+                        {/* 🗓️ Independent Slim Public Holiday Reminder Bar (shown only on local public holidays) */}
+                        {!shouldShowDateSkeleton && currentDayHolidayName && (
+                            <div
+                                role="status"
+                                className="mx-4 mt-1.5 mb-0.5 px-3.5 py-2 rounded-xl border border-rose-200/80 dark:border-rose-800/60 bg-rose-50/90 dark:bg-rose-950/40 flex items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200"
+                            >
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                                    <span className="text-[11px] font-bold uppercase tracking-wide text-rose-600 dark:text-rose-300 shrink-0">
+                                        {t('hol_public_holiday') || '國定假日'}
+                                    </span>
+                                    <span className="font-semibold truncate" title={currentDayHolidayName}>
+                                        {currentDayHolidayName}
+                                    </span>
+                                </div>
+                                <span className="text-[11px] text-rose-600/90 dark:text-rose-300/90 shrink-0 hidden sm:inline">
+                                    {t('hol_day_banner_hint') || '留意景點公休與人潮'}
+                                </span>
+                            </div>
+                        )}
 
                         {/* 📱 每日智慧總覽看板 (Apple Health Bento Grid 2x2 + 1 滿版橫卡) */}
                         <ItineraryDashboardHub
@@ -2184,6 +2225,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                 onOpenChange={setIsDatePickerOpen}
                 currentStartDate={currentTrip?.start_date}
                 currentEndDate={currentTrip?.end_date}
+                countryCode={primaryHolidayCountry}
                 onConfirm={handleDateRangeChange}
                 isUpdating={isUpdatingDates}
             />

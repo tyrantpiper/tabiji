@@ -228,6 +228,7 @@ export default function ChatWidget() {
             {
                 ...activeTrip,
                 ...matchedTripDetail,
+                daily_locations: matchedTripDetail.daily_locations || activeTrip.daily_locations,
                 flight_info: tripFlightInfo,
             },
             safeItems,

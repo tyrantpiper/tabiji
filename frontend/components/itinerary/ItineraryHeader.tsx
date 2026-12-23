@@ -11,6 +11,7 @@ import { Trip } from "@/lib/itinerary-types"
 import { useLanguage } from "@/lib/LanguageContext"
 import { useHaptic } from "@/lib/hooks"
 import { useIdleBreathing } from "@/lib/hooks/useIdleBreathing"
+import { PublicHoliday, getHolidayDisplayName } from "@/lib/stores/holidayStore"
 
 interface ItineraryHeaderProps {
     currentTrip?: Trip
@@ -22,6 +23,7 @@ interface ItineraryHeaderProps {
     onOpenSettings?: () => void
     onDeleteDay?: (dayNum: number) => void
     getDateInfo: (dayNum: number) => { date: string; week: string }
+    holidaysByDay?: Record<number, PublicHoliday>
     userId: string | null
     onRefresh: () => Promise<void>
     onOpenPoiDrawer?: () => void
@@ -38,6 +40,7 @@ export function ItineraryHeader({
     onOpenDatePicker,
     onOpenSettings,
     getDateInfo,
+    holidaysByDay,
     userId,
     onRefresh,
     onOpenPoiDrawer,
@@ -45,7 +48,7 @@ export function ItineraryHeader({
     scrollerEl = null
 }: ItineraryHeaderProps) {
     const totalDays = dayNumbers.length
-    const { t } = useLanguage()
+    const { t, lang } = useLanguage()
     const haptic = useHaptic()
     const [isSticky, setIsSticky] = useState(false)
 
@@ -220,10 +223,18 @@ export function ItineraryHeader({
 
                             {dayNumbers.map((d) => {
                                 const { date, week } = getDateInfo(d)
+                                const dayHoliday = holidaysByDay?.[d]
+                                const dayHolidayName = dayHoliday ? getHolidayDisplayName(dayHoliday, lang) : undefined
                                 return (
                                     <div key={d} className="relative flex flex-col items-center">
                                         <button
                                             onClick={() => setDay(d)}
+                                            title={dayHolidayName ? `Day ${d} · ${dayHolidayName}` : undefined}
+                                            aria-label={
+                                                dayHolidayName
+                                                    ? `Day ${d}, ${date} (${t('hol_public_holiday') || '國定假日'}: ${dayHolidayName})`
+                                                    : `Day ${d}, ${date}`
+                                            }
                                             className={cn(
                                                 "day-btn relative flex flex-col items-center min-w-14 py-2 rounded-lg border",
                                                 day === d
@@ -236,6 +247,15 @@ export function ItineraryHeader({
                                                     layoutId="day-indicator"
                                                     className="absolute inset-0 bg-[#0B3026] dark:bg-[#164E40] rounded-lg -z-10"
                                                     transition={{ type: "spring", stiffness: 500, damping: 30 }}
+                                                />
+                                            )}
+                                            {dayHolidayName && (
+                                                <span
+                                                    aria-hidden="true"
+                                                    className={cn(
+                                                        "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-rose-500 ring-1",
+                                                        day === d ? "ring-[#0B3026] dark:ring-[#164E40]" : "ring-white dark:ring-[#182320]"
+                                                    )}
                                                 />
                                             )}
                                             <span className="text-[10px] opacity-70">{week}</span>

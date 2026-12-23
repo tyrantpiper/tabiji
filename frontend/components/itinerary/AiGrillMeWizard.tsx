@@ -1,12 +1,13 @@
 "use client"
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useLanguage } from "@/lib/LanguageContext"
 import { useHaptic } from "@/lib/hooks"
 import { CalendarRangeSheet } from "@/components/itinerary/CalendarRangeSheet"
+import { resolveCountryFromText } from "@/lib/country-resolver"
 import { motion, AnimatePresence } from "framer-motion"
 import { 
     MapPin, 
@@ -113,6 +114,7 @@ export function AiGrillMeWizard({ onComplete }: AiGrillMeWizardProps) {
         return d.toISOString().split('T')[0]
     })
     const [isCalendarOpen, setIsCalendarOpen] = useState(false)
+    const wizardCountryCode = useMemo(() => resolveCountryFromText(destination), [destination])
 
     // Step 2: 出行組合與人數
     const [companion, setCompanion] = useState("couple")
@@ -640,6 +642,7 @@ export function AiGrillMeWizard({ onComplete }: AiGrillMeWizardProps) {
                 onOpenChange={setIsCalendarOpen}
                 currentStartDate={startDate}
                 currentEndDate={endDate}
+                countryCode={wizardCountryCode}
                 onConfirm={async (newStart, newEnd) => {
                     setStartDate(newStart)
                     setEndDate(newEnd)
