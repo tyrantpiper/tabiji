@@ -1,0 +1,74 @@
+[
+  {
+    "id": ".github/workflows/ci.yml:community_governance_paths_ignore_ci_bypass",
+    "file_path": ".github/workflows/ci.yml",
+    "start_line": 1,
+    "end_line": 50,
+    "severity": "high",
+    "attack_vector": "ci_cd_quality_gate_bypass_and_least_privilege",
+    "hypothesis": "Adding NOTICE.md, TRADEMARK.md, .github/SECURITY.md, .github/CONTRIBUTING.md, .github/CODE_OF_CONDUCT.md, .github/pull_request_template.md, and .github/ISSUE_TEMPLATE/** to on.push.paths-ignore and on.pull_request.paths-ignore may suppress CI on executable workflow/code paths, create push vs pull_request asymmetry allowing PR CI bypass, or break top-level permissions: contents: read."
+  },
+  {
+    "id": ".github/SECURITY.md:disclosure_channel_redirection_and_credential_exposure",
+    "file_path": ".github/SECURITY.md",
+    "start_line": 1,
+    "end_line": 125,
+    "severity": "medium",
+    "attack_vector": "vulnerability_disclosure_misrouting_and_pii_leak",
+    "hypothesis": ".github/SECURITY.md may expose personal maintainer emails or secrets, misroute vulnerability reports to public channels or broken relative URLs under /security/policy, fail to prohibit automated live-site scanning/DoS against tabijiapp.com and five-cloud infrastructure, or misrepresent BYOK key handling."
+  },
+  {
+    "id": ".github/CONTRIBUTING.md:source_available_cla_and_supply_chain_guard",
+    "file_path": ".github/CONTRIBUTING.md",
+    "start_line": 1,
+    "end_line": 141,
+    "severity": "medium",
+    "attack_vector": "licensing_ip_contamination_and_contributor_secret_hygiene",
+    "hypothesis": ".github/CONTRIBUTING.md may contradict PolyForm Noncommercial 1.0.0, NOTICE.md, TRADEMARK.md, or LICENSE-ASSETS.md, leave gaps in the Contributor License Grant (successors/assigns, commercial relicensing, moral rights, no merge obligation), expose private emails, omit secret/PII hygiene rules, or use broken relative links on GitHub policy tabs."
+  },
+  {
+    "id": ".github/CODE_OF_CONDUCT.md:personal_repo_reporting_dead_end_and_pii_leak",
+    "file_path": ".github/CODE_OF_CONDUCT.md",
+    "start_line": 1,
+    "end_line": 163,
+    "severity": "low",
+    "attack_vector": "moderation_channel_misconfiguration_and_pii_exposure",
+    "hypothesis": ".github/CODE_OF_CONDUCT.md may leak personal private email addresses, falsely claim Organization-only moderation queues on a personal User repository, use broken relative links under ?tab=coc-ov-file, or send reporters into a dead-end Issue flow blocked by blank_issues_enabled: false."
+  },
+  {
+    "id": ".github/ISSUE_TEMPLATE/config.yml:issue_chooser_security_bypass_and_phishing_links",
+    "file_path": ".github/ISSUE_TEMPLATE/config.yml",
+    "start_line": 1,
+    "end_line": 11,
+    "severity": "medium",
+    "attack_vector": "public_0day_leakage_and_external_link_spoofing",
+    "hypothesis": ".github/ISSUE_TEMPLATE/config.yml may allow blank unguided issues, route security vulnerability links to public or untrusted external domains instead of tyrantpiper/tabiji Private Vulnerability Reporting, expose personal emails, or contain invalid GitHub issue chooser YAML."
+  },
+  {
+    "id": ".github/ISSUE_TEMPLATE/bug_report.yml:issue_form_secret_exposure_and_yaml_injection",
+    "file_path": ".github/ISSUE_TEMPLATE/bug_report.yml",
+    "start_line": 1,
+    "end_line": 90,
+    "severity": "medium",
+    "attack_vector": "user_credential_leakage_and_form_schema_bypass",
+    "hypothesis": ".github/ISSUE_TEMPLATE/bug_report.yml may solicit logs or screenshots without mandatory redaction warnings and required pre-submission confirmation against posting Gemini API keys, tbj_rec_* recovery keys, JWTs, or 0-day vulnerabilities publicly, or contain malformed GitHub Issue Forms YAML."
+  },
+  {
+    "id": ".github/ISSUE_TEMPLATE/feature_request.yml:feature_form_policy_alignment_and_schema",
+    "file_path": ".github/ISSUE_TEMPLATE/feature_request.yml",
+    "start_line": 1,
+    "end_line": 67,
+    "severity": "low",
+    "attack_vector": "unsolicited_pr_governance_and_link_integrity",
+    "hypothesis": ".github/ISSUE_TEMPLATE/feature_request.yml may contain untrusted or broken URLs, omit solo-maintained PolyForm Noncommercial and pre-PR discussion boundaries in either language, or violate GitHub Issue Forms YAML schema."
+  },
+  {
+    "id": ".github/pull_request_template.md:pr_hygiene_and_legal_gate_omission",
+    "file_path": ".github/pull_request_template.md",
+    "start_line": 1,
+    "end_line": 34,
+    "severity": "low",
+    "attack_vector": "secret_leakage_and_unlicensed_contribution_intake",
+    "hypothesis": ".github/pull_request_template.md may omit mandatory checkboxes for secrets/PII hygiene (API keys, .env, tbj_rec_*, real UUIDs), repository root hygiene, local quality gates (tsc, eslint, vitest, pytest), or explicit contributor agreement to CONTRIBUTING.md relicensing and TRADEMARK.md/LICENSE-ASSETS.md restrictions."
+  }
+]

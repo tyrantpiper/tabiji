@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-21T16:28:00Z",
+  "last_audit_date": "2026-12-23T08:13:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 583,
-    "audited_targets": 583,
+    "total_targets": 591,
+    "audited_targets": 591,
     "verified_vulnerabilities": 53,
     "remediated_vulnerabilities": 301,
-    "dismissed_hypotheses": 229
+    "dismissed_hypotheses": 237
   },
   "targets": [
     {
@@ -7789,6 +7789,102 @@
       "validator_details": "Verified safe by agy.exe --sandbox (R1) and hardened in Pass 2: _run_rewrite exception handlers check auth_failed before logging and emit only model_name, numeric HTTP status code, and exception class name (plus outer 5.0s overall-timeout zero-PII warning) with zero user query, URL, traceback, or credential exposure.",
       "audited_at": "2026-12-21T16:00:35Z",
       "resolution": "docs/security/history/patches/patch_candidate_stream_latency_503_2026-12-21.diff (verified by R1 DISMISSED and backend/tests/test_stream_latency_and_503_resilience_sentinel.py)"
+    },
+    {
+      "id": ".github/workflows/ci.yml:community_governance_paths_ignore_ci_bypass",
+      "target_type": "ci_cd_workflow",
+      "trust_boundary": "ci_cd_pipeline",
+      "vectors_checked": [
+        "ci_cd_quality_gate_bypass_and_least_privilege"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): Static inspection confirms all three hypothesized defects do not exist: (1) Each added path (`NOTICE.md`, `TRADEMARK.md`, `.github/SECURITY.md`, `.github/CONTRIBUTING.md`, `.github/CODE_OF_CONDUCT.md`, `.github/pull_request_template.md`, and `.github/ISSUE_TEMPLATE/**`) is strictly anchored to non-executable legal/community documentation or declarative Gi...",
+      "audited_at": "2026-12-23T08:13:00Z"
+    },
+    {
+      "id": ".github/SECURITY.md:disclosure_channel_redirection_and_credential_exposure",
+      "target_type": "community_governance_doc",
+      "trust_boundary": "public_to_maintainer",
+      "vectors_checked": [
+        "vulnerability_disclosure_misrouting_and_pii_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): 經靜態審查，.github/SECURITY.md 已完整防範所有檢查項目：(1) 未洩漏任何維護者個人 Email、密鑰、Token 或 PII，僅於遮蔽提醒中提及 `tbj_rec_*` 格式範例；(2) 中英文版本皆透過 `[!CAUTION]` 明確禁止於公開 Issues、PR 或論壇揭露漏洞，且通報連結（`https://github.com/tyrantpiper/tabiji/security/advisories/new`）與授權條款連結（`https://github.com/tyrantpiper/tabiji/blob/main/LICENSE`）均使用絕對 HTTPS URL，避免於 GitHub `/security/policy` 頁面產生相對路徑失效問題，頁內錨點亦與標題一...",
+      "audited_at": "2026-12-23T08:13:00Z"
+    },
+    {
+      "id": ".github/CONTRIBUTING.md:source_available_cla_and_supply_chain_guard",
+      "target_type": "community_governance_doc",
+      "trust_boundary": "public_to_maintainer",
+      "vectors_checked": [
+        "licensing_ip_contamination_and_contributor_secret_hygiene"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): Static inspection of .github/CONTRIBUTING.md confirms all listed licensing, CLA, privacy, hygiene, and link-integrity controls are properly implemented across both the Traditional Chinese and English sections: (1) Project positioning explicitly declares Solo-Maintained / Source-Available (non-OSI), aligns post-v1.0.0-mit-final source code with PolyForm No...",
+      "audited_at": "2026-12-23T08:13:00Z"
+    },
+    {
+      "id": ".github/CODE_OF_CONDUCT.md:personal_repo_reporting_dead_end_and_pii_leak",
+      "target_type": "community_governance_doc",
+      "trust_boundary": "public_to_maintainer",
+      "vectors_checked": [
+        "moderation_channel_misconfiguration_and_pii_exposure"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): 經靜態檢視，該檔案已完整規避品質檢查所列四項風險：(1) 全文未揭露任何私人電子郵件地址或 PII，僅標註公開 GitHub 帳號 @tyrantpiper 並明示不公開私密信箱；(2) 中英文舉報章節均明確註明本儲存庫為個人帳號儲存庫（非 GitHub Organization），準確說明私密舉報係由 GitHub 內建檢舉機制與 https://github.com/contact/report-abuse 直接送交 GitHub Trust & Safety 處理，未誤稱具備 Organization 專屬審核佇列；(3) 跨檔案連結（如 SECURITY.md）與外部文件一律採用完整絕對 HTTPS URL，僅同頁章節導覽使用合法錨點（#繁體中文、#english），於 ?tab=coc-ov-f...",
+      "audited_at": "2026-12-23T08:13:00Z"
+    },
+    {
+      "id": ".github/ISSUE_TEMPLATE/config.yml:issue_chooser_security_bypass_and_phishing_links",
+      "target_type": "github_issue_template",
+      "trust_boundary": "public_to_maintainer",
+      "vectors_checked": [
+        "public_0day_leakage_and_external_link_spoofing"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): 靜態檢視確認 .github/ISSUE_TEMPLATE/config.yml 未存在所述缺陷：(1) blank_issues_enabled 明確設為布林值 false，已禁止建立空白無引導 Issue；(2) 資安漏洞回報連結直接指向官方 GitHub Private Vulnerability Reporting 端點 https://github.com/tyrantpiper/tabiji/security/advisories/new，且其餘兩個 contact_links 均指向同一儲存庫 https://github.com/tyrantpiper/tabiji/blob/main/ 下的正式文件，無外部不可信網域或釣魚連結；(3) 全檔未出現任何個人電子郵件地址或 mailto: 連...",
+      "audited_at": "2026-12-23T08:13:00Z"
+    },
+    {
+      "id": ".github/ISSUE_TEMPLATE/bug_report.yml:issue_form_secret_exposure_and_yaml_injection",
+      "target_type": "github_issue_template",
+      "trust_boundary": "public_to_maintainer",
+      "vectors_checked": [
+        "user_credential_leakage_and_form_schema_bypass"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): 靜態檢視確認此檔案已完整滿足所有安全防護與 Schema 規範：(1) 頂部 markdown 區塊明確以中英文警示勿張貼資安漏洞（並附 GitHub Private Vulnerability Reporting 連結），且明列禁止貼出真實 Gemini API Key、帳號引繼碼（tbj_rec_*）、JWT Token 與 PII；(2) id 為 logs 的 textarea 欄位已於 description 與 placeholder 雙重提醒貼上前必須遮蔽金鑰、引繼碼與隱私網址，且設為選填（required: false）；(3) id 為 checklist 的 checkboxes 區塊設有必填（required: true）提交前確認核取方塊，強制回報者確認非資安漏洞且未含 API 金...",
+      "audited_at": "2026-12-23T08:13:00Z"
+    },
+    {
+      "id": ".github/ISSUE_TEMPLATE/feature_request.yml:feature_form_policy_alignment_and_schema",
+      "target_type": "github_issue_template",
+      "trust_boundary": "public_to_maintainer",
+      "vectors_checked": [
+        "unsolicited_pr_governance_and_link_integrity"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): 靜態審查顯示此檔案未存在所指控之缺陷：(1) GitHub Issue Forms YAML Schema 完全合規，具備必填頂層鍵 name、description、body 與合法選填鍵 title、labels；各元件（markdown、dropdown、textarea、checkboxes）屬性結構正確，互動元件具備唯一 id（area、problem、proposal、alternatives、acknowledgement），且 markdown 與 checkboxes 均未誤設不支援的 validations 鍵。(2) 雙語治理邊界完整對齊，markdown 區塊的中英文條目均明確陳述個人獨立維護（solo-maintained）、Source-Available PolyForm N...",
+      "audited_at": "2026-12-23T08:13:00Z"
+    },
+    {
+      "id": ".github/pull_request_template.md:pr_hygiene_and_legal_gate_omission",
+      "target_type": "github_pr_template",
+      "trust_boundary": "public_to_maintainer",
+      "vectors_checked": [
+        "secret_leakage_and_unlicensed_contribution_intake"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-23_community_governance.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast): 經靜態檢視提供之 .github/pull_request_template.md 內容，稽核項目所列之各項必要核取方塊均已明確納入且採中英雙語撰寫：(1) 資安與隱私確認區段已明確涵蓋密鑰、API 金鑰、.env 檔案、引繼碼 (tbj_rec_*)、真實使用者 UUID 與 PII；(2) 同區段已納入專案根目錄禁止新增未授權暫存檔之衛生檢查；(3) 本地驗證清單已涵蓋前端型別檢查 (npx tsc --noEmit)、Lint (npm run lint)、前端單元測試 (npm run test:run)、後端測試 (pytest) 及雙語 i18n 更新；(4) 法務與貢獻授權同意區段已包含指向 CONTRIBUTING.md（明確載明 Contributor License Grant 與商業...",
+      "audited_at": "2026-12-23T08:13:00Z"
     }
   ],
   "known_design_intents": {

@@ -1,0 +1,67 @@
+name: "✨ Feature Request / 功能建議"
+description: "Suggest a new feature or UX improvement for Tabiji / 提出 Tabiji 新功能或體驗改進建議"
+title: "[Feature]: "
+labels:
+  - "enhancement"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝您的創意與建議！Thank you for sharing your idea for Tabiji!
+
+        - 本專案由個人獨立維護且採 Source-Available 非商業授權（[PolyForm Noncommercial 1.0.0](https://github.com/tyrantpiper/tabiji/blob/main/LICENSE)）。所有建議都會被仔細閱讀，但並非每項提案都能立即排入開發；提交大型 PR 前請先在此討論取得共識（詳見 [CONTRIBUTING.md](https://github.com/tyrantpiper/tabiji/blob/main/.github/CONTRIBUTING.md)）。
+        - Tabiji is solo-maintained and Source-Available ([PolyForm Noncommercial 1.0.0](https://github.com/tyrantpiper/tabiji/blob/main/LICENSE)). Every proposal is carefully reviewed, though not all ideas can be prioritized. Please discuss here before opening any large PR (see [CONTRIBUTING.md](https://github.com/tyrantpiper/tabiji/blob/main/.github/CONTRIBUTING.md)).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Related Area / 相關功能模組"
+      description: "Which area of Tabiji does this proposal relate to? / 此建議最貼近哪個功能模組？"
+      options:
+        - "Itinerary & Timeline / 行程規劃與時間軸"
+        - "Interactive Map & Routing / 互動地圖與路線規劃"
+        - "AI Travel Assistant (BYOK) / AI 旅遊助手"
+        - "Expense Tracker & Receipts / 記帳與收據辨識"
+        - "Offline PWA & Sync / 離線快取與多人同步"
+        - "UI / UX & Bilingual i18n / 介面體驗與雙語支援"
+        - "Self-Hosting & Developer Experience / 自架與開發體驗"
+        - "Other / 其他"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Problem or Use Case / 使用情境與痛點"
+      description: "Describe the travel planning problem or friction you are experiencing. / 請描述您在旅遊規劃或使用過程中遇到的痛點或需求情境。"
+      placeholder: "When planning a trip with..., I currently cannot... / 當我規劃...行程時，目前無法..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Proposed Solution / 建議做法"
+      description: "Describe the feature or behavior you would like to see. / 請具體說明您期待的新功能或改進方式。"
+      placeholder: "Describe the proposed workflow or UI behavior... / 描述建議的互動流程或介面行為..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Alternatives or References / 替代方案或參考案例"
+      description: "Optional. Mention any workarounds, trade-offs, or inspiration from other tools. / 選填。可補充目前的替代做法或參考範例。"
+      placeholder: "Optional workarounds or references... / 選填替代做法或參考..."
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: acknowledgement
+    attributes:
+      label: "Acknowledgement / 提案確認"
+      options:
+        - label: "I have searched existing issues to avoid duplicate requests. / 我已搜尋既有 Issue 以避免重複提案。"
+          required: true
+        - label: "I understand this is a solo-maintained project and will wait for discussion before submitting any large Pull Request. / 我了解本專案由個人獨立維護，提交大型 PR 前會先等待討論共識。"
+          required: true

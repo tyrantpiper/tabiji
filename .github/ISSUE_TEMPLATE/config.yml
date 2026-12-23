@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "🔒 Security Vulnerability Report / 回報資安漏洞（私密通報）"
+    url: "https://github.com/tyrantpiper/tabiji/security/advisories/new"
+    about: "Report security vulnerabilities privately via GitHub Private Vulnerability Reporting — do NOT open a public issue. / 請透過 GitHub 私密漏洞通報回報資安問題，嚴禁公開張貼。"
+  - name: "📄 Commercial Licensing & Trademark Policy / 商業授權與商標規範"
+    url: "https://github.com/tyrantpiper/tabiji/blob/main/TRADEMARK.md"
+    about: "Review PolyForm Noncommercial terms, fork brand-asset removal rules, and commercial licensing guidelines. / 查閱非商業授權條款、Fork 品牌資產移除規範與商業授權說明。"
+  - name: "📖 Contributing Guidelines & Setup Docs / 貢獻指引與開發文件"
+    url: "https://github.com/tyrantpiper/tabiji/blob/main/.github/CONTRIBUTING.md"
+    about: "Read solo-maintained PR rules, local setup, and contributor license terms before contributing. / 參與貢獻前請先查閱獨立維護 PR 政策、本地開發與貢獻者授權條款。"

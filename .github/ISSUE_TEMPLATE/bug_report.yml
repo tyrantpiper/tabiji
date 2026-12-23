@@ -1,0 +1,90 @@
+name: "🐛 Bug Report / 問題回報"
+description: "Report a bug or unexpected behavior in Tabiji / 回報 Tabiji 系統錯誤或異常行為"
+title: "[Bug]: "
+labels:
+  - "bug"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝您協助回報問題！Thank you for helping improve Tabiji!
+
+        - 🔒 **資安漏洞請勿張貼於此**：請改用 [GitHub 私密漏洞通報](https://github.com/tyrantpiper/tabiji/security/advisories/new)。Do **not** post security vulnerabilities here; use [Private Vulnerability Reporting](https://github.com/tyrantpiper/tabiji/security/advisories/new).
+        - 🛡️ **請勿貼出敏感資料**：切勿包含真實 Gemini API Key、帳號引繼碼（`tbj_rec_*`）、JWT Token 或私人資訊。Never include real API keys, recovery keys (`tbj_rec_*`), tokens, or PII.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Affected Area / 問題所屬模組"
+      description: "Select the feature area most closely related to this bug. / 請選擇與此問題最相關的功能模組。"
+      options:
+        - "Itinerary & Timeline / 行程規劃與時間軸"
+        - "Interactive Map & Routing / 互動地圖與路線規劃"
+        - "AI Travel Assistant (BYOK) / AI 旅遊助手"
+        - "Expense Tracker & Receipts / 記帳與收據辨識"
+        - "Offline PWA & Sync / 離線快取與多人同步"
+        - "Account & Recovery Key / 帳號與引繼碼"
+        - "Self-Hosting & Build / 自架部署與建置"
+        - "Other / 其他"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: "Environment / 執行環境"
+      description: "Where did you encounter this bug? / 此問題發生於哪個環境？"
+      options:
+        - "Production Web / PWA (tabijiapp.com / travel-pwa-five.vercel.app)"
+        - "Self-Hosted / Local Development (本地開發或自架)"
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: "Device, OS & Browser / 裝置、作業系統與瀏覽器"
+      description: "Specify your device, OS version, browser, or PWA standalone mode. / 請填寫裝置型號、系統版本、瀏覽器或是否為桌面 PWA 模式。"
+      placeholder: "e.g. iPhone 16 Pro / iOS 18.3 / Safari PWA, or Windows 11 / Chrome 134"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "Bug Description / 問題描述"
+      description: "Describe what happened and what you expected to happen. / 請描述實際發生的現象以及您預期的正確行為。"
+      placeholder: "Actual behavior vs. expected behavior / 實際現象與預期行為..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: "Steps to Reproduce / 重現步驟"
+      description: "Provide step-by-step instructions so the maintainer can reproduce the issue. / 請條列可重現此問題的具體操作步驟。"
+      placeholder: |
+        1. Open / 開啟 ...
+        2. Tap or click / 點擊 ...
+        3. Observe / 觀察到錯誤 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Screenshots, Console Logs, or Error Messages / 截圖、Console 紀錄或錯誤訊息"
+      description: "Optional. Please redact any API keys, recovery keys, or private URLs before posting. / 選填。貼上前請務必遮蔽任何金鑰、引繼碼或隱私網址。"
+      placeholder: "Paste redacted logs or drag-and-drop screenshots here / 貼上脫敏日誌或拖曳截圖至此..."
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Pre-Submission Checklist / 提交前確認"
+      options:
+        - label: "I have searched existing issues to confirm this bug has not already been reported. / 我已搜尋既有 Issue，確認此問題尚未重複回報。"
+          required: true
+        - label: "This is NOT a security vulnerability and contains NO API keys, recovery keys (`tbj_rec_*`), tokens, or personal sensitive data. / 此問題非資安漏洞，且內容未包含任何 API 金鑰、引繼碼（`tbj_rec_*`）、Token 或個人敏感資料。"
+          required: true
