@@ -3,6 +3,8 @@
 > **所屬領域**: SWR v2, Zustand v5, 自癒狀態機, 深層連結 (Deep Link), 路由跳轉
 
 ## 🏛️ 架構決策 (Decisions)
+- **無競態 L1+L2 逐鍵 IDB 離線 Store 與 SWR 快取換行程同步圍欄契約 (AD-314)**: 離線查詢型 Store（holidayStore.ts）棄用非同步 Zustand persist 防 t=0ms hydration 競態，採 L1 記憶體 Map + L2 逐鍵 idb-keyval（30d supported / 1d unsupported TTL、元素級 every(isValidPublicHoliday) 驗核、typeof indexedDB 置於 try/catch 內防受限 iframe 拋 SecurityError、外層 try/finally 清除 inFlightRequests 防 L2 提早 return 洩漏、裸 fetch credentials:'omit' + 5s 超時 + 60s 冷卻 + [2020,2035] 短路）。itinerary-view.tsx 必以 dailyLocsTripId 追蹤 dailyLocs 所屬行程防 SWR 快取同步切換首幀殘影；selectEffectiveDailyLocs() 防空 {} 遮蔽 trip.daily_locations；useTripHolidays 僅依賴原始字串 [pairsFingerprint]。
+
 - **前端帶書籤滾動聊天記憶、單次消費 sessionStorage 跨頁 AI 匯入交接與無污點 MISSING_KEY_SENTINEL 契約 (AD-310)**: frontend/components/chat-widget.tsx 必採 (summary, coveredCount) 帶書籤滾動壓縮確保送往後端之歷史為 [0..coveredCount-1 摘要] + [coveredCount..最新原文] 零中段蒸發，切點經 computeRollingSummaryCutIndex 對齊用戶回合並以 summaryTripGenRef 阻斷跨行程串場；後端摘要端點對 [對話記憶摘要] 放寬至 1,200 字防二輪腰斬。缺金鑰提示必以 MISSING_KEY_SENTINEL='__SETUP_REQUIRED__' 於渲染期翻譯並自歷史陣列排除（消滅 CodeQL #200 污點流且即時切換語系）。frontend/lib/ai-import-handoff.ts 採 60s TTL、100K 上限、全 try/catch 單次消費 sessionStorage 交接以解詳情頁缺 CreateTripModal 事件蒸發，關窗清草稿並以 useCallback 穩定 onOpenChange；批次卡支援中文數字天數、混合/別名結構、取消 3 筆截斷、錯誤提示與單筆防連點鎖。
 
 - **SWR 響應式鍵去重與 AppShell 預熱錯峰暨 TripDialogs AbortError 禁同步重跑契約 (AD-303)**: frontend/lib/hooks.ts 嚴禁於掛載期以無條件 useEffect(() => mutate()) 繞過 SWR 去重，統一由響應式鍵 [tripId, userId] 搭配 revalidateOnMount: true 與 dedupingInterval: 8000 對齊 app-shell.tsx 3500ms 隱形預熱（保留 __resetTripDetailMutateMapForTesting 匯出），將 iOS 冷啟動 /api/trips/{id} 穩控於 1x。TripDialogs.tsx 必建 AbortController 透傳 aiApi.generateTripStream，關窗/卸載自動 abort() 且 catch 中遇 AbortError 或 signal.aborted 立即退出，嚴禁落入 aiApi.generateTrip 同步重跑；api.ts consumeTripStream 必於 finally 呼叫 reader.cancel()。
@@ -75,6 +77,8 @@
 - **記憶體動態類別收割與零註冊表解耦法則 (Dynamic In-Memory Category Harvesting)**: 自訂分類嚴禁在後端建立 category 表與 CRUD 端點。類別自包含於 POI 的 custom:<emoji>:<name>:<colorHex> 字串中；UI 篩選器透過純函數 extractCategoriesFromPois 在記憶體中動態收割並依據 name 複合主鍵收斂，實現零伺服器負擔、離線天生相容與無 POI 時自動消退。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **holidayStore L2 命中洩漏 Singleflight、SWR 快取換行程 1 幀殘影與空 {} 遮蔽陷阱 (FP-195)**: ensureHolidays() 於 L2 IDB 命中提前 return 略過內層 finally 清除 inFlightRequests，致 TTL 到期後永久回傳舊 Promise；typeof indexedDB 放 try/catch 外在受限 iframe 同步拋 SecurityError；SWR 同步回傳快取行程時 dailyLocs 滯後 1 幀清空會閃現他國假日；dailyLocsOverride ?? trip.daily_locations 會被空 {} 遮蔽。
+
 - **聊天一次摘要缺 coveredCount 挖空中段記憶、後端 200 字腰斬舊摘要與詳情頁 CreateTripModal 缺席事件蒸發陷阱 (FP-187)**: 舊版聊天記憶聊滿 21 句壓縮第 0-10 句後永不更新也不記書籤，超過 25 句硬接最後 10 句時直接挖空第 11-16 句蒸發剛推薦景點；後端摘要端點原把每條歷史硬截 200 字致二輪滾動腰斬舊小抄；行程詳情頁未掛載 CreateTripModal 導致點擊「立即匯入行程」自訂事件石沉大海，必改採 sessionStorage 單次交接。
 
 - **AppShell 2,000ms 預熱撞破 SWR dedupingInterval: 2000、無條件 mutate() 繞過去重與模擬 iOS Object.defineProperty 踩雷陷阱 (FP-183)**: AppShell 2000ms 預熱加 chunk 載入精準踩破 2000ms 去重窗，且 hooks.ts 顯式 mutate() 繞過去重致 iOS 冷啟動重複抓行程 2-4x；於 Chrome DevTools 模擬無 requestIdleCallback 之 iOS Safari 時不可用 Object.defineProperty(window, 'requestIdleCallback', { value: undefined })（使 'requestIdleCallback' in window 仍為 true 拋 TypeError），必用 delete window.requestIdleCallback。

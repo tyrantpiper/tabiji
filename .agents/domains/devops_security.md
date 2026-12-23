@@ -3,6 +3,8 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **CF Static Assets 手動補標頭防 5xx 毒化、Sentinel 24KB 切片紀律與反跟風圍欄契約 (AD-312/315)**: Cloudflare Workers Static Assets 之 dist/_headers 不套用於程式化 env.ASSETS.fetch()，fallback worker.js 命中資產必手動補寫 Content-Type、Cache-Control、X-Content-Type-Options: nosniff、Vary: Origin、X-Holiday-Source 並於 HEAD/非 200/499 顯式 body.cancel()；僅 status===404 可降級 200 supported=false (1d)，5xx/異常一律回 503 no-store 杜絕 CDN 快取毒化。Security Sentinel runner.py 逾 24,000 字元走 stdin 會致 agy.exe 遺失程式碼且 --mode duel 硬鎖 45s，候選單檔 code_snippet 必切分 <=18,500 字元並於頂層終端執行。反跟風圍欄：禁對 BYOK 聊天/OCR 盲套預設開 Log 之 CF AI Gateway、禁在綁自訂網域前關 search-proxy workers_dev、禁裸刪 main.py 隨機 salt、20 條短偏好不需 pgvector。
+
 - **GitHub Code Scanning 開放告警實查門禁、發布前衛生四檢與並排實機 A/B 驗收契約 (AD-311)**: 因 GitHub Actions CodeQL Workflow 於 main 新開 High 告警仍回傳 success 綠燈，發布驗收必補查 gh api 'repos/tyrantpiper/tabiji/code-scanning/alerts?state=open' 確認 0 open；測試檔 URL 模擬比對一律用 new URL() 嚴驗 protocol === 'https:' && hostname === ...（防 CodeQL #183-#197），測試假金鑰一律採字串拼接防 Secret Scanning。推送前必清本機 semantic_fallback_audit.log（含 backend/ 內本機日誌免手動 Canary 打進映像）與重複候選檔；測試樁可為 None 之例外屬性必宣告 BaseException | None 並於 raise 前判空防 Pyrefly(bad-raise)。大型 AI/排序/權限變更禁單靠離線單測綠燈與台帳守恆結案，必執行舊版 vs 新版同題真實模型 A/B 對打、線上 DB 統計盤點、0% Canary 預檢與 @mcp:chrome 1 對 1 F12/五雲日誌對照。
 
 - **Vercel ignoreCommand 零無效建置、語意版本下界哨兵與 MCP 零阻塞脫敏契約 (AD-305)**: frontend/vercel.json 必宣告 ignoreCommand 僅於 frontend/ 有異動時建置（將純後端/文件 commit 之 Vercel 建置浪費由 60% 歸零）。backend/tests/test_orjson_removal_sentinel.py 必採 _assert_min_package_version()（相容 PEP 508 extras）檢核最低安全版本下界，嚴禁精確字串鎖版阻斷 Dependabot 升級。backend/routers/mcp.py 必記錄結構化 method（經 CRLF 淨化與 user_id 遮罩），PAT 查庫 get_user_record_by_key_id() 必包入 run_in_threadpool 避免阻塞主事件迴圈，並依切斯特頓圍欄維持既有 OAuth JWT 無狀態驗簽避免踢斷已授權 Google Gemini 連接器。
@@ -135,6 +137,10 @@
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **runner.py 24KB Stdin 截斷、45s Duel 硬上限與 ai.py 2-Arg Mock TypeError 陷阱 (FP-196)**: runner.py prompt 逾 24,000 字元改走 stdin 時 agy.exe -p --sandbox 收不到程式碼回 INCONCLUSIVE，--mode duel 硬鎖 45s 且巢狀子代理呼叫 agy.exe 必逾時；ai.py 在國定假日當日無條件傳 holiday_context= 會炸毀既有 2 參數 mock（必拆檢 AsyncMock.side_effect 簽章）。
+
+- **Cloudflare dist/_headers 對 env.ASSETS.fetch() 靜默失效與 5xx 快取毒化陷阱 (FP-192)**: Cloudflare Workers Static Assets 靜態規則檔 dist/_headers 不套用於程式化 env.ASSETS.fetch()，正規化回傳若未手動重建 Headers 會遺失 30d Cache-Control 與 nosniff；fallback Worker 未嚴格區分 404 與暫時性 5xx 會將 5xx 毒化為 24h 200 supported=false。
+
 - **離線綠燈與台帳守恆盲區、孤兒 SYSTEM 範例行程殘留、SW 頁面層快取標頭遮蔽與免費無 Key 搜尋三輪撞滿 8 秒陷阱 (FP-190)**: 離線單測全綠與 562/562 台帳守恆無法驗證真實 AI 判斷飄移、線上既有資料分布（8/562 行程日 sort_order 錯置）與跨洋真實延遲，必做同題並排 A/B 與實機 F12/五雲日誌對照；測試帳號登入自動種下 created_by='SYSTEM' 範例行程（繞過 trips.py#L2674 房主禁退守衛）後 POST /leave 僅刪成員不刪主檔，會在正式庫遺留 0 成員範例副本須於 docs/migrations/backups/ 脫敏備份後精準清理（或滿 1h 冷卻跑 manage_test_accounts.py --purge）；首頁 Serwist SW（frontend/app/sw.ts#L103-L114）攔截圖片會使 F12 頁面層隱藏 cf-cache-status（邊緣實際 avif 33ms/webp 25ms 100% HIT）；tabidachi-search-proxy 未注入 Tavily/Firecrawl Key 時遇 DDG 7/11 202 疊加 web_search_engine.py:444-450 重複查維基三輪撞滿 8s。
 
 - **CodeQL Workflow 綠燈遮蔽 16 筆新告警、變數改名指紋重開與明文地名日誌/狀態污點流陷阱 (FP-184)**: GitHub CodeQL Workflow 預設於推送 main 新開 16 筆 High 告警仍亮 success 綠燈，未主動查開放告警列表會漏看；將 model_manager.py 既關誤報變數 api_key 改名 clean_key 會使 #101 指紋漂移同秒關閉重開 #182；測試檔 url.includes(...) 一次觸發 15 筆 #183-#197；geocode_service.py 印出 sanitized[:40] 或 {e} 觸發 #198/#199，chat-widget.tsx 將缺金鑰文案直接存入訊息陣列觸發 #200。

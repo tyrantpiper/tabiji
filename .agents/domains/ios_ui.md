@@ -56,6 +56,8 @@
 - **Framer Motion 一次性動畫遞增 key 重播**: 鈴鐺動畫以 key={ringCount} 重播，取代布林狀態重設，消除快速連點卡死。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **React Compiler 1.0 元件內 try/finally 造成 34.4% 靜默 Bailout 陷阱 (FP-197)**: Next.js 開啟 reactCompiler: true 後元件內撰寫 try/finally 不報錯但會讓 babel-plugin-react-compiler 靜默跳過整支元件最佳化（全站 107/311 函式跳過，75.7% 元兇為 try/finally，涵蓋 chat-widget、itinerary-view、EditableDailyTips、TripDialogs）；新元件與 Hook 必禁元件內 try/finally 並以編譯器實測把關 skip=0, err=0。
+
 - **MapLibre v6.11+ 觸控長按缺 onTouchStart 重置、雙指捏合誤彈抽屜與桌機右鍵雙重觸發陷阱 (FP-170)**: 僅於 onMouseDown 重置 isMoveDetectedRef 會讓手機滑過地圖後永久鎖死長按插針；補 onTouchStart 若未攔截 touches.length > 1 會導致兩指縮放誤開景點抽屜；桌機右鍵按住 >=500ms 若未在 handlePointerStart 排除 button !== 0 則會與原生 onContextMenu 雙重觸發插針。
 
 - **DetailDialog 棄編卡死、清空預約碼彈回、懸空 aria-controls 與清單 mid-flight prop 抹除陷阱 (FP-166)**: DetailDialog 關窗未重設 isEditing 導致重開卡在編輯框且隱藏門票列；useEffect([isEditing]) 無法區分取消與儲存成功，清空 reservation_code 儲存瞬間彈回舊 prop；收合態無條件輸出 aria-controls 指向不存在 DOM；EditableDailyChecklist 未於提交成功推進 lastSyncedItemsPropRef 導致關閉新增表單時被舊 mid-flight prop 抹除剛提交的快選項。

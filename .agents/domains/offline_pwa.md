@@ -3,6 +3,8 @@
 > **所屬領域**: Service Worker (Serwist), IndexedDB (idb-keyval), Cache Storage, PWA Standalone
 
 ## 🏛️ 架構決策 (Decisions)
+- **雙軌零成本國定假日 SSOT 與獨立 Cloudflare Workers Static Assets 交付契約 (AD-312)**: 全球國定假日採雙軌零成本 SSOT：Cloud Run 內嵌 holidays>=0.111,<1.0 負責 AI 0ms 記憶體查表與本機/預覽 API，生產前端由獨立 Cloudflare Workers Static Assets Worker（tabijiapp-static-holidays，run_worker_first=false，精準綁定 tabijiapp.com 與 www.tabijiapp.com 之 /api/travel-data/holidays/*，每月 GitHub Actions 自動發布 4,064 檔）直接分發以達成 0ms CPU、無限免費請求與 0 次喚醒 Cloud Run。嚴禁將預生成靜態 JSON 寫入 frontend/public/（會觸發 build-sw.mjs globPatterns public/**/* 撐爆 iOS Safari Serwist Precache）。
+
 - **MapLibre 實體版號 Worker 與 Serwist PrecacheRoute 禁 ?v= 查詢參數契約 (AD-292)**: 因 sw.ts 啟用 skipWaiting: true + clientsClaim: true、Cloudflare 對 www/sw.js 設 4h 快取，且 Serwist PrecacheRoute 僅忽略 utm_*/fbclid，MapLibre Worker 嚴禁使用 ?v=<version> 查詢參數（會導致離線 100% Precache Miss）；必由 copy-maplibre-worker.mjs 輸出實體版號檔名 /maplibre/maplibre-gl-worker-<version>.mjs、跳過 0-byte shared.mjs、清除舊檔與 *.map 並剝除檔尾懸空 //# sourceMappingURL=...，同時於 next.config.mjs 建置期以 env.NEXT_PUBLIC_MAPLIBRE_VERSION 內聯版號（禁前端直引 maplibre-gl/package.json 洩漏 6.7KB JSON）。
 
 - **Service Worker /go/* 雙層隔離與凍結字面量契約相容法則 (AD-289)**: 同源 /go 與 /go/* 轉址路徑必須同時於 frontend/lib/sw-routing.ts 列入 NetworkOnly 並排除於 isNavigationFallbackRequest，且於 frontend/app/sw.ts 全域 fallbacks 保留字面量 request.destination === 'document' 並串接 && isDocumentFallbackAllowed(request, self.location.origin)（Serwist HandlerDidErrorCallbackParam 僅傳 request/event/error/state，且兩支凍結測試斷言該字面量）。任何 sw.ts / sw-routing.ts 或預快取靜態資產結構（如 MapLibre 實體版號 Worker 檔名）異動後必執行 `node ./scripts/copy-maplibre-worker.mjs && node ./scripts/build-sw.mjs` 重建 `frontend/public/sw.js`（僅變動 `gitRev` 短 SHA 雜訊時才還原不提交）。
@@ -38,6 +40,8 @@
 - **冷啟動零閃爍夜幕協調防線**: manifest.json 與 themeColor 鎖定為 #162832，硬骨架透過 standalone 媒體查詢自適應，水合掛載時無縫交棒。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **Nager.Date 缺亞洲五國/2026 JP 漏日、caches.default 冷啟動與 public/ Serwist 爆倉陷阱 (FP-191)**: Nager.Date 對 TW/TH/MY/MO/AE 回 HTTP 204 且 2026/JP 漏 05-03 與 09-22；edge-shield caches.default 屬單機房暫存，遇 Cloud Run min-instances=0 冷 PoP 仍吃 1.5-4s 冷啟動且 Workers Free CPU 上限實為 10ms（非 50ms）；將 4,064 檔塞入 frontend/public/ 會被 build-sw.mjs globPatterns public/**/* 全部納入 Serwist Precache 撐爆 iOS Safari。
+
 - **?v= 查詢參數破 Serwist PrecacheRoute 離線命中與 0-byte shared.mjs / 懸空 sourceMappingURL 404 陷阱 (FP-168)**: 對預快取 Worker URL 附加 ?v=<version> 會因 Serwist PrecacheRoute 未忽略 v 參數而在離線時 100% Cache Miss；另 maplibre-gl >= 6.13 之 shared.mjs 為 0 byte 且原樣複製 worker.mjs 會保留指向不存在 .map 之 //# sourceMappingURL=... 觸發 DevTools 404，必改實體版號檔名並剝除 sourceMappingURL。
 
 - **Chrome 個人分頁快照殘留 tbj_rec_* 至子代理人日誌與 Unsplash crossOrigin 首載快取異常觀察 (FP-162)**: @mcp:chrome 實測若切至已登入固定測試帳號「個人」分頁並執行快照，會將 49 碼 tbj_rec_* 明文寫入孫層子代理人 Brain 目錄（如 294e47c4、2d5bc185），完測必切回行程首頁並於刪對話時複查清理整個子樹。另 Chrome 首次以 crossOrigin='anonymous' 載入預設東京 Unsplash 封面曾遇 net::ERR_FAILED，經 fetch(..., { mode: 'cors' }) 後即轉 200 並無污染輸出 canvas（疑與瀏覽器既有 no-cors 快取或 SW 互動有關），含真實行程匯出 PDF 時須確認封面圖穩定入檔。
