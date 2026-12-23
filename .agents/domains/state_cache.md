@@ -3,6 +3,8 @@
 > **所屬領域**: SWR v2, Zustand v5, 自癒狀態機, 深層連結 (Deep Link), 路由跳轉
 
 ## 🏛️ 架構決策 (Decisions)
+- **前端帶書籤滾動聊天記憶、單次消費 sessionStorage 跨頁 AI 匯入交接與無污點 MISSING_KEY_SENTINEL 契約 (AD-310)**: frontend/components/chat-widget.tsx 必採 (summary, coveredCount) 帶書籤滾動壓縮確保送往後端之歷史為 [0..coveredCount-1 摘要] + [coveredCount..最新原文] 零中段蒸發，切點經 computeRollingSummaryCutIndex 對齊用戶回合並以 summaryTripGenRef 阻斷跨行程串場；後端摘要端點對 [對話記憶摘要] 放寬至 1,200 字防二輪腰斬。缺金鑰提示必以 MISSING_KEY_SENTINEL='__SETUP_REQUIRED__' 於渲染期翻譯並自歷史陣列排除（消滅 CodeQL #200 污點流且即時切換語系）。frontend/lib/ai-import-handoff.ts 採 60s TTL、100K 上限、全 try/catch 單次消費 sessionStorage 交接以解詳情頁缺 CreateTripModal 事件蒸發，關窗清草稿並以 useCallback 穩定 onOpenChange；批次卡支援中文數字天數、混合/別名結構、取消 3 筆截斷、錯誤提示與單筆防連點鎖。
+
 - **SWR 響應式鍵去重與 AppShell 預熱錯峰暨 TripDialogs AbortError 禁同步重跑契約 (AD-303)**: frontend/lib/hooks.ts 嚴禁於掛載期以無條件 useEffect(() => mutate()) 繞過 SWR 去重，統一由響應式鍵 [tripId, userId] 搭配 revalidateOnMount: true 與 dedupingInterval: 8000 對齊 app-shell.tsx 3500ms 隱形預熱（保留 __resetTripDetailMutateMapForTesting 匯出），將 iOS 冷啟動 /api/trips/{id} 穩控於 1x。TripDialogs.tsx 必建 AbortController 透傳 aiApi.generateTripStream，關窗/卸載自動 abort() 且 catch 中遇 AbortError 或 signal.aborted 立即退出，嚴禁落入 aiApi.generateTrip 同步重跑；api.ts consumeTripStream 必於 finally 呼叫 reader.cancel()。
 
 - **全棧行程天數單一真相 (trip-days.ts)、0ms 樂觀縮短隔離與純日曆防滾動契約 (AD-297)**: 前端全站天數與日期算術統一走 frontend/lib/trip-days.ts（MAX_TRIP_DAYS=365，嚴禁 || 7 或 Math.max(..., 5) 墊底）：parseLocalYmd 必回驗年月日防 2026-02-31 靜默滾動；diffDaysLocal 用 Date.UTC 免疫 DST 23h/25h；addDaysLocal/formatLocalYmd 全程本地日曆防跨時區 ±1 日偏移。當具明確起迄日（effectiveDates > 0）時僅採 Math.max(1, effectiveDates, effectiveActivities)，嚴禁計入 daily_locations 或陳舊 total_days（護 itinerary-view.tsx 0ms 樂觀縮短不反彈）；僅無日期草稿才參照正整數 daily_locations 與 total_days。ChatWidget 必以 tripDetail?.id === activeTripId 隔離殘留快取；DateTimePickers 無有效 tripStartDate 必隱藏月曆、上下月鎖定行程月份、於 Popover onOpenChange 同步月份（合規 React Compiler）；ExpenseDialog 統一 normalizeDateYmd 並為區間外舊帳自動保留原日期 <option>。
@@ -73,6 +75,8 @@
 - **記憶體動態類別收割與零註冊表解耦法則 (Dynamic In-Memory Category Harvesting)**: 自訂分類嚴禁在後端建立 category 表與 CRUD 端點。類別自包含於 POI 的 custom:<emoji>:<name>:<colorHex> 字串中；UI 篩選器透過純函數 extractCategoriesFromPois 在記憶體中動態收割並依據 name 複合主鍵收斂，實現零伺服器負擔、離線天生相容與無 POI 時自動消退。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **聊天一次摘要缺 coveredCount 挖空中段記憶、後端 200 字腰斬舊摘要與詳情頁 CreateTripModal 缺席事件蒸發陷阱 (FP-187)**: 舊版聊天記憶聊滿 21 句壓縮第 0-10 句後永不更新也不記書籤，超過 25 句硬接最後 10 句時直接挖空第 11-16 句蒸發剛推薦景點；後端摘要端點原把每條歷史硬截 200 字致二輪滾動腰斬舊小抄；行程詳情頁未掛載 CreateTripModal 導致點擊「立即匯入行程」自訂事件石沉大海，必改採 sessionStorage 單次交接。
+
 - **AppShell 2,000ms 預熱撞破 SWR dedupingInterval: 2000、無條件 mutate() 繞過去重與模擬 iOS Object.defineProperty 踩雷陷阱 (FP-183)**: AppShell 2000ms 預熱加 chunk 載入精準踩破 2000ms 去重窗，且 hooks.ts 顯式 mutate() 繞過去重致 iOS 冷啟動重複抓行程 2-4x；於 Chrome DevTools 模擬無 requestIdleCallback 之 iOS Safari 時不可用 Object.defineProperty(window, 'requestIdleCallback', { value: undefined })（使 'requestIdleCallback' in window 仍為 true 拋 TypeError），必用 delete window.requestIdleCallback。
 
 - **activeTrip?.total_days 恆為 undefined 回退 7、單測自造欄位盲區、月曆無日期變 Day 25 與樂觀縮短反彈陷阱 (FP-174)**: GET /api/trips 缺 total_days 加單測 mock 捏造 total_days: 3 掩蓋全站 1-6 天顯示 7 天缺陷；DateTimePickers 硬鎖 Math.max(..., 5) 且無 start_date 時點擊 25 號直傳 onChangeDay(25)；有明確起迄日時將 daily_locations 計入天數會破壞 itinerary-view.tsx 0ms 樂觀縮短；Postgres 空白時間戳未經 normalizeDateYmd 會在 ExpenseDialog 產生畸形重複選項。

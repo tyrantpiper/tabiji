@@ -3,6 +3,8 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **GitHub Code Scanning 開放告警實查門禁、發布前衛生四檢與並排實機 A/B 驗收契約 (AD-311)**: 因 GitHub Actions CodeQL Workflow 於 main 新開 High 告警仍回傳 success 綠燈，發布驗收必補查 gh api 'repos/tyrantpiper/tabiji/code-scanning/alerts?state=open' 確認 0 open；測試檔 URL 模擬比對一律用 new URL() 嚴驗 protocol === 'https:' && hostname === ...（防 CodeQL #183-#197），測試假金鑰一律採字串拼接防 Secret Scanning。推送前必清本機 semantic_fallback_audit.log（含 backend/ 內本機日誌免手動 Canary 打進映像）與重複候選檔；測試樁可為 None 之例外屬性必宣告 BaseException | None 並於 raise 前判空防 Pyrefly(bad-raise)。大型 AI/排序/權限變更禁單靠離線單測綠燈與台帳守恆結案，必執行舊版 vs 新版同題真實模型 A/B 對打、線上 DB 統計盤點、0% Canary 預檢與 @mcp:chrome 1 對 1 F12/五雲日誌對照。
+
 - **Vercel ignoreCommand 零無效建置、語意版本下界哨兵與 MCP 零阻塞脫敏契約 (AD-305)**: frontend/vercel.json 必宣告 ignoreCommand 僅於 frontend/ 有異動時建置（將純後端/文件 commit 之 Vercel 建置浪費由 60% 歸零）。backend/tests/test_orjson_removal_sentinel.py 必採 _assert_min_package_version()（相容 PEP 508 extras）檢核最低安全版本下界，嚴禁精確字串鎖版阻斷 Dependabot 升級。backend/routers/mcp.py 必記錄結構化 method（經 CRLF 淨化與 user_id 遮罩），PAT 查庫 get_user_record_by_key_id() 必包入 run_in_threadpool 避免阻塞主事件迴圈，並依切斯特頓圍欄維持既有 OAuth JWT 無狀態驗簽避免踢斷已授權 Google Gemini 連接器。
 
 - **/api/users/{id}/profile 嚴格本人限定、SHA-256 脫敏雙層限流與全回應 no-store/Retry-After 契約 (AD-300)**: GET /api/users/{user_id}/profile 必先經前置 OrderedDict(4096) 1s 節流掃描 O(1) 攤銷右端 XFF IP 限流 (240/min) -> Depends(get_verified_user) -> @limiter.shared_limit('60/minute', scope='users_get_profile')；SlowAPI 鍵值必採 uid:{sha256(uid.lower())[:24]}（禁明文 36 碼 UUID 寫入 SlowAPI 429 WARNING，守 AD-144）。授權鎖定嚴格 Self-Only（非本人 0 查庫 403、畸形 UUID 嚴驗 re.ASCII 8-4-4-4-12 400、僅選 id, name, avatar_url 移除 email、補非 dict 列降級守衛與脫敏 logger.warning）；deps.py 全 401 與 main.py _hardened_rate_limit_exceeded_handler 全 429 統一注入 Cache-Control: no-store 與 RFC 9110 Retry-After。
@@ -133,6 +135,10 @@
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **離線綠燈與台帳守恆盲區、孤兒 SYSTEM 範例行程殘留、SW 頁面層快取標頭遮蔽與免費無 Key 搜尋三輪撞滿 8 秒陷阱 (FP-190)**: 離線單測全綠與 562/562 台帳守恆無法驗證真實 AI 判斷飄移、線上既有資料分布（8/562 行程日 sort_order 錯置）與跨洋真實延遲，必做同題並排 A/B 與實機 F12/五雲日誌對照；測試帳號登入自動種下 created_by='SYSTEM' 範例行程（繞過 trips.py#L2674 房主禁退守衛）後 POST /leave 僅刪成員不刪主檔，會在正式庫遺留 0 成員範例副本須於 docs/migrations/backups/ 脫敏備份後精準清理（或滿 1h 冷卻跑 manage_test_accounts.py --purge）；首頁 Serwist SW（frontend/app/sw.ts#L103-L114）攔截圖片會使 F12 頁面層隱藏 cf-cache-status（邊緣實際 avif 33ms/webp 25ms 100% HIT）；tabidachi-search-proxy 未注入 Tavily/Firecrawl Key 時遇 DDG 7/11 202 疊加 web_search_engine.py:444-450 重複查維基三輪撞滿 8s。
+
+- **CodeQL Workflow 綠燈遮蔽 16 筆新告警、變數改名指紋重開與明文地名日誌/狀態污點流陷阱 (FP-184)**: GitHub CodeQL Workflow 預設於推送 main 新開 16 筆 High 告警仍亮 success 綠燈，未主動查開放告警列表會漏看；將 model_manager.py 既關誤報變數 api_key 改名 clean_key 會使 #101 指紋漂移同秒關閉重開 #182；測試檔 url.includes(...) 一次觸發 15 筆 #183-#197；geocode_service.py 印出 sanitized[:40] 或 {e} 觸發 #198/#199，chat-widget.tsx 將缺金鑰文案直接存入訊息陣列觸發 #200。
+
 - **SlowAPI 明文 uid 鍵外洩 36 碼原始 UUID、滿載 IP 限流 O(N) 放大 92 倍與公開測試誤嵌主帳號 UUID 陷阱 (FP-180)**: SlowAPI 429 WARNING 原樣印出 key_func 回傳值，未做 SHA-256 雜湊會將未升級 Legacy 帳號原始 UUID 外洩進 Cloud Logging；滿載 4,096 IP 每次無條件全掃描使單核事件迴圈變慢 92 倍（684.9ms -> 節流 1s 掃描降至 8.3ms）；新建公開測試誤貼站主實 UUID 因 test_test_user_pool_sentinel.py 漏納 MAIN_USER_SHA256 而靜默放行，提交前必跑機密與實 UUID 掃描。
 
 - **cloudinary-proxy 誤用 HEAD 探測誤判快取 BYPASS 與 Cloud Run remoteIp 誤將 Vercel 邊緣中轉當終端 IP 陷阱 (FP-179)**: cloudinary-proxy 僅對 GET 讀寫 caches.default（刻意跳過 HEAD），用 HEAD 探測必不命中而誤判為 P1 快取失效（真實 GET 實測 4/4 HIT 零回源）；非 /api* 路徑（如 /.well-known/*）經 Client -> CF -> Vercel lhr1 -> Cloud Run，Cloud Run remoteIp 呈現的是 Vercel 出站 AWS IP，追查真實終端來源必交叉查 Cloudflare Zone GraphQL/Observability。
