@@ -2312,6 +2312,7 @@ async def stream_chat_generator(
     summary_first_token_ttft_ms: Optional[int] = None
     summary_final_first_token_ttft_ms: Optional[int] = None
     summary_first_chunk_ms: Optional[int] = None
+    summary_final_first_chunk_ms: Optional[int] = None
     summary_model_used: Optional[str] = None
     summary_decision_fallback = False
     summary_tool_call_count = 0
@@ -2326,8 +2327,20 @@ async def stream_chat_generator(
     geo_elapsed_holder: Dict[str, Optional[int]] = {"ms": None}
     search_t0: Optional[float] = None
 
+    def _mark_first_chunk() -> None:
+        nonlocal summary_first_chunk_ms, summary_final_first_chunk_ms
+        if summary_first_chunk_ms is not None and summary_final_first_chunk_ms is not None:
+            return
+        elapsed_ms = int(round((time.monotonic() - req_start_mono) * 1000))
+        if summary_first_chunk_ms is None:
+            summary_first_chunk_ms = elapsed_ms
+        if summary_final_first_chunk_ms is None:
+            summary_final_first_chunk_ms = elapsed_ms
+
     def _mark_first_output() -> None:
         nonlocal summary_first_token_ttft_ms, summary_final_first_token_ttft_ms
+        if summary_first_token_ttft_ms is not None and summary_final_first_token_ttft_ms is not None:
+            return
         elapsed_ms = int(round((time.monotonic() - req_start_mono) * 1000))
         if summary_first_token_ttft_ms is None:
             summary_first_token_ttft_ms = elapsed_ms
@@ -3424,6 +3437,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 )
 
                 while True:
+                    summary_final_first_chunk_ms = None
                     sanitizer = StreamLookaheadSanitizer(window_size=30)
                     stream_start_ts = asyncio.get_running_loop().time()
                     first_output_deadline = model_first_output_deadline
@@ -3526,8 +3540,8 @@ Live geographic coordinates have been verified above. When recommending nearby r
                             finally:
                                 pending_task = None
 
-                            if summary_first_chunk_ms is None:
-                                summary_first_chunk_ms = int(round((time.monotonic() - req_start_mono) * 1000))
+                            if summary_first_chunk_ms is None or summary_final_first_chunk_ms is None:
+                                _mark_first_chunk()
                             last_chunk = chunk  # 持續記錄最後 chunk（含 grounding_metadata）
 
                             # 心跳檢查
@@ -3695,6 +3709,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     diag = summarize_response_diagnostics(last_chunk)
                     logger.warning(f"⚠️ [Stream] {candidate_model} 回傳空白內容 (thought-only/empty): {diag}")
                     record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
+                    summary_final_first_chunk_ms = None
                     if emitted_any_output:
                         summary_reset_count += 1
                         summary_final_first_token_ttft_ms = None
@@ -3704,7 +3719,6 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         summary_fallback_count += 1
                     yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                     full_text = ""
-                    summary_first_chunk_ms = None
                     sources = copy.deepcopy(prefetched_sources)
                     contents = copy.deepcopy(prefetched_contents)
                     collected_thought_signature = None
@@ -3783,6 +3797,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     yield f'event: error\ndata: {json.dumps({"message": partial_detail, "code": partial_code, "detail": partial_detail, "partial_preserved": True})}\n\n'
                     return
 
+                summary_final_first_chunk_ms = None
                 if emitted_any_output:
                     summary_reset_count += 1
                     summary_final_first_token_ttft_ms = None
@@ -3793,7 +3808,6 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     summary_fallback_count += 1
                 yield f'event: thinking\ndata: {json.dumps({"status": "fallback", "model": candidate_model})}\n\n'
                 full_text = ""  # 重置，避免拼接到殘片
-                summary_first_chunk_ms = None
                 sources = copy.deepcopy(prefetched_sources)  # 🛡️ 還原 prefetched sources，杜絕失敗輪次污染下一個模型
                 contents = copy.deepcopy(prefetched_contents)  # 🛡️ 還原 prefetched contents
                 collected_thought_signature = None
@@ -3965,6 +3979,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     "geo_ms": summary_geo_ms,
                     "pre_stream_ms": summary_pre_stream_ms,
                     "first_chunk_ms": summary_first_chunk_ms,
+                    "final_first_chunk_ms": summary_final_first_chunk_ms,
                     "first_token_ttft_ms": summary_first_token_ttft_ms,
                     "final_first_token_ttft_ms": summary_final_first_token_ttft_ms,
                     "total_ms": int(round((time.monotonic() - req_start_mono) * 1000)),

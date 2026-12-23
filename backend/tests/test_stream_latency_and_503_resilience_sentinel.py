@@ -56,10 +56,17 @@ def _make_chunk(text: str) -> SimpleNamespace:
 
 
 class _MockAsyncStream:
-    def __init__(self, items, *, fail_after=None, error=None, delay_before_first=0.0):
+    def __init__(
+        self,
+        items,
+        *,
+        fail_after: int | None = None,
+        error: BaseException | None = None,
+        delay_before_first: float = 0.0,
+    ):
         self._items = list(items)
         self._fail_after = fail_after
-        self._error = error
+        self._error: BaseException | None = error
         self._delay = delay_before_first
         self._idx = 0
         self.closed = False
@@ -71,6 +78,8 @@ class _MockAsyncStream:
         if self._idx == 0 and self._delay > 0:
             await asyncio.sleep(self._delay)
         if self._fail_after is not None and self._idx >= self._fail_after:
+            if self._error is None:
+                raise RuntimeError("_MockAsyncStream configured with fail_after but error=None")
             raise self._error
         if self._idx >= len(self._items):
             raise StopAsyncIteration
@@ -1135,6 +1144,568 @@ async def test_review_poi_same_tick_completion_preserves_overpass_priority_and_q
     assert model_manager._is_model_soft_demoted("gemini-3.5-flash-lite", api_key=k) is False
     model_manager.record_model_error("gemini-3.5-flash-lite", api_key=k, is_rate_limit=False)
     assert model_manager._is_model_soft_demoted("gemini-3.5-flash-lite", api_key=k) is True
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Gate 2a Regression Lock: Initial vs Final Chunk/TTFT Parity Across Fallback
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_regression_gate2a_first_chunk_and_ttft_parity_across_reset_fallback(capsys):
+    """Gate 2a (2454c6d1c4b5) Regression Lock:
+    When primary model emits <140 chars then drops with 503 (triggering event: reset + fallback),
+    chat_stream_summary MUST keep initial (first_chunk_ms <= first_token_ttft_ms) and final
+    (final_first_chunk_ms <= final_first_token_ttft_ms) pairs semantically aligned so
+    first_token_ttft_ms < first_chunk_ms inversion is impossible."""
+    model_manager.__reset_circuit_state_for_testing()
+    attempt = {"n": 0}
+
+    async def midstream_503_then_fallback(*, model, contents, config):
+        attempt["n"] += 1
+        if attempt["n"] == 1:
+            return _MockAsyncStream(
+                [_make_chunk("這是一段超過三十六個字元且小於一百四十個字元的前導串流片段用來重現線上五零三重置錯位問題")],
+                fail_after=1,
+                error=_make_api_error(503, "mid-stream 503 after <140 chars"),
+            )
+        await asyncio.sleep(0.15)
+        return _MockAsyncStream([_make_chunk("備援模型完整成功回覆。")])
+
+    mock_client = MagicMock()
+    mock_client.aio.models.generate_content_stream = midstream_503_then_fallback
+
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_client), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        events = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_reset_parity"),
+                history=[],
+                message="幫我規劃東京三天兩夜行程",
+                raw_user_message="幫我規劃東京三天兩夜行程",
+                locale="zh",
+            )
+        ]
+
+    out = capsys.readouterr().out
+    assert "event: reset" in "".join(events)
+    summaries = _parse_summary_logs(out)
+    assert len(summaries) == 1
+    s = summaries[0]
+    assert s["outcome"] == "ok"
+    assert s["reset_count"] == 1
+    assert s["fallback_count"] == 1
+    for field in ("first_chunk_ms", "final_first_chunk_ms", "first_token_ttft_ms", "final_first_token_ttft_ms"):
+        assert isinstance(s[field], int) and s[field] >= 0, f"Expected int >= 0 for {field}, got {s.get(field)!r}"
+    # Initial pair non-inverted (Wave 5E compatible)
+    assert s["first_chunk_ms"] <= s["first_token_ttft_ms"]
+    # Final pair non-inverted and tracks post-reset fallback attempt
+    assert s["final_first_chunk_ms"] <= s["final_first_token_ttft_ms"]
+    assert s["final_first_chunk_ms"] >= s["first_chunk_ms"] + 100
+    assert s["final_first_token_ttft_ms"] >= s["first_token_ttft_ms"] + 100
+    # Initial TTFT stays on attempt 1 while final_first_chunk_ms advances to attempt 2
+    assert s["first_token_ttft_ms"] < s["final_first_chunk_ms"]
+
+
+@pytest.mark.asyncio
+async def test_regression_first_chunk_parity_empty_fallback_buffered_retry_and_all_failed(capsys):
+    """Verify initial vs final chunk/TTFT invariants across all edge cases:
+    1) Benign normal stream: initial == final for both chunk and TTFT.
+    2) empty_fallback with whitespace (event: reset): both pairs non-inverted.
+    3) Thought-only/buffered (<30 chars) failure without event: reset: initial chunk kept, final chunk tracks Model 2.
+    4) Same-model inner 503 retry after buffered (<30 chars) chunk: final_first_chunk_ms resets for retry attempt.
+    5) Reset followed by all remaining models failing: initial pair preserved & non-inverted, final pair both None."""
+    # 1. Benign single-model stream
+    model_manager.__reset_circuit_state_for_testing()
+    mock_ok = MagicMock()
+    mock_ok.aio.models.generate_content_stream = AsyncMock(
+        return_value=_MockAsyncStream([_make_chunk("正常單模型回覆完成。")])
+    )
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_ok), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite"]):
+        _ = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_benign"),
+                history=[],
+                message="東京天氣如何",
+                raw_user_message="東京天氣如何",
+                locale="zh",
+            )
+        ]
+    s_ok = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_ok["outcome"] == "ok"
+    assert s_ok["reset_count"] == 0
+    assert s_ok["first_chunk_ms"] == s_ok["final_first_chunk_ms"]
+    assert s_ok["first_token_ttft_ms"] == s_ok["final_first_token_ttft_ms"]
+    assert s_ok["first_chunk_ms"] <= s_ok["first_token_ttft_ms"]
+
+    # 2. empty_fallback with whitespace (event: reset)
+    model_manager.__reset_circuit_state_for_testing()
+    attempt_empty = {"n": 0}
+
+    async def ws_then_ok(*, model, contents, config):
+        attempt_empty["n"] += 1
+        if attempt_empty["n"] == 1:
+            return _MockAsyncStream([_make_chunk(" " * 40)])
+        await asyncio.sleep(0.12)
+        return _MockAsyncStream([_make_chunk("空白重置後成功回覆。")])
+
+    mock_ws = MagicMock()
+    mock_ws.aio.models.generate_content_stream = ws_then_ok
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_ws), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        events_ws = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_ws"),
+                history=[],
+                message="大阪美食推薦",
+                raw_user_message="大阪美食推薦",
+                locale="zh",
+            )
+        ]
+    assert '"reason": "empty_fallback"' in "".join(events_ws)
+    s_ws = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_ws["reset_count"] == 1
+    assert s_ws["first_chunk_ms"] <= s_ws["first_token_ttft_ms"]
+    assert s_ws["final_first_chunk_ms"] <= s_ws["final_first_token_ttft_ms"]
+    assert s_ws["final_first_chunk_ms"] >= s_ws["first_chunk_ms"] + 80
+
+    # 3. Thought-only / buffered (<30 chars) failure without emitted_any_output -> fallback Model 2
+    model_manager.__reset_circuit_state_for_testing()
+    attempt_buf = {"n": 0}
+
+    async def thought_only_then_ok(*, model, contents, config):
+        attempt_buf["n"] += 1
+        if attempt_buf["n"] == 1:
+            thought_part = SimpleNamespace(text="internal thinking", thought=True, function_call=None)
+            thought_cand = SimpleNamespace(content=SimpleNamespace(parts=[thought_part]), finish_reason="STOP", grounding_metadata=None)
+            thought_chunk = SimpleNamespace(text="", candidates=[thought_cand], function_calls=None)
+            return _MockAsyncStream([thought_chunk])
+        await asyncio.sleep(0.12)
+        return _MockAsyncStream([_make_chunk("降級模型成功回覆。")])
+
+    mock_thought = MagicMock()
+    mock_thought.aio.models.generate_content_stream = thought_only_then_ok
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_thought), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        events_th = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_thought"),
+                history=[],
+                message="京都一日遊推薦",
+                raw_user_message="京都一日遊推薦",
+                locale="zh",
+            )
+        ]
+    assert "event: reset" not in "".join(events_th)
+    s_th = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_th["outcome"] == "ok"
+    assert s_th["reset_count"] == 0
+    assert s_th["fallback_count"] == 1
+    assert s_th["first_chunk_ms"] <= s_th["final_first_chunk_ms"] <= s_th["final_first_token_ttft_ms"]
+    assert s_th["first_chunk_ms"] <= s_th["first_token_ttft_ms"]
+    assert s_th["first_token_ttft_ms"] == s_th["final_first_token_ttft_ms"]
+    assert s_th["final_first_chunk_ms"] >= s_th["first_chunk_ms"] + 80
+
+    # 4. Same-model inner 503 retry after buffered (<30 chars) chunk (no emitted_any_output)
+    model_manager.__reset_circuit_state_for_testing()
+    attempt_retry = {"n": 0}
+    real_sleep = asyncio.sleep
+
+    async def short_retry_sleep(delay, *args, **kwargs):
+        if delay >= 0.5:
+            await real_sleep(0.12)
+            return
+        await real_sleep(delay)
+
+    async def buffered_503_then_retry_ok(*, model, contents, config):
+        attempt_retry["n"] += 1
+        if attempt_retry["n"] == 1:
+            return _MockAsyncStream(
+                [_make_chunk("短緩衝")],
+                fail_after=1,
+                error=_make_api_error(503, "transient before flush"),
+            )
+        return _MockAsyncStream([_make_chunk("同模型重試後完整回覆。")])
+
+    mock_retry = MagicMock()
+    mock_retry.aio.models.generate_content_stream = buffered_503_then_retry_ok
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_retry), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite"]), \
+         patch.object(backend_main.asyncio, "sleep", side_effect=short_retry_sleep):
+        _ = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_inner_retry"),
+                history=[],
+                message="北海道自駕建議",
+                raw_user_message="北海道自駕建議",
+                locale="zh",
+            )
+        ]
+    assert attempt_retry["n"] == 2
+    s_rt = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_rt["outcome"] == "ok"
+    assert s_rt["fallback_count"] == 0
+    assert s_rt["reset_count"] == 0
+    assert s_rt["first_chunk_ms"] <= s_rt["final_first_chunk_ms"] <= s_rt["final_first_token_ttft_ms"]
+    assert s_rt["final_first_chunk_ms"] >= s_rt["first_chunk_ms"] + 80
+
+    # 5. Reset followed by final model failing before producing output -> all_models_failed
+    model_manager.__reset_circuit_state_for_testing()
+    attempt_fail = {"n": 0}
+
+    async def reset_then_all_fail(*, model, contents, config):
+        attempt_fail["n"] += 1
+        if attempt_fail["n"] == 1:
+            return _MockAsyncStream(
+                [_make_chunk("這是一段超過三十六個字元且小於一百四十個字元的前導串流片段但最終全部模型失敗")],
+                fail_after=1,
+                error=_make_api_error(503, "first model mid-stream 503"),
+            )
+        # Last model returns a thought-only chunk then fails -> final_first_chunk_ms must still clear to None
+        thought_part = SimpleNamespace(text="thinking", thought=True, function_call=None)
+        thought_cand = SimpleNamespace(content=SimpleNamespace(parts=[thought_part]), finish_reason=None, grounding_metadata=None)
+        thought_chunk = SimpleNamespace(text="", candidates=[thought_cand], function_calls=None)
+        return _MockAsyncStream(
+            [thought_chunk],
+            fail_after=1,
+            error=_make_api_error(503, "last model 503"),
+        )
+
+    mock_fail = MagicMock()
+    mock_fail.aio.models.generate_content_stream = reset_then_all_fail
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_fail), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        events_af = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_all_fail"),
+                history=[],
+                message="沖繩四天三夜行程",
+                raw_user_message="沖繩四天三夜行程",
+                locale="zh",
+            )
+        ]
+    assert "event: reset" in "".join(events_af)
+    s_af = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_af["outcome"] == "all_models_failed"
+    assert s_af["reset_count"] == 1
+    assert s_af["fallback_count"] == 1
+    assert isinstance(s_af["first_chunk_ms"], int) and isinstance(s_af["first_token_ttft_ms"], int)
+    assert s_af["first_chunk_ms"] <= s_af["first_token_ttft_ms"]
+    assert s_af["final_first_chunk_ms"] is None
+    assert s_af["final_first_token_ttft_ms"] is None
+
+
+@pytest.mark.asyncio
+async def test_regression_atomic_final_chunk_reset_on_disconnect_and_multi_hop_edges(capsys):
+    """Adversarial parity & atomicity locks:
+    1) Client disconnect immediately on event: reset (both exception fallback & empty_fallback)
+       and on event: thinking (thought-only non-reset fallback) MUST NOT leave final_first_chunk_ms
+       stale while final_first_token_ttft_ms is already cleared to None.
+    2) 3-model consecutive event: reset cascade: initial pair stays pinned to Model 1,
+       final pair advances to Model 3 (reset_count==2, fallback_count==2).
+    3) Reset followed by Model 2 partial_error (>=140 chars + mid-stream 503):
+       both initial (Model 1) and final (Model 2) pairs remain non-inverted.
+    4) Reset followed by Model 2 thought-only chunk then 401 auth_error:
+       initial pair intact, final_first_chunk_ms records Model 2 chunk while final_first_token_ttft_ms is None.
+    5) Tool-call-only Model 1 mid-stream 503 reset -> Model 2 text:
+       initial pair tracks Model 1 tool chunk/output, final pair tracks Model 2."""
+    # 1a. Disconnect right at event: reset during exception fallback
+    model_manager.__reset_circuit_state_for_testing()
+    mock_disc_ex = MagicMock()
+    mock_disc_ex.aio.models.generate_content_stream = AsyncMock(
+        return_value=_MockAsyncStream(
+            [_make_chunk("這是一段超過三十六個字元且小於一百四十個字元的前導串流片段用來驗證斷線原子重置")],
+            fail_after=1,
+            error=_make_api_error(503, "mid-stream 503 before disconnect"),
+        )
+    )
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_disc_ex), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        gen = backend_main.stream_chat_generator(
+            api_key=_make_dummy_key("gate2a_disc_reset_ex"),
+            history=[],
+            message="札幌景點推薦",
+            raw_user_message="札幌景點推薦",
+            locale="zh",
+        )
+        async for ev in gen:
+            if ev.startswith("event: reset"):
+                await gen.aclose()
+                break
+    s_dx = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_dx["outcome"] == "client_disconnected"
+    assert s_dx["reset_count"] == 1
+    assert isinstance(s_dx["first_chunk_ms"], int) and isinstance(s_dx["first_token_ttft_ms"], int)
+    assert s_dx["first_chunk_ms"] <= s_dx["first_token_ttft_ms"]
+    assert s_dx["final_first_chunk_ms"] is None
+    assert s_dx["final_first_token_ttft_ms"] is None
+
+    # 1b. Disconnect right at event: reset during empty_fallback (whitespace output)
+    model_manager.__reset_circuit_state_for_testing()
+    mock_disc_ws = MagicMock()
+    mock_disc_ws.aio.models.generate_content_stream = AsyncMock(
+        return_value=_MockAsyncStream([_make_chunk(" " * 40)])
+    )
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_disc_ws), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        gen_ws = backend_main.stream_chat_generator(
+            api_key=_make_dummy_key("gate2a_disc_reset_ws"),
+            history=[],
+            message="神戶一日遊",
+            raw_user_message="神戶一日遊",
+            locale="zh",
+        )
+        async for ev in gen_ws:
+            if ev.startswith("event: reset"):
+                await gen_ws.aclose()
+                break
+    s_dws = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_dws["outcome"] == "client_disconnected"
+    assert s_dws["reset_count"] == 1
+    assert s_dws["first_chunk_ms"] <= s_dws["first_token_ttft_ms"]
+    assert s_dws["final_first_chunk_ms"] is None
+    assert s_dws["final_first_token_ttft_ms"] is None
+
+    # 1c. Disconnect right at event: thinking (fallback) during non-reset thought-only empty_fallback
+    model_manager.__reset_circuit_state_for_testing()
+    thought_part_d = SimpleNamespace(text="internal", thought=True, function_call=None)
+    thought_cand_d = SimpleNamespace(content=SimpleNamespace(parts=[thought_part_d]), finish_reason="STOP", grounding_metadata=None)
+    thought_chunk_d = SimpleNamespace(text="", candidates=[thought_cand_d], function_calls=None)
+    mock_disc_th = MagicMock()
+    mock_disc_th.aio.models.generate_content_stream = AsyncMock(
+        return_value=_MockAsyncStream([thought_chunk_d])
+    )
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_disc_th), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        gen_th = backend_main.stream_chat_generator(
+            api_key=_make_dummy_key("gate2a_disc_fb_th"),
+            history=[],
+            message="奈良公園交通",
+            raw_user_message="奈良公園交通",
+            locale="zh",
+        )
+        async for ev in gen_th:
+            if '"status": "fallback"' in ev:
+                await gen_th.aclose()
+                break
+    s_dth = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_dth["outcome"] == "client_disconnected"
+    assert s_dth["reset_count"] == 0
+    assert s_dth["fallback_count"] == 1
+    assert isinstance(s_dth["first_chunk_ms"], int)
+    assert s_dth["first_token_ttft_ms"] is None
+    assert s_dth["final_first_chunk_ms"] is None
+    assert s_dth["final_first_token_ttft_ms"] is None
+
+    # 2. 3-model consecutive event: reset cascade -> Model 3 succeeds
+    model_manager.__reset_circuit_state_for_testing()
+    hop = {"n": 0}
+
+    async def three_model_cascade(*, model, contents, config):
+        hop["n"] += 1
+        if hop["n"] == 1:
+            return _MockAsyncStream(
+                [_make_chunk("第一顆模型吐出超過四十五個字元且小於一百四十個字元的前導串流片段然後於中途觸發五零三重置")],
+                fail_after=1,
+                error=_make_api_error(503, "m1 mid-stream 503"),
+            )
+        if hop["n"] == 2:
+            await asyncio.sleep(0.08)
+            return _MockAsyncStream(
+                [_make_chunk("第二顆模型也吐出超過四十五個字元且小於一百四十個字元的前導串流片段然後於中途再次觸發重置")],
+                fail_after=1,
+                error=_make_api_error(503, "m2 mid-stream 503"),
+            )
+        await asyncio.sleep(0.08)
+        return _MockAsyncStream([_make_chunk("第三顆救援模型終於完整輸出回覆。")])
+
+    mock_3m = MagicMock()
+    mock_3m.aio.models.generate_content_stream = three_model_cascade
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_3m), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"]):
+        events_3m = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_3m_cascade"),
+                history=[],
+                message="九州五天四夜自駕行程",
+                raw_user_message="九州五天四夜自駕行程",
+                locale="zh",
+            )
+        ]
+    assert "".join(events_3m).count("event: reset") == 2
+    s_3m = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_3m["outcome"] == "ok"
+    assert s_3m["reset_count"] == 2
+    assert s_3m["fallback_count"] == 2
+    assert s_3m["model_used"] == "gemini-3.6-flash"
+    assert s_3m["first_chunk_ms"] <= s_3m["first_token_ttft_ms"]
+    assert s_3m["final_first_chunk_ms"] <= s_3m["final_first_token_ttft_ms"]
+    assert s_3m["first_token_ttft_ms"] < s_3m["final_first_chunk_ms"]
+    assert s_3m["final_first_chunk_ms"] >= s_3m["first_chunk_ms"] + 120
+
+    # 3. Reset followed by Model 2 emitting >=140 chars then mid-stream 503 (partial_error)
+    model_manager.__reset_circuit_state_for_testing()
+    hop_pe = {"n": 0}
+
+    async def reset_then_partial_error(*, model, contents, config):
+        hop_pe["n"] += 1
+        if hop_pe["n"] == 1:
+            return _MockAsyncStream(
+                [_make_chunk("第一顆模型只輸出超過四十五個字元但小於一百四十個字元的前導片段隨即發生中段五零三觸發重置")],
+                fail_after=1,
+                error=_make_api_error(503, "m1 mid-stream 503"),
+            )
+        await asyncio.sleep(0.12)
+        long_text = "第二顆模型已經輸出超過一百四十個字元的實質旅遊規劃內容因此必須保留既有畫面禁止再次送出重置事件：" + ("東京淺草寺晴空塔美食交通攻略" * 12)
+        return _MockAsyncStream(
+            [_make_chunk(long_text)],
+            fail_after=1,
+            error=_make_api_error(503, "m2 late mid-stream 503"),
+        )
+
+    mock_pe = MagicMock()
+    mock_pe.aio.models.generate_content_stream = reset_then_partial_error
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_pe), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        events_pe = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_reset_partial"),
+                history=[],
+                message="東京淺草與晴空塔行程建議",
+                raw_user_message="東京淺草與晴空塔行程建議",
+                locale="zh",
+            )
+        ]
+    joined_pe = "".join(events_pe)
+    assert joined_pe.count("event: reset") == 1
+    assert '"partial_preserved": true' in joined_pe
+    s_pe = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_pe["outcome"] == "partial_error"
+    assert s_pe["reset_count"] == 1
+    assert s_pe["fallback_count"] == 1
+    assert s_pe["first_chunk_ms"] <= s_pe["first_token_ttft_ms"]
+    assert s_pe["final_first_chunk_ms"] <= s_pe["final_first_token_ttft_ms"]
+    assert s_pe["first_token_ttft_ms"] < s_pe["final_first_chunk_ms"]
+    assert s_pe["final_first_chunk_ms"] >= s_pe["first_chunk_ms"] + 80
+
+    # 4. Reset followed by Model 2 receiving a thought-only chunk then aborting with 401 auth_error
+    model_manager.__reset_circuit_state_for_testing()
+    hop_auth = {"n": 0}
+
+    async def reset_then_chunk_and_401(*, model, contents, config):
+        hop_auth["n"] += 1
+        if hop_auth["n"] == 1:
+            return _MockAsyncStream(
+                [_make_chunk("第一顆模型吐出超過四十五個字元但小於一百四十個字元的前導串流內容隨後發生五零三重置事件")],
+                fail_after=1,
+                error=_make_api_error(503, "m1 503"),
+            )
+        await asyncio.sleep(0.10)
+        tp = SimpleNamespace(text="thinking", thought=True, function_call=None)
+        tc = SimpleNamespace(content=SimpleNamespace(parts=[tp]), finish_reason=None, grounding_metadata=None)
+        tch = SimpleNamespace(text="", candidates=[tc], function_calls=None)
+        return _MockAsyncStream(
+            [tch],
+            fail_after=1,
+            error=_make_api_error(401, "API key not valid"),
+        )
+
+    mock_auth = MagicMock()
+    mock_auth.aio.models.generate_content_stream = reset_then_chunk_and_401
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_auth), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("CHAT", []))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        events_au = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_reset_401"),
+                history=[],
+                message="名古屋必吃美食",
+                raw_user_message="名古屋必吃美食",
+                locale="zh",
+            )
+        ]
+    assert "API_KEY_INVALID" in "".join(events_au)
+    s_au = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_au["outcome"] == "auth_error"
+    assert s_au["reset_count"] == 1
+    assert s_au["first_chunk_ms"] <= s_au["first_token_ttft_ms"]
+    assert isinstance(s_au["final_first_chunk_ms"], int)
+    assert s_au["final_first_chunk_ms"] >= s_au["first_token_ttft_ms"] + 60
+    assert s_au["final_first_token_ttft_ms"] is None
+
+    # 5. Tool-call-only Model 1 mid-stream 503 reset -> Model 2 text
+    model_manager.__reset_circuit_state_for_testing()
+    hop_tc = {"n": 0}
+
+    async def tool_reset_then_text(*, model, contents, config):
+        hop_tc["n"] += 1
+        if hop_tc["n"] == 1:
+            fc_obj = SimpleNamespace(id="fc_1", name="add_itinerary_item", args={"place_name": "淺草寺", "day_number": 1})
+            tc_chunk = SimpleNamespace(
+                text="",
+                candidates=[],
+                function_calls=[fc_obj],
+                functionCalls=None,
+                thought_signature=None,
+                thoughtSignature=None,
+            )
+            return _MockAsyncStream(
+                [tc_chunk],
+                fail_after=1,
+                error=_make_api_error(503, "tool stream interrupted"),
+            )
+        await asyncio.sleep(0.10)
+        return _MockAsyncStream([_make_chunk("已為您重新規劃淺草寺行程。")])
+
+    mock_tc = MagicMock()
+    mock_tc.aio.models.generate_content_stream = tool_reset_then_text
+    capsys.readouterr()
+    with patch.object(backend_main, "_get_main_genai_client", return_value=mock_tc), \
+         patch.object(backend_main, "classify_chat_intent", AsyncMock(return_value=("ITINERARY", backend_main.NEURAL_LINK_TOOLS))), \
+         patch.object(backend_main, "build_effective_routing", return_value=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]):
+        events_tc = [
+            ev async for ev in backend_main.stream_chat_generator(
+                api_key=_make_dummy_key("gate2a_tool_reset"),
+                history=[],
+                message="幫我把淺草寺加到第一天行程",
+                raw_user_message="幫我把淺草寺加到第一天行程",
+                locale="zh",
+            )
+        ]
+    assert "event: tool" in "".join(events_tc) and "event: reset" in "".join(events_tc)
+    s_tc = _parse_summary_logs(capsys.readouterr().out)[0]
+    assert s_tc["outcome"] == "ok"
+    assert s_tc["reset_count"] == 1
+    assert s_tc["fallback_count"] == 1
+    assert s_tc["first_chunk_ms"] <= s_tc["first_token_ttft_ms"]
+    assert s_tc["final_first_chunk_ms"] <= s_tc["final_first_token_ttft_ms"]
+    assert s_tc["first_token_ttft_ms"] < s_tc["final_first_chunk_ms"]
+    assert s_tc["final_first_chunk_ms"] >= s_tc["first_chunk_ms"] + 60
+
+
 
 
 
