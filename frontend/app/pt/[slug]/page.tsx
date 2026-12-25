@@ -133,12 +133,30 @@ export async function generateMetadata({
 
   const title = `${partner.nameZh} ${partner.nameEn} · Kaohsiung Late-Night Specialty Coffee | Tabiji`
   const description = `${partner.taglineZh} ${partner.taglineEn}`
-  const ogImageUrl = buildDirectCloudinaryOgUrl(partner.ogImageUrl)
+  const customOgImageUrl = partner.ogImageUrl
+    ? buildDirectCloudinaryOgUrl(partner.ogImageUrl)
+    : null
   const isIndexable = partner.status === "active" && partner.indexable
 
   return {
     title,
     description,
+    icons: {
+      icon: [
+        {
+          url: `/pt/${partner.slug}/icon`,
+          type: "image/png",
+          sizes: "64x64",
+        },
+      ],
+      apple: [
+        {
+          url: `/pt/${partner.slug}/icon`,
+          type: "image/png",
+          sizes: "64x64",
+        },
+      ],
+    },
     alternates: {
       canonical: `/pt/${partner.slug}`,
     },
@@ -150,14 +168,18 @@ export async function generateMetadata({
       description,
       url: `/pt/${partner.slug}`,
       siteName: "Tabiji",
-      images: [
-        {
-          url: ogImageUrl,
-          width: 1200,
-          height: 630,
-          alt: `${partner.nameZh} ${partner.nameEn}`,
-        },
-      ],
+      ...(customOgImageUrl
+        ? {
+            images: [
+              {
+                url: customOgImageUrl,
+                width: 1200,
+                height: 630,
+                alt: `${partner.nameZh} ${partner.nameEn}`,
+              },
+            ],
+          }
+        : {}),
       locale: "zh_TW",
       alternateLocale: ["en_US", "ja_JP", "ko_KR"],
       type: "website",
@@ -166,7 +188,7 @@ export async function generateMetadata({
       card: "summary_large_image",
       title,
       description,
-      images: [ogImageUrl],
+      ...(customOgImageUrl ? { images: [customOgImageUrl] } : {}),
     },
   }
 }
