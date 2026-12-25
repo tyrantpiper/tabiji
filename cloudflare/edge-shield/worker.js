@@ -14,6 +14,34 @@ const GEOCODE_ALLOWED_ORIGINS = new Set([
   'http://127.0.0.1:3000',
 ]);
 
+const PT_ALLOWED_ORIGINS = new Set([
+  'https://tabijiapp.com',
+  'https://www.tabijiapp.com',
+]);
+
+const PT_ALLOWED_EVENTS = new Set([
+  'page_view',
+  'map_interact',
+  'alley_step',
+  'offer_open',
+  'rx_open',
+  'rx_save',
+  'taxi_open',
+  'order_open',
+  'nav_click',
+  'ig_click',
+  'share_click',
+  'claim_click',
+]);
+
+const PT_ALLOWED_LANGS = new Set(['zh', 'en', 'ja', 'ko']);
+
+const PT_ALLOWED_KEYS = new Set(['slug', 'event', 'lang', 'target']);
+const PT_SLUG_REGEX = /^[a-z0-9-]{1,32}$/;
+const PT_TARGET_REGEX = /^[a-zA-Z0-9_-]{0,32}$/;
+const PT_PROTOTYPE_KEYS = new Set(['constructor', 'prototype', '__proto__', 'tostring', 'valueof', 'hasownproperty']);
+const PT_MAX_BODY_BYTES = 1024;
+
 function isClientAbort(request, err) {
   return Boolean(request?.signal?.aborted || err?.name === 'AbortError');
 }
@@ -140,6 +168,238 @@ export default {
           ...CORS_HEADERS,
           "Content-Type": "application/json; charset=utf-8",
         },
+      });
+    }
+
+    // 1.5 邊緣零 PII 夥伴空間遙測信標：/api/pt/event (嚴禁轉發至 Cloud Run)
+    if (pathname === '/api/pt/event') {
+      if (request.signal?.aborted) {
+        return abortedResponse();
+      }
+
+      if (request.method !== 'POST' && request.method !== 'OPTIONS') {
+        return new Response(JSON.stringify({ error: 'METHOD_NOT_ALLOWED' }), {
+          status: 405,
+          headers: {
+            'Allow': 'POST, OPTIONS',
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Edge-Shield': 'Cloudflare-Worker-Active',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      }
+
+      const origin = request.headers.get('Origin') || '';
+      if (!PT_ALLOWED_ORIGINS.has(origin)) {
+        return new Response(JSON.stringify({ error: 'FORBIDDEN_ORIGIN' }), {
+          status: 403,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Vary': 'Origin',
+            'X-Edge-Shield': 'Cloudflare-Worker-Active',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      }
+
+      const ptCorsHeaders = {
+        'Access-Control-Allow-Origin': origin,
+        'Vary': 'Origin',
+        'Cache-Control': 'no-store',
+        'X-Edge-Shield': 'Cloudflare-Worker-Active',
+        'X-Content-Type-Options': 'nosniff',
+      };
+
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            ...ptCorsHeaders,
+            'Access-Control-Allow-Methods': 'POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+          },
+        });
+      }
+
+      const rawContentLength = request.headers.get('Content-Length');
+      if (rawContentLength !== null) {
+        const trimmedLen = rawContentLength.trim();
+        if (!/^\d+$/.test(trimmedLen)) {
+          await request.body?.cancel?.().catch(() => {});
+          return new Response(JSON.stringify({ error: 'INVALID_CONTENT_LENGTH' }), {
+            status: 400,
+            headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+        const declaredLen = Number(trimmedLen);
+        if (!Number.isSafeInteger(declaredLen) || declaredLen > PT_MAX_BODY_BYTES) {
+          await request.body?.cancel?.().catch(() => {});
+          return new Response(JSON.stringify({ error: 'PAYLOAD_TOO_LARGE' }), {
+            status: 413,
+            headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+      }
+
+      if (!request.body) {
+        return new Response(JSON.stringify({ error: 'EMPTY_BODY' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      const reader = request.body.getReader();
+      const chunks = [];
+      let totalBytes = 0;
+
+      try {
+        while (true) {
+          if (request.signal?.aborted) {
+            await reader.cancel().catch(() => {});
+            return abortedResponse();
+          }
+          const { done, value } = await reader.read();
+          if (request.signal?.aborted) {
+            await reader.cancel().catch(() => {});
+            return abortedResponse();
+          }
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > PT_MAX_BODY_BYTES) {
+            await reader.cancel().catch(() => {});
+            return new Response(JSON.stringify({ error: 'PAYLOAD_TOO_LARGE' }), {
+              status: 413,
+              headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+            });
+          }
+          chunks.push(value);
+        }
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        if (isClientAbort(request, err)) {
+          return abortedResponse();
+        }
+        return new Response(JSON.stringify({ error: 'BODY_READ_ERROR' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      if (totalBytes === 0) {
+        return new Response(JSON.stringify({ error: 'EMPTY_BODY' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      let rawBody = '';
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i];
+        for (let j = 0; j < chunk.length; j += 1) {
+          const b = chunk[j];
+          const isAllowedControl = b === 0x09 || b === 0x0a || b === 0x0d;
+          const isPrintableAscii = b >= 0x20 && b <= 0x7e;
+          if (!isPrintableAscii && !isAllowedControl) {
+            return new Response(JSON.stringify({ error: 'INVALID_ENCODING' }), {
+              status: 400,
+              headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+            });
+          }
+          rawBody += String.fromCharCode(b);
+        }
+      }
+
+      let parsed;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        return new Response(JSON.stringify({ error: 'INVALID_JSON' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        Object.getPrototypeOf(parsed) !== Object.prototype
+      ) {
+        return new Response(JSON.stringify({ error: 'INVALID_PAYLOAD' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      const keys = Object.keys(parsed);
+      if (keys.length > 6 || keys.some((k) => !PT_ALLOWED_KEYS.has(k))) {
+        return new Response(JSON.stringify({ error: 'UNEXPECTED_KEYS' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      const slug = parsed.slug;
+      if (
+        typeof slug !== 'string' ||
+        !PT_SLUG_REGEX.test(slug) ||
+        PT_PROTOTYPE_KEYS.has(slug) ||
+        slug in Object.prototype
+      ) {
+        return new Response(JSON.stringify({ error: 'INVALID_SLUG' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      const event = parsed.event;
+      if (typeof event !== 'string' || !PT_ALLOWED_EVENTS.has(event)) {
+        return new Response(JSON.stringify({ error: 'INVALID_EVENT' }), {
+          status: 400,
+          headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      const rawLang = parsed.lang;
+      let lang = 'zh';
+      if (rawLang !== undefined) {
+        if (typeof rawLang !== 'string' || !PT_ALLOWED_LANGS.has(rawLang)) {
+          return new Response(JSON.stringify({ error: 'INVALID_LANG' }), {
+            status: 400,
+            headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+        lang = rawLang;
+      }
+
+      const rawTarget = parsed.target;
+      let target = '';
+      if (rawTarget !== undefined && rawTarget !== null) {
+        if (typeof rawTarget !== 'string' || !PT_TARGET_REGEX.test(rawTarget)) {
+          return new Response(JSON.stringify({ error: 'INVALID_TARGET' }), {
+            status: 400,
+            headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+        target = rawTarget;
+      }
+
+      try {
+        env?.PARTNER_ANALYTICS?.writeDataPoint?.({
+          blobs: [slug, event, lang, target],
+          doubles: [1],
+          indexes: [slug],
+        });
+      } catch {
+        // Ignore Analytics Engine transient failures
+      }
+
+      return new Response(null, {
+        status: 204,
+        headers: ptCorsHeaders,
       });
     }
 

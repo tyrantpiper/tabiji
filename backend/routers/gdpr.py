@@ -65,7 +65,7 @@ async def delete_user_data(
                 supabase.table("itineraries")
                 .select("id")
                 .in_("id", chunk)
-                .eq("created_by", "SYSTEM")
+                .in_("created_by", ["SYSTEM", "PARTNER"])
                 .execute()
             )
             candidate_system_trip_ids.extend(
@@ -104,12 +104,14 @@ async def delete_user_data(
         deleted_counts["members"] = len(_rows(mem_res))
         print(f"   ✅ 成員關係: {deleted_counts['members']} 筆")
 
-        # 4.5. 回收無其他成員的孤兒 SYSTEM 範例行程（避免 GDPR 刪帳後留下殭屍範例列）
+        # 4.5. 回收無其他成員的孤兒 SYSTEM / PARTNER 行程（避免 GDPR 刪帳後留下殭屍範例/聯名列）
         orphan_system_trips_deleted = 0
         for sys_tid in candidate_system_trip_ids:
             rem_res = supabase.table("trip_members").select("user_id").eq("itinerary_id", sys_tid).limit(1).execute()
             if _rows(rem_res):
                 continue
+            sys_exp_res = supabase.table("expenses").delete().eq("itinerary_id", sys_tid).execute()
+            deleted_counts["expenses"] = deleted_counts.get("expenses", 0) + len(_rows(sys_exp_res))
             sys_items_res = supabase.table("itinerary_items").delete().eq("itinerary_id", sys_tid).execute()
             deleted_counts["items"] = deleted_counts.get("items", 0) + len(_rows(sys_items_res))
             sys_cap_res = supabase.table("trip_capsule_entries").delete().eq("trip_id", sys_tid).execute()
@@ -120,7 +122,7 @@ async def delete_user_data(
                 supabase.table("itineraries")
                 .delete()
                 .eq("id", sys_tid)
-                .eq("created_by", "SYSTEM")
+                .in_("created_by", ["SYSTEM", "PARTNER"])
                 .execute()
             )
             orphan_system_trips_deleted += len(_rows(sys_del_res))

@@ -13,6 +13,9 @@
   "services": [
     { "binding": "POI_SERVICE", "service": "tabijiapp-poi-service" }
   ],
+  "analytics_engine_datasets": [
+    { "binding": "PARTNER_ANALYTICS", "dataset": "tabiji_partner_events" }
+  ],
   "observability": {
     "enabled": true
   }

@@ -726,6 +726,7 @@ from routers.mcp import router as mcp_router
 from routers.affiliate import router as affiliate_router
 from routers.notifications import router as notifications_router
 from routers.cloudinary import router as cloudinary_router
+from routers.partner_trips import router as partner_trips_router
 
 app.include_router(auth_router)
 app.include_router(mcp_router)
@@ -746,6 +747,7 @@ app.include_router(agents_router)
 app.include_router(capsules_router)
 app.include_router(notifications_router)
 app.include_router(cloudinary_router)
+app.include_router(partner_trips_router)
 print("[Routers] ✅ All systems registered")
 
 # 2. CORS 設定與主機白名單

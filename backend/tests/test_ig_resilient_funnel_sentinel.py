@@ -809,12 +809,23 @@ async def test_hot_read_endpoints_do_not_block_event_loop():
     trip_id = "22222222-2222-4222-8222-222222222222"
 
     # 1. GET /api/trips/share/{public_id}
+    from starlette.requests import Request as StarletteRequest
+
     supa_pub = _build_slow_supabase_mock({
         "itineraries": [{"id": trip_id, "title": "Osaka", "start_date": "2026-11-01", "public_id": "pub_abcd1234", "content": {}}],
         "itinerary_items": [],
     })
+    pub_req = StarletteRequest(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/trips/share/pub_abcd1234",
+            "headers": [],
+            "client": ("127.0.0.1", 12345),
+        }
+    )
     pub_res = await _assert_non_blocking(
-        trips_router.get_public_trip_by_public_id("pub_abcd1234", supabase=supa_pub)
+        trips_router.get_public_trip_by_public_id(pub_req, "pub_abcd1234", supabase=supa_pub)
     )
     assert pub_res["id"] == trip_id
 

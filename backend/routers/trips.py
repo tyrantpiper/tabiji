@@ -21,11 +21,12 @@ import copy
 import hashlib
 import asyncio
 import traceback
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Any
 from urllib.parse import urlparse
 from unittest.mock import NonCallableMock
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from starlette.concurrency import run_in_threadpool
 from supabase import Client as SupabaseClient
 
@@ -49,10 +50,12 @@ from models.base import (
     validate_cover_image_url,
 )
 from .expenses import normalize_items, check_trip_access  # 🆕 Data Parity + BOLA Guard
+from .users import collect_cloudinary_urls, destroy_cloudinary_assets
 from services.link_resolver import resolve_google_maps_link
 from services.cover_service import resolve_destination_cover_url
 from utils.concurrency import trip_lock
 from utils.deps import get_supabase, get_verified_user, UUID_V4_REGEX
+from utils.limiter import limiter, get_public_ip_rate_limit_key
 from utils.helpers import (
     calculate_trip_days,
     ensure_user_exists,
@@ -117,21 +120,117 @@ def _resolve_validated_cover_image(
 
 
 def _is_safe_http_url(url: Optional[str]) -> bool:
-    """驗證是否為合法 http(s) URL（拒絕 javascript:/data:/含反斜線或帳密權威混淆字元）。"""
+    """驗證是否為合法 http(s) URL（對齊 validate_cover_image_url：長度/控制字元/帳密/埠號/RFC 1123 主機防禦）。"""
     if not url or not isinstance(url, str):
         return False
-    raw = url.strip()
-    if not raw or any(ch in raw for ch in ("\\", "\r", "\n", "\t")):
-        return False
     try:
-        parsed = urlparse(raw)
-        if parsed.scheme.lower() not in ("http", "https"):
-            return False
-        if not parsed.hostname or parsed.username or parsed.password:
-            return False
-        return True
-    except Exception:
+        cleaned = validate_cover_image_url(url)
+    except ValueError:
         return False
+    return cleaned is not None
+
+
+def _clean_safe_http_url(url: Any) -> Optional[str]:
+    if not isinstance(url, str):
+        return None
+    if not _is_safe_http_url(url):
+        return None
+    return url.strip(" ")
+
+
+_PRIVATE_INVISIBLE_CHARS_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u180b-\u180e"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\ufe00-\ufe0f"
+    r"\uffa0\U000e0000-\U000e01ef]"
+)
+_PRIVATE_FOLD_TABLE = str.maketrans(
+    {
+        **{chr(0xFF21 + i): chr(0x41 + i) for i in range(26)},
+        **{chr(0xFF41 + i): chr(0x61 + i) for i in range(26)},
+        "\u3000": " ",
+        "\uff3b": "[",
+        "\uff3d": "]",
+        "\u0410": "A",
+        "\u0412": "B",
+        "\u0415": "E",
+        "\u0406": "I",
+        "\u0420": "P",
+        "\u0422": "T",
+        "\u0430": "a",
+        "\u0435": "e",
+        "\u0456": "i",
+        "\u0440": "p",
+    }
+)
+_PUBLIC_PREVIEW_TEXT_KEYS = ("title", "description", "site_name")
+_PUBLIC_PREVIEW_URL_KEYS = ("image", "og_image", "map_image", "mapillary_thumb", "url")
+_MAX_PUBLIC_SUB_ITEMS = 50
+
+
+def _contains_private_marker(text: Optional[str]) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    cleaned = _PRIVATE_INVISIBLE_CHARS_RE.sub("", text)
+    normalized = unicodedata.normalize("NFKC", cleaned).translate(_PRIVATE_FOLD_TABLE).upper()
+    return "[PRIVATE]" in normalized
+
+
+def _strip_private_lines(text: Optional[str]) -> Optional[str]:
+    """Strip any line containing `[PRIVATE]` (including fullwidth/zero-width/homoglyph/Unicode-line-break variants)."""
+    if text is None or not isinstance(text, str):
+        return None
+    if not text:
+        return ""
+    kept = [line for line in text.splitlines() if not _contains_private_marker(line)]
+    return "\n".join(kept)
+
+
+def _sanitize_public_sub_items(raw: Any) -> List[dict]:
+    """Project whitelisted `{name, desc?, link?}` sub_items with `[PRIVATE]` stripping & URL safety."""
+    if not isinstance(raw, list):
+        return []
+    sanitized: List[dict] = []
+    for entry in raw[:200]:
+        if len(sanitized) >= _MAX_PUBLIC_SUB_ITEMS:
+            break
+        if not isinstance(entry, dict):
+            continue
+        raw_name = entry.get("name")
+        if not isinstance(raw_name, str) or _contains_private_marker(raw_name):
+            continue
+        clean_name = _strip_private_lines(raw_name)
+        if not clean_name or not clean_name.strip():
+            continue
+        projected: dict = {"name": clean_name.strip()}
+        raw_desc = entry.get("desc")
+        if isinstance(raw_desc, str):
+            clean_desc = _strip_private_lines(raw_desc)
+            if clean_desc and clean_desc.strip():
+                projected["desc"] = clean_desc.strip()
+        raw_link = entry.get("link")
+        clean_link = _clean_safe_http_url(raw_link)
+        if clean_link:
+            projected["link"] = clean_link
+        sanitized.append(projected)
+    return sanitized
+
+
+def _sanitize_public_preview_metadata(raw: Any) -> dict:
+    """Project whitelisted preview_metadata keys with `[PRIVATE]` text stripping & URL safety."""
+    if not isinstance(raw, dict):
+        return {}
+    projected: dict = {}
+    for key in _PUBLIC_PREVIEW_TEXT_KEYS:
+        val = raw.get(key)
+        if isinstance(val, str):
+            cleaned = _strip_private_lines(val)
+            if cleaned and cleaned.strip():
+                projected[key] = cleaned.strip()
+    for key in _PUBLIC_PREVIEW_URL_KEYS:
+        clean_url = _clean_safe_http_url(raw.get(key))
+        if clean_url:
+            projected[key] = clean_url
+    return projected
 
 
 def is_map_navigation_url(url: Optional[str]) -> bool:
@@ -738,19 +837,21 @@ def _sanitize_imported_day_map(raw_map: Any, user_id: str) -> dict:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @router.get("/share/{public_id}")
+@limiter.limit("60/minute", key_func=get_public_ip_rate_limit_key)
 async def get_public_trip_by_public_id(
+    request: Request,
     public_id: str,
-    supabase=Depends(get_supabase)
+    supabase=Depends(get_supabase),
 ):
     """🌐 公開行程分享 (無需認證, 支援 ISR)
-    
+
     用於 Next.js ISR 頁面的 Server-side fetch。
     注意：這是公開 API，絕不包含加入碼 (share_code) 或訂房代號 (reservation_code)。
-    
-    Rate Limit: 10 requests/minute per IP (防暴力枚舉)
+
+    Rate Limit: 60 requests/minute per IP (防暴力枚舉)
     """
     # 🛡️ Input Validation
-    if not re.match(r'^pub_[a-z0-9]{8}$', public_id):
+    if not re.fullmatch(r"pub_[a-z0-9]{8}", public_id):
         raise HTTPException(status_code=400, detail="Invalid public ID format")
     try:
         def _fetch_public_trip():
@@ -775,55 +876,86 @@ async def get_public_trip_by_public_id(
             return trip_row, items_res
 
         trip, items_res = await run_in_threadpool(_fetch_public_trip)
-        
+
         # 3. 整理成前端要的格式 (含隱私過濾)
         days_map = {}
         if items_res.data:
             for item in items_res.data:
                 # 🛡️ 隱私過濾：公開分享連結絕對不顯示私人項目
-                if item.get("is_private", False):
+                if item.get("is_private") is True:
                     continue
-                    
+
+                raw_place_name = item.get("place_name")
+                if isinstance(raw_place_name, str) and _contains_private_marker(raw_place_name):
+                    continue
+                clean_place_name = (
+                    _strip_private_lines(raw_place_name)
+                    if isinstance(raw_place_name, str)
+                    else raw_place_name
+                )
+                if isinstance(clean_place_name, str) and not clean_place_name.strip():
+                    continue
+
+                clean_notes = _strip_private_lines(item.get("notes")) if isinstance(item.get("notes"), str) else None
+                clean_address = _strip_private_lines(item.get("address")) if isinstance(item.get("address"), str) else None
+                raw_time = item.get("time_slot")
+                clean_time = raw_time[:5] if isinstance(raw_time, str) and raw_time else "00:00"
+                raw_image_urls = item.get("image_urls") or []
+                clean_image_urls = (
+                    [u.strip(" ") for u in raw_image_urls if isinstance(u, str) and _is_safe_http_url(u)]
+                    if isinstance(raw_image_urls, list)
+                    else []
+                )
+                raw_tags = item.get("tags") or []
+                clean_tags = [str(t) for t in raw_tags if t is not None] if isinstance(raw_tags, list) else []
+
                 d = item["day_number"]
                 if d not in days_map:
                     days_map[d] = []
-                
+
                 days_map[d].append({
                     "id": item["id"],
-                    "time_slot": item["time_slot"][:5] if item["time_slot"] else "00:00",
-                    "time": item["time_slot"][:5] if item["time_slot"] else "00:00",
-                    "place_name": item["place_name"],
-                    "place": item["place_name"],
-                    "category": item["category"] or "sightseeing",
-                    "notes": item["notes"],
-                    "desc": item["notes"],
-                    "lat": item["location_lat"],
-                    "lng": item["location_lng"],
-                    "image_url": item.get("image_url"),
-                    "image_urls": item.get("image_urls", []),
-                    "tags": item.get("tags", []),
-                    "link_url": item.get("link_url"),
-                    "website_link": item.get("website_link"),
-                    "address": item.get("address"),
-                    "preview_metadata": item.get("preview_metadata"),
-                    # 🛡️ 機密防衛：公開端點絕不洩漏 reservation_code
-                    "hide_navigation": item.get("hide_navigation", False),
-                    "is_highlight": item.get("is_highlight", False)
+                    "time_slot": clean_time,
+                    "time": clean_time,
+                    "place_name": clean_place_name,
+                    "place": clean_place_name,
+                    "category": item.get("category") or "sightseeing",
+                    "notes": clean_notes,
+                    "desc": clean_notes,
+                    "lat": item.get("location_lat"),
+                    "lng": item.get("location_lng"),
+                    "image_url": _clean_safe_http_url(item.get("image_url")),
+                    "image_urls": clean_image_urls,
+                    "tags": clean_tags,
+                    "link_url": _clean_safe_http_url(item.get("link_url")),
+                    "website_link": _clean_safe_http_url(item.get("website_link")),
+                    "address": clean_address,
+                    "preview_metadata": _sanitize_public_preview_metadata(item.get("preview_metadata")),
+                    "sub_items": _sanitize_public_sub_items(item.get("sub_items")),
+                    # 🛡️ 機密防衛：公開端點絕不洩漏 reservation_code / memo / private_owner_id
+                    "hide_navigation": bool(item.get("hide_navigation", False)),
+                    "is_highlight": bool(item.get("is_highlight", False)),
                 })
-        
+
         content = trip.get("content") or {}
-        
+        clean_title = _strip_private_lines(trip.get("title")) if isinstance(trip.get("title"), str) else trip.get("title")
+        clean_creator = (
+            _strip_private_lines(trip.get("creator_name"))
+            if isinstance(trip.get("creator_name"), str)
+            else trip.get("creator_name")
+        )
+
         # 4. 回傳公開資料 (過濾敏感資訊)
         return {
             "id": trip["id"],
-            "title": trip["title"],
-            "start_date": trip["start_date"],
+            "title": clean_title,
+            "start_date": trip.get("start_date"),
             "end_date": trip.get("end_date"),
-            "cover_image": trip.get("cover_image"),
+            "cover_image": _clean_safe_http_url(trip.get("cover_image")),
             # 🛡️ 憑證防衛：公開端點絕不洩漏 share_code，徹底杜絕訪客自主升權
-            "creator_name": trip.get("creator_name", "Guest"),
+            "creator_name": (clean_creator or "").strip() or "Guest",
             "currency": resolve_trip_currency(trip, content),
-            "daily_locations": content.get("daily_locations", {}),
+            "daily_locations": content.get("daily_locations") or {},
             # 不回傳: day_costs, day_tickets (私人財務資訊)
             # 不回傳: members (隱私)
             "days": [{"day": d, "activities": days_map[d]} for d in sorted(days_map.keys())] if days_map else []
@@ -2660,29 +2792,68 @@ async def update_trip_location(
 
 
 @router.post("/{trip_id}/leave")
-def leave_trip(
+async def leave_trip(
     trip_id: str,
     user_id: str = Depends(get_verified_user),
-    supabase=Depends(get_supabase)
+    supabase=Depends(get_supabase),
 ):
-    """👋 退出行程"""
+    """👋 退出行程（含 PARTNER 孤兒行程 FK 安全回收）"""
     if not user_id:
         raise HTTPException(status_code=401, detail="Authentication required")
 
     try:
         _guard_resource_id(supabase, trip_id, allow_creator_bypass=True, not_found_detail="找不到此行程")
-        # 1. Check trip ownership (safe PGRST116 handling)
-        trip = _safe_single_data(
-            supabase.table("itineraries").select("created_by").eq("id", trip_id).single()
-        )
-        if trip and trip.get("created_by") == user_id:
-            raise HTTPException(status_code=400, detail="Owner cannot leave trip. Please delete the trip instead.")
 
-        # 2. Remove from trip_members
-        res = supabase.table("trip_members").delete().eq("itinerary_id", trip_id).eq("user_id", user_id).execute()
-        
-        if not res.data:
+        def _sync_leave_step():
+            # 1. Check trip ownership (safe PGRST116 handling)
+            trip_row = _safe_single_data(
+                supabase.table("itineraries").select("created_by").eq("id", trip_id).single()
+            )
+            if trip_row and trip_row.get("created_by") == user_id:
+                raise HTTPException(status_code=400, detail="Owner cannot leave trip. Please delete the trip instead.")
+
+            # 2. Remove from trip_members
+            res = supabase.table("trip_members").delete().eq("itinerary_id", trip_id).eq("user_id", user_id).execute()
+            return trip_row, bool(getattr(res, "data", None))
+
+        trip, left_now = await run_in_threadpool(_sync_leave_step)
+
+        if not left_now:
             return {"message": "User was not in trip or already left"}
+
+        if trip and trip.get("created_by") == "PARTNER":
+            media_urls_to_destroy: set[str] = set()
+            async with trip_lock(trip_id):
+                def _sync_cleanup_partner_orphan() -> set[str]:
+                    rem_res = (
+                        supabase.table("trip_members")
+                        .select("user_id")
+                        .eq("itinerary_id", trip_id)
+                        .limit(1)
+                        .execute()
+                    )
+                    rem_rows = getattr(rem_res, "data", None)
+                    if isinstance(rem_rows, list) and len(rem_rows) > 0:
+                        return set()
+
+                    # FK-safe deletion order: expenses -> itinerary_items -> trip_capsule_entries -> itineraries
+                    supabase.table("expenses").delete().eq("itinerary_id", trip_id).execute()
+                    supabase.table("itinerary_items").delete().eq("itinerary_id", trip_id).execute()
+                    cap_res = supabase.table("trip_capsule_entries").delete().eq("trip_id", trip_id).execute()
+                    cap_rows = getattr(cap_res, "data", None)
+                    urls: set[str] = set()
+                    if isinstance(cap_rows, list):
+                        urls.update(collect_cloudinary_urls(cap_rows, fields=("photo_url",)))
+                    supabase.table("itineraries").delete().eq("id", trip_id).eq("created_by", "PARTNER").execute()
+                    return urls
+
+                media_urls_to_destroy = await run_in_threadpool(_sync_cleanup_partner_orphan)
+
+            if media_urls_to_destroy:
+                try:
+                    await destroy_cloudinary_assets(media_urls_to_destroy)
+                except Exception as cleanup_err:
+                    print(f"⚠️ [Partner Cleanup] Cloudinary cleanup error ({type(cleanup_err).__name__})")
 
         return {"message": "Successfully left the trip"}
 
