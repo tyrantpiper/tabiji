@@ -17,6 +17,7 @@ import { timelineTranslations } from './timeline'
 import { remainingTranslations } from './remaining'
 import { onboardingTranslations } from './onboarding'
 import { poiTranslations } from './poi'
+import { partnerTranslations } from './partner'
 
 export const translations = {
     en: {
@@ -28,6 +29,7 @@ export const translations = {
         ...timelineTranslations.en,
         ...onboardingTranslations.en,
         ...poiTranslations.en,
+        ...partnerTranslations.en,
     },
     zh: {
         ...remainingTranslations.zh,
@@ -38,6 +40,7 @@ export const translations = {
         ...timelineTranslations.zh,
         ...onboardingTranslations.zh,
         ...poiTranslations.zh,
+        ...partnerTranslations.zh,
     },
 } as const
 

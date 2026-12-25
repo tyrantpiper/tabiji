@@ -15,5 +15,11 @@ export default function sitemap(): MetadataRoute.Sitemap {
             changeFrequency: "weekly",
             priority: 0.8,
         },
+        {
+            url: "https://www.tabijiapp.com/pt/fumu",
+            lastModified: "2026-12-25",
+            changeFrequency: "weekly",
+            priority: 0.7,
+        },
     ];
 }

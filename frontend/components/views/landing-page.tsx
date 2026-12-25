@@ -84,6 +84,12 @@ import { usersApi } from "@/lib/api"
 import { restoreAccountWithKey, ensureValidSession } from "@/lib/auth-session"
 import { normalizeUserInputNickname } from "@/lib/nickname-utils"
 import { debugLog, debugWarn } from "@/lib/debug"
+import {
+    savePendingPartnerClaim,
+    readPendingPartnerClaim,
+    getPartnerClaimDisplayMeta,
+    isValidPartnerClaimLang,
+} from "@/lib/partners/claim-handoff"
 
 import { generateSecureUUID, isValidRecoveryKey, TBJ_REC_REGEX } from "@/lib/security"
 
@@ -138,6 +144,34 @@ function runViewTransition(update: () => void) {
     }
 }
 
+function syncPartnerClaimFromLocation(): string | null {
+    if (typeof window === "undefined") return null
+    try {
+        const params = new URLSearchParams(window.location.search)
+        const claimSlug = params.get("claim_partner")
+        if (claimSlug !== null) {
+            const rawPartnerLang = params.get("partner_lang") ?? params.get("lang")
+            const partnerLang = isValidPartnerClaimLang(rawPartnerLang)
+                ? rawPartnerLang
+                : undefined
+            const saved = savePendingPartnerClaim(claimSlug, partnerLang)
+            try {
+                const cleanUrl = new URL(window.location.href)
+                cleanUrl.searchParams.delete("claim_partner")
+                cleanUrl.searchParams.delete("partner_lang")
+                window.history.replaceState(null, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash)
+            } catch {
+                // Graceful fallback if history API is unavailable
+            }
+            return saved ? claimSlug : null
+        }
+        const existingPending = readPendingPartnerClaim()
+        return existingPending ? existingPending.slug : null
+    } catch {
+        return null
+    }
+}
+
 export function LandingPage() {
     const { lang, setLang, t } = useLanguage()
     const [mounted, setMounted] = useState(false)
@@ -146,6 +180,7 @@ export function LandingPage() {
     const [showRecover, setShowRecover] = useState(false)
     const [recoverCode, setRecoverCode] = useState("")
     const [showWizard, setShowWizard] = useState(false)
+    const [pendingPartnerSlug, setPendingPartnerSlug] = useState<string | null>(null)
     const [isLoggingIn, setIsLoggingIn] = useState(false)
     const [isRecovering, setIsRecovering] = useState(false)
     const isLoggingInRef = useRef(false)
@@ -173,10 +208,16 @@ export function LandingPage() {
         /* eslint-disable -- SSR hydration pattern: must set mounted after client render */
         setMounted(true)
 
+        const search = typeof window !== "undefined" ? window.location.search : ""
         try {
+            const adoptedPartnerSlug = syncPartnerClaimFromLocation()
+            if (adoptedPartnerSlug) {
+                setPendingPartnerSlug(adoptedPartnerSlug)
+            }
+
             // 🧭 暫存深層連結，確保登入後導航不丟失
-            if (typeof window !== "undefined" && window.location.search && window.location.search.includes("trip=")) {
-                sessionStorage.setItem("pending_deep_link", window.location.search)
+            if (search.includes("trip=")) {
+                sessionStorage.setItem("pending_deep_link", search)
             }
 
             const storedName = localStorage.getItem("user_nickname")
@@ -430,6 +471,8 @@ export function LandingPage() {
         )
     }
 
+    const partnerClaimMeta = getPartnerClaimDisplayMeta(pendingPartnerSlug, lang)
+
     return (
         <div className="min-h-screen bg-stone-50 dark:bg-slate-900 flex flex-col relative">
             <div className="absolute inset-0 overflow-hidden pointer-events-none">
@@ -500,6 +543,19 @@ export function LandingPage() {
 
                     {!showRecover ? (
                         <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-700">
+                            {partnerClaimMeta && (
+                                <div
+                                    data-testid="partner-claim-welcome-banner"
+                                    className="rounded-2xl border border-amber-200/80 dark:border-amber-500/30 bg-amber-50/90 dark:bg-amber-950/30 px-4 py-3 text-left shadow-sm"
+                                >
+                                    <p className="text-[11px] font-semibold tracking-wider uppercase text-amber-800 dark:text-amber-300">
+                                        {partnerClaimMeta.badgeText}
+                                    </p>
+                                    <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                                        {partnerClaimMeta.bannerText}
+                                    </p>
+                                </div>
+                            )}
                             <div className="space-y-2">
                                 <label className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest ml-1">{t('landing_nickname_label')}</label>
                                 <Input

@@ -30,6 +30,9 @@ export const MAP_STYLES = {
     // OpenFreeMap 向量底圖 (免費、無限制、無 API Key)
     VECTOR: process.env.NEXT_PUBLIC_MAP_STYLE_VECTOR || "https://tiles.openfreemap.org/styles/liberty",
 
+    // OpenFreeMap 高對比暗夜向量底圖 (Tabiji Partner / 夜間散步空間引擎)
+    FIORD: process.env.NEXT_PUBLIC_MAP_STYLE_FIORD || "https://tiles.openfreemap.org/styles/fiord",
+
     // Esri 衛星影像 (免費，需標註來源)
     // Legacy Raster Tile: 不需要 Token，但僅地圖磚
     SATELLITE: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",

@@ -3,6 +3,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, ReactNode, Suspense } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { translations, type TranslationKey } from './i18n'
+import { isPartnerPathname } from './partners/route-guard'
 export type { TranslationKey }
 
 export type Language = 'en' | 'zh'
@@ -58,7 +59,7 @@ function LanguageUrlHandoffObserver({ onAdoptLang }: { onAdoptLang: (lang: Langu
     useEffect(() => {
         if (typeof window === 'undefined') return
         const currentPathname = pathname || window.location.pathname
-        if (currentPathname.startsWith('/official')) return
+        if (currentPathname.startsWith('/official') || isPartnerPathname(currentPathname)) return
 
         const urlLang = searchParams?.get('lang') ?? new URLSearchParams(window.location.search).get('lang')
         if (isValidLanguage(urlLang)) {
@@ -86,8 +87,9 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
         // eslint-disable-next-line react-hooks/set-state-in-effect -- SSR hydration: setMounted must be called to detect client
         setMounted(true)
 
-        const isOfficial = typeof window !== 'undefined' && window.location.pathname.startsWith('/official')
-        if (!isOfficial) {
+        const currentPathname = typeof window !== 'undefined' ? window.location.pathname : ''
+        const isPortalExempt = currentPathname.startsWith('/official') || isPartnerPathname(currentPathname)
+        if (!isPortalExempt) {
             const urlLang = new URLSearchParams(window.location.search).get('lang')
             if (isValidLanguage(urlLang)) {
                 setLangState(urlLang)

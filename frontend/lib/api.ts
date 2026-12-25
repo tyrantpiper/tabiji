@@ -1709,6 +1709,35 @@ export const sampleTripApi = {
     },
 }
 
+export interface ClaimPartnerTripResponse {
+    status: "claimed" | "already_claimed"
+    trip_id: string
+    partner_slug: string
+    title?: string
+}
+
+export const partnerTripsApi = {
+    /** Claim a whitelisted partner trip into the verified user's account (Scheme B) */
+    claim: async (
+        slug: string,
+        lang?: "zh" | "en" | "ja" | "ko"
+    ): Promise<ClaimPartnerTripResponse> => {
+        const bodyPayload = lang ? { slug, lang } : { slug }
+        const res = await fetch(`${API.TRIPS}/claim-partner`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(bodyPayload),
+        })
+        if (!res.ok) {
+            const msg = await extractError(res, "領取行程失敗")
+            const err = new Error(msg) as Error & { status?: number }
+            err.status = res.status
+            throw err
+        }
+        return res.json()
+    },
+}
+
 /**
  * 📮 Trip Time Capsule API Functions
  */

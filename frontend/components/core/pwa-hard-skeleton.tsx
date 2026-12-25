@@ -89,8 +89,21 @@ export function PwaHardSkeleton() {
                             }
                         }
                         window.__dismissHardSkeleton = hideSkeleton;
+                        var p = (window.location && window.location.pathname) || '';
+                        if (p === '/pt' || p.indexOf('/pt/') === 0) {
+                            hideSkeleton();
+                            if (document.readyState === 'loading') {
+                                window.addEventListener('DOMContentLoaded', hideSkeleton);
+                            }
+                            return;
+                        }
                         var isStandalone = window.matchMedia('(display-mode: standalone)').matches || (window.navigator && window.navigator.standalone === true);
-                        var hasShown = sessionStorage.getItem('tabiji_splash_shown') || sessionStorage.getItem('splash_shown');
+                        var hasShown = false;
+                        try {
+                            hasShown = Boolean(sessionStorage.getItem('tabiji_splash_shown') || sessionStorage.getItem('splash_shown'));
+                        } catch (e) {
+                            hasShown = true;
+                        }
                         if (isStandalone && !hasShown) {
                             // PWA 啟動且尚未看過開屏：保持夜幕骨架直到 React 開屏動畫接管釋放
                         } else {

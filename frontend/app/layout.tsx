@@ -6,12 +6,8 @@ import { Toaster } from "@/components/ui/sonner"
 import { LanguageProvider } from "@/lib/LanguageContext"
 import { ThemeProvider } from "@/lib/ThemeContext"
 import { TripProvider } from "@/lib/trip-context"
-import { SplashScreen } from "@/components/ui/splash-screen"
-import { SyncManager } from "@/components/sync-manager"
 import { HtmlLangSync } from "@/components/ui/html-lang-sync"
-import { PWAInstallPrompt } from "@/components/pwa-install-prompt"
-import { AppClientLayer } from "@/components/app-client-layer"
-import { SpeculationRules } from "@/components/core/speculation-rules"
+import { AppChromeRouteGate } from "@/components/core/AppChromeRouteGate"
 import { ServiceWorkerRegister } from "@/components/service-worker-register"
 import { PwaHardSkeleton } from "@/components/core/pwa-hard-skeleton"
 
@@ -102,17 +98,13 @@ export default function RootLayout({
             <HtmlLangSync />
             <IdbSwrProvider>
               <TripProvider>
-                <SplashScreen />
-                <SyncManager />
+                <Suspense fallback={null}>
+                  <AppChromeRouteGate />
+                </Suspense>
                 <Suspense fallback={null}>
                   {children}
                 </Suspense>
-                <AppClientLayer />
-                <SpeculationRules />
                 <ServiceWorkerRegister />
-                <Suspense fallback={null}>
-                  <PWAInstallPrompt />
-                </Suspense>
               </TripProvider>
             </IdbSwrProvider>
           </LanguageProvider>

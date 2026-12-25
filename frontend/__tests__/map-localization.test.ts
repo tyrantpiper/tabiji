@@ -276,6 +276,63 @@ describe("MapLibre v6 bilingual localization engine", () => {
         expect(zhEmptyZhHantTagPoint.sections[0].text).toBe("東京")
         expect(zhEmptyZhHantTagPoint.sections[2]).toEqual({ text: "Tokyo", scale: 0.82 })
     })
+
+    it("supports ja and ko primary map labels with local Traditional Chinese gloss and route metrics", () => {
+        const pointExpr = buildLocalizedTextField(false, "bilingual")
+        const evaluate4 = (
+            lang: "zh" | "en" | "ja" | "ko",
+            properties: Record<string, unknown>
+        ) => {
+            const compiled = expression.createPropertyExpression(
+                pointExpr,
+                "text-field",
+                latest.layout_symbol["text-field"] as unknown as StylePropertySpecification,
+                { lang }
+            )
+            if (compiled.result !== "success") {
+                throw new Error(`Expression failed to compile: ${JSON.stringify(compiled.value)}`)
+            }
+            const evaluated = compiled.value.evaluate(
+                { zoom: 14 },
+                { type: 1, properties } as never
+            ) as { sections: Array<{ text: string; scale: number | null }> }
+            return evaluated.sections.map((s) => ({ text: s.text, scale: s.scale }))
+        }
+
+        const jaStation = evaluate4("ja", {
+            name: "高雄車站",
+            "name:ja": "高雄駅",
+            "name:en": "Kaohsiung Station",
+        })
+        expect(jaStation[0].text).toBe("高雄駅")
+        expect(jaStation[2]).toEqual({ text: "高雄車站", scale: 0.82 })
+
+        const koStation = evaluate4("ko", {
+            name: "高雄車站",
+            "name:ko": "가오슝역",
+            "name:en": "Kaohsiung Station",
+        })
+        expect(koStation[0].text).toBe("가오슝역")
+        expect(koStation[2]).toEqual({ text: "高雄車站", scale: 0.82 })
+
+        expect(
+            extractLocalizedFeatureName(
+                { name: "高雄車站", "name:ja": "高雄駅", "name:ko": "가오슝역" },
+                "ja",
+                "Location"
+            )
+        ).toBe("高雄駅")
+        expect(
+            extractLocalizedFeatureName(
+                { name: "高雄車站", "name:ja": "高雄駅", "name:ko": "가오슝역" },
+                "ko",
+                "Location"
+            )
+        ).toBe("가오슝역")
+
+        expect(formatLocalizedRouteMetric("15 分鐘 (估計)", "ja")).toBe("15分 (概算)")
+        expect(formatLocalizedRouteMetric("15 分鐘 (估計)", "ko")).toBe("15분 (예상)")
+    })
 })
 
 describe("syncMapLanguage & useMapLanguageSync lifecycle guards", () => {

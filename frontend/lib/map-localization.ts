@@ -6,6 +6,7 @@ import type { Language } from "@/lib/LanguageContext"
 import { MAP_LOCALIZATION } from "@/lib/constants"
 
 export type MapLabelMode = "bilingual" | "single"
+export type MapLocale = Language | "ja" | "ko"
 
 export interface MapLanguageTarget {
     getStyle?: () => StyleSpecification | undefined
@@ -45,6 +46,20 @@ const EN_PRIMARY_EXPR = buildNonEmptyTagChain([
     "name:en",
     "name:ja-Latn",
     "name:ko-Latn",
+    "name:latin",
+    "name",
+])
+
+const JA_PRIMARY_EXPR = buildNonEmptyTagChain([
+    "name:ja",
+    "name:en",
+    "name:latin",
+    "name",
+])
+
+const KO_PRIMARY_EXPR = buildNonEmptyTagChain([
+    "name:ko",
+    "name:en",
     "name:latin",
     "name",
 ])
@@ -103,6 +118,10 @@ export function buildLocalizedTextField(
         "case",
         ["==", ["global-state", "lang"], "en"],
         EN_PRIMARY_EXPR,
+        ["==", ["global-state", "lang"], "ja"],
+        JA_PRIMARY_EXPR,
+        ["==", ["global-state", "lang"], "ko"],
+        KO_PRIMARY_EXPR,
         ZH_PRIMARY_EXPR,
     ]
 
@@ -192,7 +211,7 @@ export const localizeOpenFreeMapStyle: TransformStyleFunction = (
  */
 export function syncMapLanguage(
     map: MapLanguageTarget | null | undefined,
-    lang: Language
+    lang: MapLocale
 ): () => void {
     if (!map || typeof map.setGlobalStateProperty !== "function") {
         return () => {}
@@ -264,7 +283,7 @@ export function syncMapLanguage(
  */
 export function useMapLanguageSync(
     mapRef: RefObject<MapRef | null>,
-    lang: Language,
+    lang: MapLocale,
     mapLoaded?: boolean
 ): (instance: MapRef | null) => void {
     const [mapAttached, setMapAttached] = useState(false)
@@ -294,13 +313,23 @@ export function useMapLanguageSync(
 /**
  * Extract the best localized feature name from a clicked MapLibre vector feature's properties.
  */
+const JA_NAME_KEYS = ["name:ja", "name:en", "name:latin", "name"] as const
+const KO_NAME_KEYS = ["name:ko", "name:en", "name:latin", "name"] as const
+
 export function extractLocalizedFeatureName(
     props: Record<string, unknown> | null | undefined,
-    lang: Language,
+    lang: MapLocale,
     fallback: string
 ): string {
     if (!props || typeof props !== "object") return fallback
-    const keys = lang === "en" ? MAP_LOCALIZATION.EN_NAME_KEYS : MAP_LOCALIZATION.ZH_NAME_KEYS
+    const keys =
+        lang === "en"
+            ? MAP_LOCALIZATION.EN_NAME_KEYS
+            : lang === "ja"
+                ? JA_NAME_KEYS
+                : lang === "ko"
+                    ? KO_NAME_KEYS
+                    : MAP_LOCALIZATION.ZH_NAME_KEYS
     for (const key of keys) {
         const val = props[key]
         if (typeof val === "string" && val.trim().length > 0) {
@@ -316,10 +345,28 @@ export function extractLocalizedFeatureName(
  */
 export function formatLocalizedRouteMetric(
     text: string | null | undefined,
-    lang: Language
+    lang: MapLocale
 ): string {
     if (!text) return ""
-    if (lang !== "en") return text
+    if (lang === "zh") return text
+
+    if (lang === "ja") {
+        return text
+            .replace(/\(直線估計\)/g, "(概算)")
+            .replace(/\(估計\)/g, "(概算)")
+            .replace(/(\d+)\s*小時\s*(\d+)\s*分鐘/g, "$1時間$2分")
+            .replace(/(\d+)\s*小時/g, "$1時間")
+            .replace(/(\d+)\s*分鐘/g, "$1分")
+    }
+
+    if (lang === "ko") {
+        return text
+            .replace(/\(直線估計\)/g, "(예상)")
+            .replace(/\(估計\)/g, "(예상)")
+            .replace(/(\d+)\s*小時\s*(\d+)\s*分鐘/g, "$1시간 $2분")
+            .replace(/(\d+)\s*小時/g, "$1시간")
+            .replace(/(\d+)\s*分鐘/g, "$1분")
+    }
 
     return text
         .replace(/\(直線估計\)/g, "(est.)")

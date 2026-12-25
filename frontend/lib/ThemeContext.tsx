@@ -76,9 +76,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // 初始化時從 localStorage 讀取
     useEffect(() => {
         if (typeof window !== "undefined") {
-            const savedDark = localStorage.getItem("dark_mode") === "true"
-            const savedAccent = localStorage.getItem("accent_color") as AccentColor
-            const rawScale = localStorage.getItem("app_font_scale")
+            let savedDark = false
+            let savedAccent = "default" as AccentColor
+            let rawScale: string | null = null
+            try {
+                savedDark = localStorage.getItem("dark_mode") === "true"
+                savedAccent = localStorage.getItem("accent_color") as AccentColor
+                rawScale = localStorage.getItem("app_font_scale")
+            } catch {
+                // Graceful fallback when localStorage is blocked (e.g. Safari Private Mode / sandboxed IAB)
+            }
             const parsedScale = Number(rawScale) as FontScale
             const validScale = VALID_FONT_SCALES.includes(parsedScale) ? parsedScale : 100
 
@@ -120,13 +127,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         } else {
             html.classList.remove("dark")
         }
-        localStorage.setItem("dark_mode", String(isDark))
+        try {
+            localStorage.setItem("dark_mode", String(isDark))
+        } catch {
+            // Graceful fallback when localStorage is blocked
+        }
     }, [isDark, mounted])
 
     // 當 accentColor 改變時，更新 localStorage 和 CSS 變數
     useEffect(() => {
         if (!mounted) return
-        localStorage.setItem("accent_color", accentColor)
+        try {
+            localStorage.setItem("accent_color", accentColor)
+        } catch {
+            // Graceful fallback when localStorage is blocked
+        }
 
         // 設置 CSS 變數讓全站可以使用
         const root = document.documentElement
