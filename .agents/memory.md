@@ -34,14 +34,14 @@
 - **Deterministic Guard**: 零依賴靜態腳本實施的不可妥協數學級品質門禁。
 - **Opaque Realtime Signal**: WebSocket 廣播僅傳遞無狀態失效訊號（timestamp），敏感資料一律強制透過鑑權 HTTPS 拉取。
 - **Transit Corridor K-Partitioning**: 跨區高鐵/離島長途移動以物理跳躍與局部密度支撐動態切分多時序空間子群，杜絕中位數坍塌誤殺。
-- **Stateless Authorization Code Fallback**: OAuth 2.1 授權伺服器以記憶體字典 + HMAC-SHA256 Token 雙軌備援，杜絕 Cloud Run 多容器自動擴展時狀態遺失。
+- **MCP OAuth 2.1 Sliding Refresh & Canonical Replay Guard (`AD-319`)**: OAuth 2.1 授權碼採記憶體 + 無狀態 HMAC 雙軌，重放鍵必用 `tbj_jws:sha256(header.payload)` 配三段正規 Base64url 檢核；分離 30 天 `device_session` 與 180 天滑動 `mcp_refresh`（`deps.py` 拒收當 Bearer）並即時查 DB `credential_version` Fail-Closed 撤銷。
 - **Credential Fingerprint Lock**: `auth-session.ts` 以 JSON 序列化憑證指紋鎖（`lastFailedExchangeFingerprint`）＋ `isReauthDismissedInMemory` 取代短時間冷卻，消滅 SWR 15s 輪詢大於 10s 冷卻觸發的無限 401 風暴。
 - **Two-Layer & Edge Bug Masking**: 外層邊緣錯誤（如 Edge Shield 誤攔 `/api/poi/nearby` 或 `www` 404 遮蔽 `.vercel.app` 原生端點暴露）會長期掩蓋下層缺陷，稽核必須雙網域穿透實測。
 - **Three-Master-Key Decoupling**: Cloud Run `SESSION_SECRET_KEY` (JWT 門票)、`VAULT_MASTER_KEY` (AES-GCM 保險庫)、`RECOVERY_PEPPER` (HMAC 指紋) 三權嚴格獨立於 `SUPABASE_KEY`（`sb_*` 僅置於 `apikey` 標頭）。
 - **CJK Orthographic & Lexical Bridge**: 針對公用 Photon 無中文索引與日本 OSM 95% 長尾缺 `name:zh` 之結構限制，建立繁簡日新字體正規化（`澀→渋`/`車站→駅`）、品牌泛用尾詞剝除與保序 Bigram Top-K 橋接，補足自架開源引擎亦缺的東亞在地能力。
 - **Five-Cloud Ordered Rollout**: 因 Vercel (~1m) 快於 Cloud Run (3–5m)、Cloudflare Worker 無自動 CI 且 `/sw.js` 具 4h 快取，涉及跨雲契約與邊緣快取之發佈必須嚴守 `Cloud Run 驗收 ➔ 手動 wrangler deploy 升版快取 ➔ Git Push 觸發 Vercel`。
 - **Pure Postgres Row-Lock Atomic Merge**: 跨容器 JSONB 併發改以 Postgres `FOR NO KEY UPDATE` ＋ `lock_timeout` ＋頂層 `|| jsonb_build_object(...)` 單交易原子寫入，以零 Redis 成本根除 read-modify-write 覆蓋。
-- **Post-Persist Zero-Leak Broadcast**: 協同 WebSocket 廣播必於後端落盤後發送且經 `stripPrivateForBroadcast()` 剔除私密項與原始 UUID，接收端以 `mergeIncomingWithLocalPrivate()` 保留本端私密狀態。
+- **True Opaque Realtime Signal & Post-Persist Broadcast (`AD-250/316`)**: 協同廣播必於後端落盤後發送且經出入站 `sanitizeOpaqueBroadcastPayload()` 嚴格白名單僅送無 PII 門鈴（零 PNR/訂房碼/清單/封面/原始 UUID），接收端禁直寫快取一律觸發鑑權 SWR `revalidate: true`（僅 `item:reorder` 留無 PII 0ms 鏡像）。
 - **Atomic Bootstrap & Grapheme-Safe Nickname**: `POST /api/auth/session` 於建帳與孤兒補登單步帶入跨端 Unicode/Grapheme 安全清洗之初始暱稱（絕不覆寫既有老用戶），搭配 `ProfileView` `Traveler` 防覆蓋鎖與四重競態守衛，根除兩段式改名斷裂。
 - **Dual-Track 6-Account Fixed Test Pool**: 線上實測一律複用 6 帳固定池（環境變數 RFC 4122 v4 `RYAN_TEST` 專測 D1 POI/UI、`00001/00002/00004/00005` 現代 `tbj_rec_*`、`00003` 硬鎖 Legacy），由 `scripts/manage_test_accounts.py` 統一巡檢、脫敏清理與線上升級。
 - **Single-Worker DNS Bulkhead & Bounded Streaming**: 單進程 Cloud Run (`1 vCPU / 1Gi`) 下出站 DNS 檢查隔離於獨立 4 執行緒艙壁並對白名單走 0ms 純 CPU 快車道，外部抓取一律採 `client.stream` 有界截斷、線性 $O(n)$ 正則與 Vercel 同款 `sandbox` CSP。
@@ -68,4 +68,6 @@
 - **Parallel Stream Context, 20s Soft-Demote & Dual-Pair Telemetry (`AD-309/311`)**: `memory_task`（300s 世代快取／內層 3.5s）與搜尋並行 `+0ms`、Photon 非空寬限 Overpass `0.6s` 早退＋非取消 `asyncio.wait({geo_task})`、`20s` 單趟分割軟排尾＋`35s/12s/7s`（`19s` 備援底限）＋風暴僅首模短重試；`chat_stream_summary` 採初始／最終雙軌成對計時（`first_chunk_ms`/`final_first_chunk_ms`）；發版必查 `gh api code-scanning/alerts?state=open` 與實機 A/B 對照。
 - **Dual-Track Static Holidays & Per-Key IDB (`AD-312/314`)**: Cloud Run 內嵌 `holidays>=0.111,<1.0`（AI `0ms` 查表），生產前端由獨立 CF Workers Static Assets (`tabijiapp-static-holidays`, `run_worker_first=false`) 零 CPU 無限分發（禁寫 `frontend/public/` 爆 Serwist，`env.ASSETS.fetch()` 手動補標頭＋僅 `404` 降級防 5xx 毒化）；前端採 L1 Map ＋ L2 逐鍵 IDB（外層 `finally` 清 Singleflight、`dailyLocsTripId` 防快取換行程殘影）。
 - **54-City Geo Parity, Homoglyph Guard & Sentinel 24KB (`AD-313/315`)**: 前後端同構微轄區＋Haversine 邊境錨點＋收斂蘇格蘭盒＋`DEFAULT_FLIGHTS` 前置過濾；不快取 `supported=False` 入 512 格 LRU、全形同形字折疊與先濾 `[PRIVATE]` 再接合防 `memo` 換行繞過；`runner.py` 單片必 `<=18.5k` 字元防 stdin 截斷；新 React 元件禁 `try/finally` 防 Compiler 靜默 bailout。
+- **Gemini Usage Telemetry & React Compiler Core Unlock (`AD-317/318`)**: `chat_stream_summary`/`chat_sync_summary` 記錄零 PII Token 與快取率（Proto3 零值歸一、`chunk.usage_metadata` 必 `try/except`、續保隨機 `salt`）；4 核心元件藉 `async-utils.ts` 達 React Compiler `err=0` 並以永久哨兵鎖定。
+- **Scoped npm Overrides & PyPI Floor Parity (`AD-320`)**: 傳遞依賴修復必採版本作用域 override（如 `semver@^7.0.0: ^7.8.6`）防誤傷舊主版號並以 `npm ls --all` + `npm audit --omit=dev=0` 實證；後端 `>=` 跨版升級必核對全倉呼叫參數。
 

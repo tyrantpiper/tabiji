@@ -3,6 +3,8 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **版本作用域 npm overrides、依賴風險實證收斂與 PyPI >= 下界升級治理契約 (AD-320)**: 修復傳遞依賴漏洞（如 Dependabot #130 semver@7.8.5）嚴禁無作用域全域 override 誤傷跨主版號工具（semver@6.3.1），必採版本作用域寫法（semver@^7.0.0: ^7.8.6）並以 5 步實證收斂（npm ls --all、npm audit --omit=dev==0、確認無 vendored 副本、確認 sw.js 0 引用、全棧建置與測試綠燈）。審查後端 requirements.txt（>= 下界）跨大版號 Dependabot PR（如 rapidfuzz >=4.0.1）必先查官方 Breaking Changes 與全倉呼叫點型別合規再合併；含刻意鎖版地圖套件衝突與 CI 紅燈之大型前端套件包（PR #54）嚴禁盲合。
+
 - **CF Static Assets 手動補標頭防 5xx 毒化、Sentinel 24KB 切片紀律與反跟風圍欄契約 (AD-312/315)**: Cloudflare Workers Static Assets 之 dist/_headers 不套用於程式化 env.ASSETS.fetch()，fallback worker.js 命中資產必手動補寫 Content-Type、Cache-Control、X-Content-Type-Options: nosniff、Vary: Origin、X-Holiday-Source 並於 HEAD/非 200/499 顯式 body.cancel()；僅 status===404 可降級 200 supported=false (1d)，5xx/異常一律回 503 no-store 杜絕 CDN 快取毒化。Security Sentinel runner.py 逾 24,000 字元走 stdin 會致 agy.exe 遺失程式碼且 --mode duel 硬鎖 45s，候選單檔 code_snippet 必切分 <=18,500 字元並於頂層終端執行。反跟風圍欄：禁對 BYOK 聊天/OCR 盲套預設開 Log 之 CF AI Gateway、禁在綁自訂網域前關 search-proxy workers_dev、禁裸刪 main.py 隨機 salt、20 條短偏好不需 pgvector。
 
 - **GitHub Code Scanning 開放告警實查門禁、發布前衛生四檢與並排實機 A/B 驗收契約 (AD-311)**: 因 GitHub Actions CodeQL Workflow 於 main 新開 High 告警仍回傳 success 綠燈，發布驗收必補查 gh api 'repos/tyrantpiper/tabiji/code-scanning/alerts?state=open' 確認 0 open；測試檔 URL 模擬比對一律用 new URL() 嚴驗 protocol === 'https:' && hostname === ...（防 CodeQL #183-#197），測試假金鑰一律採字串拼接防 Secret Scanning。推送前必清本機 semantic_fallback_audit.log（含 backend/ 內本機日誌免手動 Canary 打進映像）與重複候選檔；測試樁可為 None 之例外屬性必宣告 BaseException | None 並於 raise 前判空防 Pyrefly(bad-raise)。大型 AI/排序/權限變更禁單靠離線單測綠燈與台帳守恆結案，必執行舊版 vs 新版同題真實模型 A/B 對打、線上 DB 統計盤點、0% Canary 預檢與 @mcp:chrome 1 對 1 F12/五雲日誌對照。
@@ -137,6 +139,10 @@
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **E2E 清理漏查 preview_metadata.mapillary_thumb、舊 Hash 網域 400 誤判、歸檔行號偏移與新測試複製主帳號 UUID 陷阱 (FP-203)**: 清理 E2E 或 created_by='SYSTEM' 範例行程時不可只查 image_url/image_urls：共享 Mapillary Cloudinary 街景圖藏於 itinerary_items.preview_metadata.mapillary_thumb（刪列觸發 webhook_cleanup_cloudinary 剝除受保護資產並發良性 200 {'deleted':[]}），且 itineraries.user_id IS NULL 使 DELETE FROM users 不會級聯刪除行程須顯式 DELETE；Cloud Run 舊 Hash 網域（antigravity-backend-2oxbytyykq-uc.a.run.app）進路由前遭 TrustedHostMiddleware 拒收之 400 Invalid host header 不可誤判為路由參數錯；資安報告歸檔必覆核修補後實檔行號並逐字保留原始 PoC；新建公開測試嚴禁從舊 MCP 測試複製站主 MAIN_USER_SHA256 明文 UUID（因 FORBIDDEN_PUBLIC_UUID_SHA256S 尚未納入該雜湊會靜默逃檢）。
+
+- **核心元件縮排位移導致 git diff 誤判與無作用域 npm overrides 誤傷舊主版號依賴陷阱 (FP-202)**: 套用元件外 runAsyncTask 造成 1,334 行純空白縮排右移（19d1e6e 全提交 +3,461/-2,054 vs git diff -w +2,127/-720；提交前 13 支修改檔工作樹 +2,378/-2,054 vs -w +1,044/-720），審查必用 git diff -w 區分純空白位移；修復傳遞依賴 semver@7.8.5 時嚴禁無作用域全域 override（會誤升 @babel/eslint 之 semver@6.3.1），必採 semver@^7.0.0: ^7.8.6 並實測 npm ls --all 驗證雙主版號。
+
 - **runner.py 24KB Stdin 截斷、45s Duel 硬上限與 ai.py 2-Arg Mock TypeError 陷阱 (FP-196)**: runner.py prompt 逾 24,000 字元改走 stdin 時 agy.exe -p --sandbox 收不到程式碼回 INCONCLUSIVE，--mode duel 硬鎖 45s 且巢狀子代理呼叫 agy.exe 必逾時；ai.py 在國定假日當日無條件傳 holiday_context= 會炸毀既有 2 參數 mock（必拆檢 AsyncMock.side_effect 簽章）。
 
 - **Cloudflare dist/_headers 對 env.ASSETS.fetch() 靜默失效與 5xx 快取毒化陷阱 (FP-192)**: Cloudflare Workers Static Assets 靜態規則檔 dist/_headers 不套用於程式化 env.ASSETS.fetch()，正規化回傳若未手動重建 Headers 會遺失 30d Cache-Control 與 nosniff；fallback Worker 未嚴格區分 404 與暫時性 5xx 會將 5xx 毒化為 24h 200 supported=false。
