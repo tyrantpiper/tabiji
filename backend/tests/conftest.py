@@ -152,6 +152,7 @@ def _isolate_web_search_and_gas_caches():
     from services.model_manager import __reset_circuit_state_for_testing
     from services.memory_service import __reset_memory_cache_for_testing
     from services.holiday_service import __reset_holiday_service_for_testing
+    from routers.mcp import __reset_mcp_oauth_caches_for_testing
     from services import geocode_service
     from utils.limiter import limiter
 
@@ -171,6 +172,7 @@ def _isolate_web_search_and_gas_caches():
     __reset_circuit_state_for_testing()
     __reset_memory_cache_for_testing()
     __reset_holiday_service_for_testing()
+    __reset_mcp_oauth_caches_for_testing()
     geocode_service.__reset_geocode_runtime_state_for_testing()
     _reset_limiter_buckets()
     yield
@@ -184,5 +186,6 @@ def _isolate_web_search_and_gas_caches():
     __reset_circuit_state_for_testing()
     __reset_memory_cache_for_testing()
     __reset_holiday_service_for_testing()
+    __reset_mcp_oauth_caches_for_testing()
     geocode_service.__reset_geocode_runtime_state_for_testing()
     _reset_limiter_buckets()

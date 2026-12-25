@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-25T06:25:00Z",
+  "last_audit_date": "2026-12-25T09:30:22Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 636,
-    "audited_targets": 636,
+    "total_targets": 641,
+    "audited_targets": 641,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 312,
-    "dismissed_hypotheses": 271
+    "remediated_vulnerabilities": 316,
+    "dismissed_hypotheses": 272
   },
   "targets": [
     {
@@ -8447,6 +8447,77 @@
       "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_track_a_hardening.md",
       "validator_details": "Verified safe by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): runAsyncTask awaits onError or rethrows (zero silent error swallowing), runAsyncResult uses return await fn() with explicit fallback semantics, and both execute onFinally?.() inside finally blocks guaranteeing cleanup without loading-state leaks.",
       "audited_at": "2026-12-25T06:25:00Z"
+    },
+    {
+      "id": "backend/routers/mcp.py:mcp_oauth_refresh_token_separation_and_revocation",
+      "target_type": "backend_oauth_endpoint",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "oauth_refresh_token_forgery_type_confusion_revocation_bypass_hpp_and_dos",
+        "json_duplicate_key_hpp_non_canonical_jws_and_basic_auth_header_smuggling"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_mcp_refresh_semver.md",
+      "validator_details": "Verified by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED + Round 3 post-hardening DISMISSED): POST /api/oauth/token refresh_token grant enforces separated 180-day sliding type='mcp_refresh' JWT with jti rotation, verifies live users.credential_version (fail-closed 400/503 in production), rejects form & JSON duplicate-key HPP, enforces 64KB body cap, O(n) JSON nesting & RFC 8259 strict constants, and validates RFC 4648 §3.5 canonical base64url across all 3 JWS segments.",
+      "audited_at": "2026-12-25T09:30:22Z",
+      "remediated_at": "2026-12-25T09:30:22Z",
+      "resolution": "Replaced shared 30-day device_session refresh_token and hardcoded ver=1 with separated 180-day sliding mcp_refresh JWT, live DB users.credential_version revocation, RFC 6749 §5.2 no-store responses, and HPP/DoS guards in backend/routers/mcp.py; locked by backend/tests/test_mcp_sliding_refresh_token_sentinel.py and conftest.py cache reset hook."
+    },
+    {
+      "id": "backend/routers/mcp.py:mcp_oauth_authorize_and_basic_auth",
+      "target_type": "backend_oauth_endpoint",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "oauth_open_redirect_jwt_client_id_bypass_and_basic_auth_smuggling",
+        "json_duplicate_key_hpp_non_canonical_jws_and_basic_auth_header_smuggling"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_mcp_refresh_semver.md",
+      "validator_details": "Verified by physically isolated agy.exe -p --sandbox (Round 2 DISMISSED + Round 3 post-hardening DISMISSED): redirect_uri allowlist & urlunsplit reconstruction block open redirects; extract_valid_user_id restricts JWT client_id to _ALLOWED_CONNECTION_TOKEN_TYPES; OAUTH_CODES/CONSUMED_OAUTH_CODES are bounded (10,000); _parse_basic_auth_client_id uses getlist('authorization') to block duplicate Authorization header smuggling, rejects Basic+tab whitespace and >32KB Base64, and decodes RFC 6749 §2.3.1 unquote_plus.",
+      "audited_at": "2026-12-25T09:30:22Z",
+      "remediated_at": "2026-12-25T09:30:22Z",
+      "resolution": "Hardened _parse_basic_auth_client_id, _is_safe_compact_jws, and bounded OAuth caches in backend/routers/mcp.py; locked by backend/tests/test_mcp_sliding_refresh_token_sentinel.py."
+    },
+    {
+      "id": "backend/routers/mcp.py:mcp_oauth_authorization_code_exchange_and_pkce",
+      "target_type": "backend_oauth_endpoint",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "oauth_code_replay_pkce_bypass_and_revoked_account_token_minting",
+        "single_instance_hs256_malleability_replay_explicit_empty_param_bypass_and_pkce"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_mcp_refresh_semver.md",
+      "validator_details": "Round 2 agy.exe -p --sandbox caught CONFIRMED single-instance 4x replay via HS256 base64url signature trailing-bit malleability and explicit empty-string redirect_uri/client_id bypass; remediated with canonical tbj_jws:sha256(header.payload) replay key checked prior to OAUTH_CODES, RFC 4648 §3.5 canonical base64url checks, math.isfinite(exp_ts) + max(now+300, exp_ts), and explicit empty-string rejection (preserving None omission compatibility); Round 3 agy.exe -p --sandbox re-verified DISMISSED across all 5 checkpoints.",
+      "audited_at": "2026-12-25T09:30:22Z",
+      "remediated_at": "2026-12-25T09:30:22Z",
+      "resolution": "Canonicalized CONSUMED_OAUTH_CODES replay key and enforced RFC 4648 §3.5 signature canonicality, finite expires_at, explicit empty-string rejection, and production DB fail-closed handling in backend/routers/mcp.py; locked by backend/tests/test_mcp_sliding_refresh_token_sentinel.py."
+    },
+    {
+      "id": "backend/utils/deps.py:deps_rejects_mcp_refresh_as_bearer",
+      "target_type": "backend_auth_dependency",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "token_type_confusion_privilege_escalation"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_mcp_refresh_semver.md",
+      "validator_details": "Verified safe by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): get_verified_user() and get_optional_verified_user() enforce strict token_type allowlists ('device_session'/'session'/'mcp_session') and _LOCAL_JWT_ISSUERS fail-fast 401/None short-circuit, preventing 180-day mcp_refresh tokens from authenticating Bearer API calls or triggering external Supabase Auth network calls.",
+      "audited_at": "2026-12-25T09:30:22Z"
+    },
+    {
+      "id": "frontend/package.json:semver_v7_scoped_override_integrity",
+      "target_type": "frontend_dependency_manifest",
+      "trust_boundary": "supply_chain_build",
+      "vectors_checked": [
+        "dependency_override_major_version_breakage_or_redos_residual"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_mcp_refresh_semver.md",
+      "validator_details": "Round 1 agy.exe -p --sandbox confirmed 'semver@^7.0.0': '^7.8.6' isolates semver@6.x and avoids uncontrolled drift, issuing a 5-step empirical validation plan for lockfile/runtime verification; all 5 steps empirically passed: npm ls semver --all shows 5/5 7.x edges deduped to 7.8.6 and 5/5 6.x edges untouched at 6.3.1, npm audit --omit=dev reports 0 vulnerabilities (Dependabot #130 / CVE-2026-137201 resolved), zero vendored semver inside @serwist/*, 0 semver refs in public/sw.js, and tsc/eslint/vitest/next build all pass with 0 errors.",
+      "audited_at": "2026-12-25T09:30:22Z",
+      "remediated_at": "2026-12-25T09:30:22Z",
+      "resolution": "Added version-scoped override '\"semver@^7.0.0\": \"^7.8.6\"' in frontend/package.json and regenerated frontend/package-lock.json."
     }
   ],
   "known_design_intents": {

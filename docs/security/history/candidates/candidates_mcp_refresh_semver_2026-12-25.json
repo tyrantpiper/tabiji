@@ -1,0 +1,51 @@
+[
+  {
+    "id": "backend/routers/mcp.py:mcp_oauth_refresh_token_separation_and_revocation",
+    "file_path": "backend/routers/mcp.py",
+    "start_line": 296,
+    "end_line": 885,
+    "line_ranges": [[296, 480], [680, 885]],
+    "severity": "high",
+    "attack_vector": "oauth_refresh_token_forgery_type_confusion_revocation_bypass_hpp_and_dos",
+    "hypothesis": "POST /api/oauth/token refresh_token grant accepts non-mcp_refresh tokens, fails to enforce users.credential_version revocation or fails open in production, permits form/JSON duplicate-key HPP or cross-user client_id mismatch, or is vulnerable to >64KB/deep-nested JSON/non-RFC8259 NaN/malformed JWS DoS."
+  },
+  {
+    "id": "backend/routers/mcp.py:mcp_oauth_authorize_and_basic_auth",
+    "file_path": "backend/routers/mcp.py",
+    "start_line": 480,
+    "end_line": 735,
+    "line_ranges": [[480, 735]],
+    "severity": "high",
+    "attack_vector": "oauth_open_redirect_jwt_client_id_bypass_and_basic_auth_smuggling",
+    "hypothesis": "extract_valid_user_id, oauth_authorize, or _parse_basic_auth_client_id allows untrusted redirect_uri open redirect, accepts non-session JWT as client_id, suffers unbounded OAUTH_CODES memory exhaustion, or allows Basic tab-whitespace / duplicate Authorization header smuggling."
+  },
+  {
+    "id": "backend/routers/mcp.py:mcp_oauth_authorization_code_exchange_and_pkce",
+    "file_path": "backend/routers/mcp.py",
+    "start_line": 880,
+    "end_line": 1030,
+    "line_ranges": [[880, 1030]],
+    "severity": "high",
+    "attack_vector": "single_instance_hs256_malleability_replay_explicit_empty_param_bypass_and_pkce",
+    "hypothesis": "The authorization_code grant branch allows single-instance HS256 base64url signature-malleability replay, non-finite expires_at crash, explicit empty-string redirect_uri or whitespace client_id bypass, PKCE S256 bypass, or fail-open token minting for deleted/unavailable DB users in production."
+  },
+  {
+    "id": "backend/utils/deps.py:deps_rejects_mcp_refresh_as_bearer",
+    "file_path": "backend/utils/deps.py",
+    "start_line": 280,
+    "end_line": 458,
+    "line_ranges": [[280, 345], [420, 458]],
+    "severity": "high",
+    "attack_vector": "token_type_confusion_privilege_escalation",
+    "hypothesis": "A 180-day HS256 JWT with iss='tabiji-core' and type='mcp_refresh' can be accepted by get_verified_user() or get_optional_verified_user() as a regular API Bearer token or fall through to an external Supabase Auth network call."
+  },
+  {
+    "id": "frontend/package.json:semver_v7_scoped_override_integrity",
+    "file_path": "frontend/package.json",
+    "start_line": 35,
+    "end_line": 95,
+    "severity": "medium",
+    "attack_vector": "dependency_override_major_version_breakage_or_redos_residual",
+    "hypothesis": "The version-scoped npm override 'semver@^7.0.0': '^7.8.6' in frontend/package.json accidentally overrides semver@6.x breaking dev tooling, fails to eliminate CVE-2026-137201 on semver@7.8.5 under @serwist/next and @serwist/turbopack, or introduces unsafe version drift."
+  }
+]
