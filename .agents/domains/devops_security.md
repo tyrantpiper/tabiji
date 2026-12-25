@@ -3,6 +3,8 @@
 > **所屬領域**: GitHub Actions, PowerShell 熔斷, Security Sentinel (runner.py), 台帳驗證 (validate_security_ledger.py)
 
 ## 🏛️ 架構決策 (Decisions)
+- **Cloudflare edge-shield 零 PII 歸因信標與無 TextDecoder VM 沙盒相容契約 (AD-323)**: cloudflare/edge-shield/wrangler.jsonc 綁定 PARTNER_ANALYTICS (tabiji_partner_events)，worker.js 必於 Cloud Run Proxy 前攔截 POST /api/pt/event：<1ms CPU、嚴格生產 Origin 白名單（https://tabijiapp.com 與 https://www.tabijiapp.com，否則 403）、Content-Length 預檢 + 串流迴圈超過 1024B 立即 reader.cancel() 回 413、request.signal?.aborted 回 499、逐 byte 可印 ASCII + JSON 空白檢核、白名單事件與 4 語（zh/en/ja/ko）零 PII 寫入 writeDataPoint。worker.js 嚴禁任何具名 export 或 new TextDecoder()（確保 prod-auth-and-edge-resilience.test.ts Node vm 沙盒相容）；前端遙測僅在生產主機發送防預覽域打入 Cloud Run 404。
+
 - **版本作用域 npm overrides、依賴風險實證收斂與 PyPI >= 下界升級治理契約 (AD-320)**: 修復傳遞依賴漏洞（如 Dependabot #130 semver@7.8.5）嚴禁無作用域全域 override 誤傷跨主版號工具（semver@6.3.1），必採版本作用域寫法（semver@^7.0.0: ^7.8.6）並以 5 步實證收斂（npm ls --all、npm audit --omit=dev==0、確認無 vendored 副本、確認 sw.js 0 引用、全棧建置與測試綠燈）。審查後端 requirements.txt（>= 下界）跨大版號 Dependabot PR（如 rapidfuzz >=4.0.1）必先查官方 Breaking Changes 與全倉呼叫點型別合規再合併；含刻意鎖版地圖套件衝突與 CI 紅燈之大型前端套件包（PR #54）嚴禁盲合。
 
 - **CF Static Assets 手動補標頭防 5xx 毒化、Sentinel 24KB 切片紀律與反跟風圍欄契約 (AD-312/315)**: Cloudflare Workers Static Assets 之 dist/_headers 不套用於程式化 env.ASSETS.fetch()，fallback worker.js 命中資產必手動補寫 Content-Type、Cache-Control、X-Content-Type-Options: nosniff、Vary: Origin、X-Holiday-Source 並於 HEAD/非 200/499 顯式 body.cancel()；僅 status===404 可降級 200 supported=false (1d)，5xx/異常一律回 503 no-store 杜絕 CDN 快取毒化。Security Sentinel runner.py 逾 24,000 字元走 stdin 會致 agy.exe 遺失程式碼且 --mode duel 硬鎖 45s，候選單檔 code_snippet 必切分 <=18,500 字元並於頂層終端執行。反跟風圍欄：禁對 BYOK 聊天/OCR 盲套預設開 Log 之 CF AI Gateway、禁在綁自訂網域前關 search-proxy workers_dev、禁裸刪 main.py 隨機 salt、20 條短偏好不需 pgvector。
@@ -139,6 +141,8 @@
 - **Mantis-Critic 假陽性修剪與中性語意轉化**: 假說生成前洗滌 DoS/flood 等黑話為中性軟體工程術語，杜絕安全模型誤報；Critic 預審排除防禦在層。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **worker.js VM 沙盒炸彈、CF Browser Integrity 1010、gh 短 SHA 查空與 next dev 污染工作樹陷阱 (FP-210)**: prod-auth-and-edge-resilience.test.ts 以無 TextDecoder 之 Node vm 沙盒載入 worker.js 並替換 export default {，新增具名 export 或 new TextDecoder() 會直接弄炸 Vitest；線上探針用裸 Python-urllib UA 會遭 Cloudflare Browser Integrity Check 回 403 error code: 1010（必帶標準瀏覽器 UA）；gh run list --commit 傳 7 碼短 SHA 回空須用 40 碼完整 SHA；next dev 與 build 會改動 frontend/AGENTS.md 與 frontend/public/sw.js (gitRev)，提交前必 git checkout -- 還原。
+
 - **E2E 清理漏查 preview_metadata.mapillary_thumb、舊 Hash 網域 400 誤判、歸檔行號偏移與新測試複製主帳號 UUID 陷阱 (FP-203)**: 清理 E2E 或 created_by='SYSTEM' 範例行程時不可只查 image_url/image_urls：共享 Mapillary Cloudinary 街景圖藏於 itinerary_items.preview_metadata.mapillary_thumb（刪列觸發 webhook_cleanup_cloudinary 剝除受保護資產並發良性 200 {'deleted':[]}），且 itineraries.user_id IS NULL 使 DELETE FROM users 不會級聯刪除行程須顯式 DELETE；Cloud Run 舊 Hash 網域（antigravity-backend-2oxbytyykq-uc.a.run.app）進路由前遭 TrustedHostMiddleware 拒收之 400 Invalid host header 不可誤判為路由參數錯；資安報告歸檔必覆核修補後實檔行號並逐字保留原始 PoC；新建公開測試嚴禁從舊 MCP 測試複製站主 MAIN_USER_SHA256 明文 UUID（因 FORBIDDEN_PUBLIC_UUID_SHA256S 尚未納入該雜湊會靜默逃檢）。
 
 - **核心元件縮排位移導致 git diff 誤判與無作用域 npm overrides 誤傷舊主版號依賴陷阱 (FP-202)**: 套用元件外 runAsyncTask 造成 1,334 行純空白縮排右移（19d1e6e 全提交 +3,461/-2,054 vs git diff -w +2,127/-720；提交前 13 支修改檔工作樹 +2,378/-2,054 vs -w +1,044/-720），審查必用 git diff -w 區分純空白位移；修復傳遞依賴 semver@7.8.5 時嚴禁無作用域全域 override（會誤升 @babel/eslint 之 semver@6.3.1），必採 semver@^7.0.0: ^7.8.6 並實測 npm ls --all 驗證雙主版號。

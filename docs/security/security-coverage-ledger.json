@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-25T09:30:22Z",
+  "last_audit_date": "2026-12-26T01:15:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 641,
-    "audited_targets": 641,
+    "total_targets": 659,
+    "audited_targets": 659,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 316,
-    "dismissed_hypotheses": 272
+    "remediated_vulnerabilities": 332,
+    "dismissed_hypotheses": 274
   },
   "targets": [
     {
@@ -8518,6 +8518,283 @@
       "audited_at": "2026-12-25T09:30:22Z",
       "remediated_at": "2026-12-25T09:30:22Z",
       "resolution": "Added version-scoped override '\"semver@^7.0.0\": \"^7.8.6\"' in frontend/package.json and regenerated frontend/package-lock.json."
+    },
+    {
+      "id": "backend/routers/partner_trips.py:pt_sec_01_claim_partner_toctou_dedup",
+      "target_type": "backend_api_route",
+      "trust_boundary": "authenticated_to_database",
+      "vectors_checked": [
+        "concurrent_claim_toctou_duplicate_itinerary",
+        "idempotency_replay"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-01) confirmed zero-migration duplicate PARTNER itinerary creation under concurrent double-click/multi-device claim requests. Remediated with per-(user_id, slug) bounded async lock, deterministic oldest-row dedup query, Idempotency-Key support, and post-insert dedup rollback.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/partner_trips.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py."
+    },
+    {
+      "id": "backend/routers/partner_trips.py:pt_sec_02_shared_cloudinary_cleanup_protection",
+      "target_type": "backend_api_route",
+      "trust_boundary": "authenticated_to_storage_trigger",
+      "vectors_checked": [
+        "shared_public_asset_destruction_via_leave_or_gdpr_trigger"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-02 Critical/High) proved webhook_cleanup_cloudinary() lacks cross-row refcounting on itineraries.cover_image and non-spots paths, so copying shared /pt/[slug] Cloudinary URLs into user PARTNER trips would destroy live partner photos on first leave_trip or GDPR deletion. Remediated by strictly prohibiting shared Cloudinary URLs in claimed PARTNER cover_image/image_url/image_urls/preview_metadata.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/partner_trips.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py."
+    },
+    {
+      "id": "backend/routers/partner_trips.py:pt_sec_03_claim_dual_layer_rate_limit",
+      "target_type": "backend_api_route",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "missing_slowapi_request_param",
+        "shared_cafe_wifi_ip_ratelimit_dos"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-03) caught SlowAPI request: Request requirement and shared coffee-shop Wi-Fi 429 false-positive risk under pure-IP 10/min. Remediated with dual-layer rate limiting (uid:{sha256[:24]} 10/min + shared-IP 120/min guardrail).",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/partner_trips.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py."
+    },
+    {
+      "id": "backend/routers/trips.py:pt_sec_04_leave_trip_and_gdpr_partner_orphan_cleanup",
+      "target_type": "backend_api_route",
+      "trust_boundary": "authenticated_to_database",
+      "vectors_checked": [
+        "orphan_partner_trip_leak",
+        "fk_23503_expenses_delete_crash",
+        "sync_event_loop_blocking"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-04) confirmed deleting orphaned PARTNER itineraries without clearing expenses triggers Postgres FK 23503 and requires async trip_lock serialization. Remediated in both trips.py leave_trip and gdpr.py (SYSTEM+PARTNER) with expenses-first ordered cleanup.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/trips.py and backend/routers/gdpr.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py."
+    },
+    {
+      "id": "backend/routers/partner_trips.py:pt_sec_05_partner_quota_and_system_isolation",
+      "target_type": "backend_api_route",
+      "trust_boundary": "authenticated_to_database",
+      "vectors_checked": [
+        "quota_bypass_collision",
+        "system_sample_trip_dedup_collision",
+        "share_code_null_join_bypass"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Verified safe by Pre-implementation Security Sentinel (PT-SEC-05 DISMISSED): real user_id is UUID v4 validated in deps.py and never collides with created_by=PARTNER or SYSTEM; share_code=None cannot match join_trip queries.",
+      "audited_at": "2026-12-26T01:15:00Z"
+    },
+    {
+      "id": "backend/routers/partner_trips.py:pt_sec_06_template_sanitization_and_error_redaction",
+      "target_type": "backend_api_route",
+      "trust_boundary": "authenticated_to_database",
+      "vectors_checked": [
+        "linked_public_id_private_item_leak",
+        "raw_exception_detail_exposure"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-06) required strict pub_[a-z0-9]{8} validation for PARTNER_FUMU_LINKED_PUBLIC_ID, full stripping of private items/[PRIVATE] lines/memo/reservation_code/unsafe links on clone, and static error messages (AD-262).",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/partner_trips.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py."
+    },
+    {
+      "id": "backend/routers/trips.py:pt_sec_07_public_share_rate_limit_and_fullmatch",
+      "target_type": "backend_api_route",
+      "trust_boundary": "internet_to_public_api",
+      "vectors_checked": [
+        "unthrottled_public_id_enumeration",
+        "regex_trailing_newline_bypass"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-07) confirmed GET /api/trips/share/{public_id} lacked @limiter.limit and used re.match(...$) allowing trailing newline pub_abcd1234\\n. Remediated with 60/minute pure-IP limiter and re.fullmatch.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/trips.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py and test_ig_resilient_funnel_sentinel.py."
+    },
+    {
+      "id": "backend/routers/trips.py:pt_sec_08_safe_http_url_hardening",
+      "target_type": "backend_url_validator",
+      "trust_boundary": "database_to_public_response",
+      "vectors_checked": [
+        "empty_username_at_sign_bypass",
+        "out_of_range_port_bypass",
+        "c0_c1_control_char_xss"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-08) proved legacy _is_safe_http_url accepted https://@evil.com (falsy empty username), :99999/:0 ports, and C0/C1 control characters. Hardened with <=2048 cap, control/quote/angle-bracket rejection, strict @ ban, port 1..65535 validation, and canonical RFC 1123 netloc matching.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/trips.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py."
+    },
+    {
+      "id": "backend/routers/trips.py:pt_sec_09_public_share_null_and_private_homoglyph_guard",
+      "target_type": "backend_api_route",
+      "trust_boundary": "database_to_public_response",
+      "vectors_checked": [
+        "postgres_null_array_crash",
+        "private_line_homoglyph_zero_width_bypass",
+        "unsanitized_cover_and_preview_metadata"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-09) identified SQL NULL sub_items/image_urls/tags propagation, unvalidated cover_image/preview_metadata URLs, and fullwidth/zero-width/U+2028 [PRIVATE] obfuscation. Remediated with _strip_private_lines, _sanitize_public_sub_items, _sanitize_public_preview_metadata, and NULL-safe projections.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in backend/routers/trips.py (commit 2943e49) and verified in backend/tests/test_partner_claim_and_share_hardening.py."
+    },
+    {
+      "id": "backend/routers/trips.py:pt_sec_10_public_share_secret_field_isolation",
+      "target_type": "backend_api_route",
+      "trust_boundary": "database_to_public_response",
+      "vectors_checked": [
+        "share_code_and_reservation_code_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Verified safe by Pre-implementation Security Sentinel (PT-SEC-10 DISMISSED): GET /api/trips/share/{public_id} strictly projects public allowlisted fields and excludes share_code, reservation_code, memo, day_notes, day_costs, day_tickets, and members.",
+      "audited_at": "2026-12-26T01:15:00Z"
+    },
+    {
+      "id": "cloudflare/edge-shield/worker.js:pt_sec_11_pt_event_stream_cap_and_vm_sandbox",
+      "target_type": "cloudflare_edge_worker",
+      "trust_boundary": "internet_to_edge_worker",
+      "vectors_checked": [
+        "chunked_oversized_body_dos",
+        "client_abort_499",
+        "node_vm_sandbox_textdecoder_or_export_breakage"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-11) enforced zero named exports and zero new TextDecoder() for VM test sandbox compatibility, plus Content-Length pre-check + streaming reader.cancel() >1024B -> 413 and request.signal?.aborted -> 499 on POST /api/pt/event.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in cloudflare/edge-shield/worker.js (commits 2943e49, 1a8e5c5) and verified in frontend/__tests__/partner-portal-sentinel.test.tsx and prod-auth-and-edge-resilience.test.ts."
+    },
+    {
+      "id": "cloudflare/edge-shield/worker.js:pt_sec_12_pt_event_origin_ascii_and_zero_pii",
+      "target_type": "cloudflare_edge_worker",
+      "trust_boundary": "internet_to_edge_worker",
+      "vectors_checked": [
+        "origin_substring_or_null_bypass",
+        "non_ascii_control_char_injection",
+        "pii_analytics_leakage"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-12) mandated exact production Origin Set allowlist (403 on missing/spoofed including OPTIONS), byte-level printable ASCII + JSON whitespace check without TextDecoder (400), O(1) event/4-lang allowlists, and zero-PII writeDataPoint.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in cloudflare/edge-shield/worker.js (commits 2943e49, 1a8e5c5) and verified in frontend/__tests__/partner-portal-sentinel.test.tsx."
+    },
+    {
+      "id": "frontend/lib/ThemeContext.tsx:pt_sec_13_iab_incognito_storage_guard",
+      "target_type": "frontend_storage_and_skeleton",
+      "trust_boundary": "browser_iab_to_web_storage",
+      "vectors_checked": [
+        "safari_incognito_storage_security_error_crash",
+        "hard_skeleton_permanent_overlay_lock"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-13) caught unguarded localStorage/sessionStorage calls in ThemeContext.tsx, pwa-hard-skeleton.tsx, and trip-context.tsx that crash or trap /pt/fumu behind the night skeleton in restricted IAB/incognito WebViews. Remediated with /pt* early exit before storage access and comprehensive try/catch wrappers.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in frontend/lib/ThemeContext.tsx, frontend/components/core/pwa-hard-skeleton.tsx, frontend/lib/trip-context.tsx, frontend/lib/partners/claim-handoff.ts, and PartnerLanguageContext.tsx (commit 1a8e5c5)."
+    },
+    {
+      "id": "frontend/lib/partners/claim-handoff.ts:pt_sec_14_prototype_key_ttl_and_soft_nav_guard",
+      "target_type": "frontend_handoff_state",
+      "trust_boundary": "url_query_to_authenticated_claim",
+      "vectors_checked": [
+        "prototype_key_constructor_lookup",
+        "sessionstorage_future_timestamp_poisoning",
+        "offline_tbj_rec_401_claim",
+        "soft_nav_pathname_race"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-14) identified ^[a-z0-9-]{1,32}$ matching constructor/tostring prototype keys, unbounded sessionStorage timestamps, offline tbj_rec_* premature claim 401s, and static pathname check failing on soft nav. Remediated with Object.prototype.hasOwnProperty, bounded 10-min TTL, online+UUID guard, and reactive PartnerPathObserver.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in frontend/lib/partners/registry.ts, claim-handoff.ts, landing-page.tsx, and trip-context.tsx (commit 1a8e5c5) and verified in frontend/__tests__/partner-portal-sentinel.test.tsx."
+    },
+    {
+      "id": "frontend/lib/partners/registry.ts:pt_sec_15_external_href_and_cloudinary_og_sanitization",
+      "target_type": "frontend_url_sanitizer",
+      "trust_boundary": "config_to_dom_and_og_metadata",
+      "vectors_checked": [
+        "javascript_or_protocol_relative_href",
+        "cloudinary_og_host_or_svg_injection"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-15) required strict toSafeExternalHref() rejecting control chars/backslashes/userinfo/non-http(s) and strict buildDirectCloudinaryOgUrl() validating exact res.cloudinary.com host and non-SVG image path.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in frontend/lib/partners/registry.ts (commit 1a8e5c5) and verified in frontend/__tests__/partner-portal-sentinel.test.tsx."
+    },
+    {
+      "id": "frontend/app/layout.tsx:pt_sec_16_12pt_app_isolation_and_frozen_core_invariants",
+      "target_type": "frontend_root_layout",
+      "trust_boundary": "public_partner_route_to_main_app",
+      "vectors_checked": [
+        "frozen_core_regression",
+        "sw_register_removal",
+        "pt_prefix_false_match",
+        "main_app_language_and_trips_pollution"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-16) codified 12-point main-app isolation without Route Groups: sibling Suspense AppChromeRouteGate, in-place ServiceWorkerRegister retention, exact /pt prefix guard, LanguageContext/HtmlLangSync exemption, isolated PartnerSpatialMap without usePoiPool, and 0-byte diff across 6 frozen files.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in commit 1a8e5c5 and locked by frontend/__tests__/partner-portal-sentinel.test.tsx plus all existing frozen sentinel tests."
+    },
+    {
+      "id": "frontend/components/partners/PartnerPrescriptionCard.tsx:pt_sec_17_canvas_taint_compiler_and_brand_guard",
+      "target_type": "frontend_canvas_and_metadata",
+      "trust_boundary": "client_canvas_to_export_and_ssr",
+      "vectors_checked": [
+        "cross_origin_canvas_taint",
+        "react_compiler_try_finally_bailout",
+        "render_time_date_now_impurity",
+        "unauthorized_university_emblem"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Pre-implementation Security Sentinel (PT-SEC-17) mandated pure local vector Canvas rendering (0 CORS taint), zero try/finally (React Compiler err=0), zero render-time Date.now()/new Date() (Asia/Taipei effect init), zero KMU official emblem/endorsement wording, and Next.js 16 nested layout/sitemap compliance.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Enforced in PartnerPrescriptionCard.tsx, FumuLogo.tsx, PartnerOfferSheet.tsx, and app/pt/[slug]/* (commits 1a8e5c5, 3a3a8a7)."
+    },
+    {
+      "id": "infra/five-cloud:pt_sec_18_live_five_cloud_partner_rollout_verification",
+      "target_type": "five_cloud_deployment_topology",
+      "trust_boundary": "internet_to_five_cloud_edge_and_api",
+      "vectors_checked": [
+        "live_edge_origin_and_413_enforcement",
+        "live_cloud_run_auth_no_store",
+        "live_vercel_pt_isolation_and_codeql"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_partner_portal_pt.md",
+      "validator_details": "Originally INCONCLUSIVE under local-only R4 scope (PT-SEC-18); closed after ordered five-cloud rollout (Cloud Run Run 51816212245, Cloudflare edge-shield Version 5298380f-1791-43fe-8a26-1bcc9b0115b9, Vercel www.tabijiapp.com): live probes verified Cloud Run 401 no-store & 400 bad public_id, Edge Shield 403/204/413 with zero PII, Live Chrome 390x844 75/75 200/204 & 0 console errors on /pt/fumu, and GitHub CodeQL 0 open alerts.",
+      "audited_at": "2026-12-26T01:15:00Z",
+      "remediated_at": "2026-12-26T01:15:00Z",
+      "resolution": "Verified live across Cloud Run, Cloudflare edge-shield, Vercel Production, and GitHub CodeQL (commits 2943e49, 1a8e5c5, 3a3a8a7)."
     }
   ],
   "known_design_intents": {

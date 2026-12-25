@@ -3,6 +3,8 @@
 > **所屬領域**: MapLibre GL JS, WebGL Canvas, 3D Globe, 大圓航線, 手勢隔離, CSP Worker
 
 ## 🏛️ 架構決策 (Decisions)
+- **MapLibre 四語標籤鏈、亮色和紙底圖對齊與站點雙點同步契約 (AD-325)**: frontend/lib/map-localization.ts 必維護 zh/en/ja/ko 四語標籤鏈（JA_PRIMARY_EXPR/KO_PRIMARY_EXPR 保留本地繁中路牌對照）。/pt/[slug] 採用亮色 MAP_STYLES.VECTOR (liberty) 對齊和紙表面，於 onLoad 透過頂層 collapseCompactAttribution 折疊緊湊版權列（合規 React Compiler）；巷弄步標僅在 zoom >= 16.5 條件掛載（避開 MapLibre Marker._evaluateOpacity 覆寫外層透明度）且同座標必做微偏移；點選步行起點時必同步 scrollIntoView 捲回地圖、執行雙點 fitBounds([anchor, venue]) 並清除 activeStepNumber。
+
 - **MapLibre v6 transformStyle + global-state 旅遊雙語 Local Gloss、OpenMapTiles 實測欄位鏈與 bindMapRef 契約 (AD-296)**: maplibre-gl >= 6.22.0 已原生內建 BiDi 雙向排版與複雜文字塑形（嚴禁引入已廢棄且違 CSP worker-src 'self' 之 mapbox-gl-rtl-text）。全站 4 支地圖統一以模組常數 transformStyle={localizeOpenFreeMapStyle}（離線 100% 可切）+ global-state lang + useMapLanguageSync 回傳之 bindMapRef callback ref 同步；syncMapLanguage 必先以 getGlobalState?.()?.lang === lang 做 O(1) 早退，再以 Boolean(map.getStyle?.()) 判 style._loaded（禁依賴載磚中翻 false 之 isStyleLoaded()）。標籤鏈採 case 非空 buildNonEmptyTagChain（防空字串 '' 短路）：zh 為 name:zh-Hant -> name:zh -> name -> name:en -> name:latin；en 為 name:en -> name:ja-Latn -> name:ko-Latn -> name:latin -> name（徹底棄用砍字 name:nonlatin 與假英文 name_en）；點狀層採純小字無括號 Local Gloss（font-scale 0.82、\u2068/\u2069、collator 去重）、線狀層單行；isLocalizableNameLayer 保護 3 個 ref 公路盾牌；FullscreenMapModal 固定 MAP_STYLES.VECTOR 且將 satellite-layer 插於首個具 text-field 之 symbol 層（liberty Index 88）前；DayMap isStraightLine 必涵蓋 'straight-line' 與 'cross-region'。
 
 - **全天總覽路線跨海守衛、FOSSGIS Valhalla Polyline6 備援與 14 天邊緣快取契約 (AD-267)**: route.py 採合規 UA + WeakKeyDictionary Singleflight + 429 熔斷 + 分引擎獨立節流鎖（OSRM 與 Valhalla 互不互卡 1s），導入免 Key FOSSGIS Valhalla（Polyline6 1e-6 精度）備援，嚴禁將 straight-line 降級結果寫入 600s 快取，並於 edge-shield 啟用 /api/route SHA-256 14 天邊緣快取（僅快取真實道路結果）。MultiDayMasterMap.tsx 必套用跨海/超長途站點守衛、優先載入 selectedDay、單日超時 15s、過濾 lng===0、將 Ref 更新移入 useEffect 並於行程變更時清除陳舊 roadRoutesByDay。
@@ -38,6 +40,8 @@
 - **地圖控制膠囊呼吸降敏架構**: 靜止 3 秒進入 25% 晶透幽靈態，觸控或拖曳瞬間喚醒至 100%。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **Mapillary 205 巷盲區、OSRM 打假後驛站、dark 路名不可讀與 Marker._evaluateOpacity 覆寫陷阱 (FP-208)**: Mapillary 50m 首圖在 205 巷實為 48.4m 外建國電腦街且有雙 WebGL FP-001 風險；FOSSGIS OSRM 實測後驛站（23.1 分）最遠而民族站（10.5 分）/高雄車站（10.9 分）最近；OpenFreeMap dark 路名 #504e4e 暗夜難讀且 dark/fiord 皆無 poi_transit；MapLibre AttributionControl({ compact: true }) 預設展開遮擋 20% 行動地圖；MapLibre Marker._evaluateOpacity() 每次縮放平移皆將外層標記 opacity 改回 1（且預設 activeStepNumber=1 使步標常亮），必改條件卸載＋預設 null。
+
 - **@vis.gl/react-maplibre reuseMaps 同步 ref===null、setProps 忽略 globalState、isStyleLoaded 載磚誤判與 cross-region 漏接虛線陷阱 (FP-173)**: Maplibre.reuse() 於 createRef 前同步觸發 onLoad 致 mapRef.current===null；setProps() 不響應 globalState prop；未載入前呼 setGlobalStateProperty 直拋 Style is not done loading. 而 isStyleLoaded() 於載磚/404 期間誤判 false（必改 getGlobalState?.()?.lang===lang 早退 + Boolean(map.getStyle?.()) + bindMapRef callback ref）；將跨區 routeInfo.source 改為 'cross-region' 若漏同步 <Layer id='route-line'> 會使跨國虛線退化為粗實線。
 
 - **OpenMapTiles 假英文 name_en 短路、name:nonlatin 砍字、空字串穿透 coalesce 與 liberty 衛星誤插 Index 61 陷阱 (FP-172)**: OpenMapTiles name_en 實為 COALESCE(name:en, name) 置於 name:latin 前會 100% 短路；name:nonlatin 暴力刪英數毀損台北 298/首爾 528 店名；MapLibre coalesce 不跳過空字串 '' 會令 name:en:'' 蒸發路名；FullscreenMapModal 衛星層誤插首個 symbol 層（liberty Index 61 無字箭頭）會被 Index 63-84 橋樑與 3D 建築遮蓋，必插首個具 text-field 之 symbol 層（Index 88）前。

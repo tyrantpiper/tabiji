@@ -3,6 +3,8 @@
 > **所屬領域**: Service Worker (Serwist), IndexedDB (idb-keyval), Cache Storage, PWA Standalone
 
 ## 🏛️ 架構決策 (Decisions)
+- **零 public/ 向量合作商標、雙軌 OG 圖床管線與圓角分頁 Favicon 治理契約 (AD-326)**: 嚴守 AD-312 禁止將合作商標或照片寫入 frontend/public/（免膨脹 Serwist Precache）：將合作商標追蹤為前後端共用純向量模組（如 lib/partners/fumu-logo-data.ts），同步供應 React SVG、2D Canvas PNG（0 CORS 汙染）與 Next.js SSG app/pt/[slug]/opengraph-image.tsx (1200x630)、twitter-image.tsx、icon.tsx (64x64)，並於子路由 generateMetadata() 顯式覆寫 icons 防根版面覆蓋。雙軌 OG：頁內圖走 cloudinary-proxy (AVIF/WebP)，外部社群 OG 必走 SSG opengraph-image.tsx 或直連 Cloudinary JPEG (f_jpg)。根 app/layout.tsx 必設 metadataBase: new URL('https://www.tabijiapp.com')，以 4x 超採樣 22% 圓角透明外緣多尺寸 app/favicon.ico (16-256px) 取代預設圖示並自 metadata.icons.icon 移除方形 /icon-192.png，同時維持 public/icon.png 與 apple-touch-icon 方形供 OS 遮罩。
+
 - **雙軌零成本國定假日 SSOT 與獨立 Cloudflare Workers Static Assets 交付契約 (AD-312)**: 全球國定假日採雙軌零成本 SSOT：Cloud Run 內嵌 holidays>=0.111,<1.0 負責 AI 0ms 記憶體查表與本機/預覽 API，生產前端由獨立 Cloudflare Workers Static Assets Worker（tabijiapp-static-holidays，run_worker_first=false，精準綁定 tabijiapp.com 與 www.tabijiapp.com 之 /api/travel-data/holidays/*，每月 GitHub Actions 自動發布 4,064 檔）直接分發以達成 0ms CPU、無限免費請求與 0 次喚醒 Cloud Run。嚴禁將預生成靜態 JSON 寫入 frontend/public/（會觸發 build-sw.mjs globPatterns public/**/* 撐爆 iOS Safari Serwist Precache）。
 
 - **MapLibre 實體版號 Worker 與 Serwist PrecacheRoute 禁 ?v= 查詢參數契約 (AD-292)**: 因 sw.ts 啟用 skipWaiting: true + clientsClaim: true、Cloudflare 對 www/sw.js 設 4h 快取，且 Serwist PrecacheRoute 僅忽略 utm_*/fbclid，MapLibre Worker 嚴禁使用 ?v=<version> 查詢參數（會導致離線 100% Precache Miss）；必由 copy-maplibre-worker.mjs 輸出實體版號檔名 /maplibre/maplibre-gl-worker-<version>.mjs、跳過 0-byte shared.mjs、清除舊檔與 *.map 並剝除檔尾懸空 //# sourceMappingURL=...，同時於 next.config.mjs 建置期以 env.NEXT_PUBLIC_MAPLIBRE_VERSION 內聯版號（禁前端直引 maplibre-gl/package.json 洩漏 6.7KB JSON）。
@@ -40,6 +42,8 @@
 - **冷啟動零閃爍夜幕協調防線**: manifest.json 與 themeColor 鎖定為 #162832，硬骨架透過 standalone 媒體查詢自適應，水合掛載時無縫交棒。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **cloudinary-proxy 擋爬蟲、根 metadata.icons 蓋掉子 icon.tsx、缺 metadataBase 與方形 PNG 蓋圓角 .ico 陷阱 (FP-209)**: cloudinary-proxy 對外部社群爬蟲回 403 且僅吐 AVIF/WebP；根 app/layout.tsx 顯式 metadata.icons 會靜默覆蓋子路由 app/pt/[slug]/icon.tsx（必於子路由 generateMetadata() 顯式覆寫）；缺 metadataBase 使 /official OG 指回 http://localhost:3000；metadata.icons.icon 同時列方形 /icon-192.png 與圓角 favicon.ico 時 Chrome 優先選方形 PNG；建立 app/icon.png 與既有 public/icon.png 衝突會觸發 Next.js 重複路由失敗。
+
 - **Nager.Date 缺亞洲五國/2026 JP 漏日、caches.default 冷啟動與 public/ Serwist 爆倉陷阱 (FP-191)**: Nager.Date 對 TW/TH/MY/MO/AE 回 HTTP 204 且 2026/JP 漏 05-03 與 09-22；edge-shield caches.default 屬單機房暫存，遇 Cloud Run min-instances=0 冷 PoP 仍吃 1.5-4s 冷啟動且 Workers Free CPU 上限實為 10ms（非 50ms）；將 4,064 檔塞入 frontend/public/ 會被 build-sw.mjs globPatterns public/**/* 全部納入 Serwist Precache 撐爆 iOS Safari。
 
 - **?v= 查詢參數破 Serwist PrecacheRoute 離線命中與 0-byte shared.mjs / 懸空 sourceMappingURL 404 陷阱 (FP-168)**: 對預快取 Worker URL 附加 ?v=<version> 會因 Serwist PrecacheRoute 未忽略 v 參數而在離線時 100% Cache Miss；另 maplibre-gl >= 6.13 之 shared.mjs 為 0 byte 且原樣複製 worker.mjs 會保留指向不存在 .map 之 //# sourceMappingURL=... 觸發 DevTools 404，必改實體版號檔名並剝除 sourceMappingURL。

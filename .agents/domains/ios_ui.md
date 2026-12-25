@@ -3,6 +3,8 @@
 > **所屬領域**: Tailwind CSS v4, Radix UI Primitives, Framer Motion, WebKit 防衛, 手勢互動
 
 ## 🏛️ 架構決策 (Decisions)
+- **Anti-AI-Slop 和紙選物折頁系統、純 SVG＋按需扁平 Canvas 與 IAB 四語實體印刷卡契約 (AD-324)**: 合作頁 /pt/[slug] 同時禁止第一代 AI 垃圾（藍黑漸層/螢光黃/膠囊海/毛玻璃/雞湯與工程術語）與第二代 AI 垃圾（kill-ai-slop #08/#35 奶油紙+細襯線+全大寫 Kicker），鎖定 Tabiji 和紙選物折頁規範（#F6F5EE/#0B3026/單點 #B4532A、0-2px 銳角、1px 罫線、0 backdrop-blur/shadow-2xl/animate-ping、字重 400/500、<=320 中字）。外層必用 overflow-x-clip 保 sticky 頂欄；所有外鏈改用原生 <a target='_blank' rel='noopener noreferrer'>（禁 openExternalLink() 防 IAB 封鎖 window.open）；剪貼簿走 clipboard.ts 安全降級（零 try/finally）；穿孔紙票以真透明 SVG 缺口繪製；紀念卡採 0ms HTML/SVG 預覽＋按需扁平紙底 PNG（<180 KB 且禁掛 select-none 防 globals.css 鎖死 iOS 長按存圖）；所有時鐘/日期強制 Asia/Taipei 且禁無來源假營業綠燈；提供 zh/en/ja/ko 四語、司機大字卡與雙層防斷字 Barista 點單卡。
+
 - **React Compiler 1.0 四大核心元件全解鎖、元件外 Async Helper 與 Render-Time 狀態同步圍欄契約 (AD-318)**: 前端元件嚴禁撰寫內聯 try/finally、try/catch value blocks、render 期 ref 讀寫與 useEffect(() => setMounted(true))，非同步錯誤與清理統一改用元件外純模組 frontend/lib/async-utils.ts（runAsyncTask/runAsyncResult，嚴禁對同步 JSON.parse 誤套 async wrapper），掛載偵測改用 useSyncExternalStore、props 同步改採 React 19 render-time prop sync（必守 4 條競態圍欄：A->B->A 切行程重置 dailyLocs、weatherLocationResolution 預設 Asia/Tokyo 不可壓過行程時區、Checklist 失敗回滾必保護中途旅伴更新、Tips 草稿期必以 latest*PropRef 防 SWR 覆寫剛提交項目），並由 react-compiler-core-components-sentinel.test.ts 永久鎖定 8 支核心元件維持 err=0。
 
 - **MapLibre v6.11+ 觸控長按接軌、雙指捏合即時鎖定與桌機右鍵防重觸守衛契約 (AD-293)**: maplibre-gl >= 6.11 單指長按 500ms 原生派發合成 contextmenu。所有支援長按插針之地圖元件（day-map.tsx、FullscreenMapModal.tsx、MultiDayMasterMap.tsx）必同時實作：(1) 單指 onTouchStart 重置 isMoveDetectedRef.current = false 避免滑動後長按失效；(2) 多指 touches.length > 1 立刻設 isMoveDetectedRef.current = true 並清除長按計時器防止捏合縮放誤彈抽屜；(3) handlePointerStart 遇 mouseButton !== 0 早退，僅左鍵啟 500ms 計時器，右鍵交原生 onContextMenu 單次觸發防雙重開窗。
@@ -58,6 +60,12 @@
 - **Framer Motion 一次性動畫遞增 key 重播**: 鈴鐺動畫以 key={ringCount} 重播，取代布林狀態重設，消除快速連點卡死。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **訪客本地時區假營業綠燈、390px 韓文孤字換行與 not-found.tsx 硬編碼死碼陷阱 (FP-211)**: 前端以 new Date().getHours() 與未核實週四公休亮「營業中」綠燈會誤導海外時區旅客（必統一 Asia/Taipei 並對未確認營業規則誠實導向 IG）；單行四語並排 Barista 按鈕於 390px 視窗會把韓文折斷成孤字（아이/스，改雙層 zh · en + 母語排版）；app/pt/[slug]/not-found.tsx 曾硬編碼深藍中文導致 pt_not_found_* 翻譯鍵成為死碼。
+
+- **openExternalLink() IAB 遭封、假灰圓穿孔穿幫、1.25MB 肥圖與第二代 AI 垃圾陷阱 (FP-205)**: openExternalLink() 在非 standalone 行動端走 window.open() 會在 IG/Threads/LINE IAB 靜默失敗（必改原生 <a>）；實心灰圓偽造穿孔缺口在深色按鈕上顯露色塊接縫（改真透明 SVG 缺口）；900x1200 雙層漸層 Canvas PNG 膨脹至 1.25MB 且同步阻塞 396ms（改 0ms SVG 預覽＋按需 60.2KB 扁平紙底 PNG）；重構視覺時不可盲用奶油紙＋Cormorant 細襯線＋全大寫 Kicker，否則掉入 kill-ai-slop #08/#35 第二代 AI 垃圾。
+
+- **overflow-x-hidden 破壞 Sticky 頂欄與全域 .select-none 鎖死 iOS Safari 長按存圖陷阱 (FP-204)**: /pt/[slug]/layout.tsx 使用 overflow-x-hidden 會建立捲動容器使 sticky top-0 頂欄捲動 600px 後跑至 top: -600（必改 overflow-x-clip）；紀念卡輸出 <img> 若掛 select-none 會命中 globals.css .select-none { -webkit-touch-callout: none !important } 壓過行內樣式，阻斷 iOS 長按「加入照片」（必移除 select-none）。
+
 - **React Compiler 1.0 非 try/finally 複合 Bailout 與 Render-Time 狀態同步 4 連競態陷阱 (FP-199)**: 實測僅拆 try/finally 無法讓核心元件達 err=0，須同步消滅純 try/catch value blocks、render 期 ref 讀寫、PreserveManualMemo 與 useEffect prop-sync（且同步 JSON.parse 不可誤套 async wrapper）；另統計跳過率不可將 errEvents 診斷事件數當作函式數（全站 239 檔去重基線實為 60/295=20.3% 非 33.0%，19d1e6e 後 240 檔降至 56/295=19.0% / 88 errEvents）；改寫 render-time 同步時踩中 4 處競態（A->B->A 切行程卡死 dailyLocs、預設 Asia/Tokyo 與標題時區碰撞、Checklist 失敗回滾毒化 syncedItemsProp 吞旅伴更新、Tips 草稿期 SWR 抵達覆蓋剛提交項目），必以對抗單測逐一鎖死。
 
 - **React Compiler 1.0 元件內 try/finally 造成 34.4% 靜默 Bailout 陷阱 (FP-197)**: Next.js 開啟 reactCompiler: true 後元件內撰寫 try/finally 不報錯但會讓 babel-plugin-react-compiler 靜默跳過整支元件最佳化（全站 107/311 函式跳過，75.7% 元兇為 try/finally，涵蓋 chat-widget、itinerary-view、EditableDailyTips、TripDialogs）；新元件與 Hook 必禁元件內 try/finally 並以編譯器實測把關 skip=0, err=0。
