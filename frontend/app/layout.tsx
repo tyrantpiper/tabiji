@@ -26,6 +26,7 @@ export const viewport: Viewport = {
 }
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://www.tabijiapp.com"),
   title: "Tabiji | Generative AI Travel Companion",
   description: "Next-generation travel orchestrator powered by Generative AI. Features real-time multi-user collaboration, offline-first maps, and intelligent itinerary synthesis.",
   manifest: "/manifest.json",
@@ -35,7 +36,11 @@ export const metadata: Metadata = {
     title: "Tabiji",
   },
   icons: {
-    icon: "/favicon.ico",
+    icon: [
+      { url: "/favicon.ico?v=2", type: "image/x-icon" },
+      { url: "/icon-192.png?v=2", type: "image/png", sizes: "192x192" },
+    ],
+    shortcut: "/favicon.ico?v=2",
     apple: "/icon.png?v=3",
   },
   keywords: ["Generative AI", "Travel AI", "PWA", "Offline Maps", "Itinerary Planner", "AI Agent", "Innovation", "Travel Tech"],
