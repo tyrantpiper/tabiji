@@ -225,28 +225,16 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
         }
     }, [activeTripData, activeTripId, isEditing, innerEditing])
 
-    // ⚡ 監聽跨裝置航班/住宿協同廣播 (<10ms 鏡像感知與草稿保護)
+    // ⚡ 監聽跨裝置航班/住宿門鈴廣播 (True Opaque Realtime Signal：僅於編輯中提示草稿保護，實際資料由 SWR revalidate: true 自動同步)
     useEffect(() => {
         const handleCollab = (e: Event) => {
             const detail = (e as CustomEvent).detail
             if (detail?.event === "info:update") {
+                if (detail.scope && detail.scope !== "flight_hotel") return
                 // 🛡️ 草稿隔離防護：若正在編輯，禁止覆蓋並提示
                 if (isEditing || innerEditing) {
                     toast.info("🔄 旅伴已更新航班住宿資訊（您正在編輯中，未覆蓋草稿）")
                     return
-                }
-                if (detail.flight_info) {
-                    const fi = detail.flight_info as { outbound?: unknown[]; inbound?: unknown[] }
-                    setFlights({
-                        outbound: normalizeFlights(fi.outbound, 'outbound'),
-                        inbound: normalizeFlights(fi.inbound, 'inbound')
-                    })
-                }
-                if (detail.hotel_info) {
-                    const hData = detail.hotel_info
-                    const parsedHotels = (Array.isArray(hData) ? hData : (typeof hData === 'object' && hData && Object.keys(hData).length ? [hData] : [DEFAULT_HOTEL]))
-                        .map((h: Partial<Hotel>) => ({ ...DEFAULT_HOTEL, ...h }))
-                    setHotels(parsedHotels)
                 }
             }
         }
@@ -369,11 +357,10 @@ export function InfoView({ isActive = true }: { isActive?: boolean } = {}) {
                 })
             }
 
-            // ⚡ 跨端協同廣播 (<10ms)
+            // ⚡ 跨端協同門鈴廣播 (True Opaque Realtime Signal：不傳明文航班/住宿資料)
             if (!res?.offline) {
                 await broadcastTripEvent(activeTripId, "info:update", {
-                    flight_info: targetFlights,
-                    hotel_info: targetHotels
+                    scope: "flight_hotel"
                 }).catch(() => {})
             }
             return true

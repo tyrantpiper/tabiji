@@ -69,7 +69,7 @@ export function TripSwitcher({
         try {
             // 🔒 Standardized: Use tripsApi.updateTitle to include userId/Auth header
             await tripsApi.updateTitle(activeTripId, newTitle.trim(), userId || "")
-            void broadcastTripEvent(activeTripId, "info:update", { title: newTitle.trim() })
+            void broadcastTripEvent(activeTripId, "info:update", { scope: "title" })
 
             mutate()
             toast.success(t('ts_title_updated'))

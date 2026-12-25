@@ -210,7 +210,7 @@ export function TripSettingsView({
             const safeCoverUrl = result.secure_url.replace(/\.(heic|heif)(?=[?#]|$)/i, ".jpg")
 
             await tripsApi.updateCover(trip.id, safeCoverUrl, userId || undefined)
-            void broadcastTripEvent(trip.id, "info:update", { cover_image: safeCoverUrl })
+            void broadcastTripEvent(trip.id, "info:update", { scope: "cover_image" })
             haptic.success()
             toast.success(zh ? "封面已更新！" : "Cover photo updated!")
             await handleUpdate()
@@ -230,7 +230,7 @@ export function TripSettingsView({
         try {
             const defaultCover = resolveDestinationCover(trip.title)
             await tripsApi.updateCover(trip.id, defaultCover, userId || undefined)
-            void broadcastTripEvent(trip.id, "info:update", { cover_image: defaultCover })
+            void broadcastTripEvent(trip.id, "info:update", { scope: "cover_image" })
             haptic.success()
             toast.success(zh ? "已恢復為預設城市封面" : "Reset to default city cover")
             await handleUpdate()
@@ -249,7 +249,7 @@ export function TripSettingsView({
         setLoading(true)
         try {
             await tripsApi.updateCover(trip.id, null, userId || undefined)
-            void broadcastTripEvent(trip.id, "info:update", { cover_image: null })
+            void broadcastTripEvent(trip.id, "info:update", { scope: "cover_image" })
             haptic.success()
             toast.success(zh ? "已移除自訂封面" : "Cover photo removed")
             await handleUpdate()
@@ -274,7 +274,7 @@ export function TripSettingsView({
         setIsSavingTitle(true)
         try {
             await tripsApi.updateTitle(trip.id, cleanTitle, userId || undefined)
-            void broadcastTripEvent(trip.id, "info:update", { title: cleanTitle })
+            void broadcastTripEvent(trip.id, "info:update", { scope: "title" })
             haptic.success()
             toast.success(zh ? "行程名稱已更新！" : "Trip title updated!")
             setEditTitleOpen(false)

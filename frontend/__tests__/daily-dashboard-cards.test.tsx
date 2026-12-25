@@ -981,16 +981,16 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     expect(toast.error).toHaveBeenCalledWith("請輸入項目內容")
   })
 
-  it("reg_p1_5: useTripRealtime syncs & revalidates SWR trip detail on checklist:update & tip:update while preserving self-echo suppression and collab state across stable parent re-renders", () => {
+  it("reg_p1_5: useTripRealtime triggers authenticated SWR revalidate on opaque checklist:update & tip:update while preserving self-echo suppression and blocking untrusted wire DOM injection", () => {
     const EMPTY_CHK: Array<{ id: string; text: string; checked: boolean }> = []
-    function RealtimeHarness({ tick }: { tick: number }) {
+    function RealtimeHarness({ items }: { items: Array<{ id: string; text: string; checked: boolean }> }) {
       useTripRealtime("trip-rt-1", "user-B")
       return (
-        <div data-tick={tick}>
+        <div>
           <EditableDailyChecklist
             tripId="trip-rt-1"
             day={1}
-            items={EMPTY_CHK}
+            items={items}
             onUpdate={vi.fn().mockResolvedValue(true)}
             userId="user-B"
           />
@@ -998,92 +998,101 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
       )
     }
 
-    const { rerender } = render(<RealtimeHarness tick={0} />)
-    const collabCb = realtimeHandlers["collab:event"]
-    expect(typeof collabCb).toBe("function")
+    const receivedEvents: Array<Record<string, unknown>> = []
+    const onCollab = (e: Event) => receivedEvents.push((e as CustomEvent).detail)
+    window.addEventListener("tabiji:collab-event", onCollab)
 
-    // 1. Self-echo MUST be suppressed (zero SWR mutate, zero DOM event update)
-    act(() => {
-      collabCb({
-        payload: {
-          event: "checklist:update",
-          senderSessionId: getClientSessionId(),
-          dayIndex: 1,
-          items: [{ id: "self-1", text: "Self Echo Item", checked: false }],
-        },
+    try {
+      const { rerender } = render(<RealtimeHarness items={EMPTY_CHK} />)
+      const collabCb = realtimeHandlers["collab:event"]
+      expect(typeof collabCb).toBe("function")
+
+      // 1. Self-echo MUST be suppressed (zero SWR mutate, zero DOM event update)
+      act(() => {
+        collabCb({
+          payload: {
+            event: "checklist:update",
+            senderSessionId: getClientSessionId(),
+            dayIndex: 1,
+            items: [{ id: "self-1", text: "Self Echo Item", checked: false }],
+          },
+        })
       })
-    })
-    expect(mockSwrMutate).not.toHaveBeenCalled()
-    expect(screen.queryByText("Self Echo Item")).toBeNull()
+      expect(mockSwrMutate).not.toHaveBeenCalled()
+      expect(receivedEvents).toHaveLength(0)
+      expect(screen.queryByText("Self Echo Item")).toBeNull()
 
-    // 2. Remote checklist:update updates UI, survives unrelated parent re-render, and patches + revalidates SWR cache
-    act(() => {
-      collabCb({
-        payload: {
-          event: "checklist:update",
-          senderSessionId: "remote-session-xyz",
-          dayIndex: 1,
-          items: [
-            { id: "r1", text: "Remote Passport", checked: true },
-            { id: "r2", text: "Secret Other User Item", checked: false, is_private: true, private_owner_id: "user-A" },
-          ],
-        },
+      // 2. Remote checklist:update MUST NOT inject untrusted wire items into DOM; triggers authenticated SWR revalidate: true
+      act(() => {
+        collabCb({
+          payload: {
+            event: "checklist:update",
+            senderSessionId: "remote-session-xyz",
+            dayIndex: 1,
+            items: [
+              { id: "r1", text: "Remote Passport", checked: true },
+              { id: "r2", text: "Secret Other User Item", checked: false, is_private: true, private_owner_id: "user-A" },
+            ],
+          },
+        })
       })
-    })
-    expect(screen.getByText("Remote Passport")).toBeDefined()
-    // Foreign private item MUST NOT leak into live DOM via tabiji:collab-event!
-    expect(screen.queryByText("Secret Other User Item")).toBeNull()
+      expect(screen.queryByText("Remote Passport")).toBeNull()
+      expect(screen.queryByText("Secret Other User Item")).toBeNull()
+      expect(receivedEvents[0]).not.toHaveProperty("items")
+      expect(receivedEvents[0].dayIndex).toBe(1)
 
-    // Parent re-render with stable empty prop reference MUST NOT clobber live collab state
-    rerender(<RealtimeHarness tick={1} />)
-    expect(screen.getByText("Remote Passport")).toBeDefined()
-    expect(screen.queryByText("Secret Other User Item")).toBeNull()
+      // Verify SWR mutate predicate uses undefined updater + revalidate: true (never patching untrusted wire data)
+      expect(mockSwrMutate).toHaveBeenCalledTimes(1)
+      const [matcher, dataArg, opts] = mockSwrMutate.mock.calls[0]
+      expect(matcher(["/api/trips/trip-rt-1", "user-B"])).toBe(true)
+      expect(matcher(["/api/trips/other-trip", "user-B"])).toBe(false)
+      expect(dataArg).toBeUndefined()
+      expect(opts).toEqual({ revalidate: true })
 
-    // Verify SWR mutate predicate & optimistic updater + revalidate: true
-    expect(mockSwrMutate).toHaveBeenCalledTimes(1)
-    const [matcher, updater, opts] = mockSwrMutate.mock.calls[0]
-    expect(matcher(["/api/trips/trip-rt-1", "user-B"])).toBe(true)
-    expect(matcher(["/api/trips/other-trip", "user-B"])).toBe(false)
-    expect(opts).toEqual({ revalidate: true })
-    const patchedTrip = updater({ id: "trip-rt-1", day_checklists: { 0: [{ id: "old0", text: "Old Day0", checked: false }] } })
-    expect(patchedTrip.day_checklists[1]).toEqual([{ id: "r1", text: "Remote Passport", checked: true }])
-    expect(patchedTrip.day_checklists[0]).toEqual([])
+      // Once authenticated SWR revalidation updates props, UI reflects server-filtered items cleanly
+      rerender(<RealtimeHarness items={[{ id: "r1", text: "Remote Passport", checked: true }]} />)
+      expect(screen.getByText("Remote Passport")).toBeDefined()
+      expect(screen.queryByText("Secret Other User Item")).toBeNull()
 
-    // 3. Remote tip:update syncs day_costs in SWR cache and rejects empty-string dayIndex ("") without corrupting Day 0
-    act(() => {
-      collabCb({
-        payload: {
-          event: "tip:update",
-          senderSessionId: "remote-session-xyz",
-          dayIndex: 2,
-          type: "costs",
-          data: [
-            { item: "壽司", amount: "3000", currency: "JPY" },
-            { item: "他人秘密花費", amount: "9999", currency: "JPY", is_private: true, private_owner_id: "user-A" },
-          ],
-        },
+      // 3. Remote tip:update strips untrusted data on dispatch and triggers SWR revalidate: true
+      act(() => {
+        collabCb({
+          payload: {
+            event: "tip:update",
+            senderSessionId: "remote-session-xyz",
+            dayIndex: 2,
+            type: "costs",
+            data: [
+              { item: "壽司", amount: "3000", currency: "JPY" },
+              { item: "他人秘密花費", amount: "9999", currency: "JPY", is_private: true, private_owner_id: "user-A" },
+            ],
+          },
+        })
       })
-    })
-    expect(mockSwrMutate).toHaveBeenCalledTimes(2)
-    const [, tipUpdater, tipOpts] = mockSwrMutate.mock.calls[1]
-    expect(tipOpts).toEqual({ revalidate: true })
-    const patchedCostsTrip = tipUpdater({ id: "trip-rt-1", day_costs: {} })
-    expect(patchedCostsTrip.day_costs[2]).toEqual([{ item: "壽司", amount: "3000", currency: "JPY" }])
+      expect(mockSwrMutate).toHaveBeenCalledTimes(2)
+      const [, tipDataArg, tipOpts] = mockSwrMutate.mock.calls[1]
+      expect(tipDataArg).toBeUndefined()
+      expect(tipOpts).toEqual({ revalidate: true })
+      expect(receivedEvents[1]).not.toHaveProperty("data")
+      expect(receivedEvents[1].dayIndex).toBe(2)
+      expect(receivedEvents[1].type).toBe("costs")
 
-    // Empty-string dayIndex must NOT coerce to Day 0
-    act(() => {
-      collabCb({
-        payload: {
-          event: "checklist:update",
-          senderSessionId: "remote-session-xyz",
-          dayIndex: "",
-          items: [{ id: "bad", text: "Bad Day0", checked: false }],
-        },
+      // Empty-string dayIndex must NOT coerce to Day 0
+      act(() => {
+        collabCb({
+          payload: {
+            event: "checklist:update",
+            senderSessionId: "remote-session-xyz",
+            dayIndex: "",
+            items: [{ id: "bad", text: "Bad Day0", checked: false }],
+          },
+        })
       })
-    })
-    const [, emptyDayUpdater] = mockSwrMutate.mock.calls[2]
-    const unchanged = { id: "trip-rt-1", day_checklists: { 0: [{ id: "orig", text: "Keep", checked: false }] } }
-    expect(emptyDayUpdater(unchanged)).toBe(unchanged)
+      expect(receivedEvents[2]).not.toHaveProperty("dayIndex")
+      expect(receivedEvents[2]).not.toHaveProperty("items")
+    } finally {
+      window.removeEventListener("tabiji:collab-event", onCollab)
+    }
   })
 
   it("reg_p2_6_7_8: IconPicker sequential replacement & preset reset & opaque collisionPadding, CurrencyPillSelector auto-scroll & localized aria-label, and responsive flex-wrap headers", () => {
@@ -1234,7 +1243,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     expect(tipsSrc).toContain("collisionPadding={12}")
   })
 
-  it("reg_r2_hardening: normalizes untrimmed currencies without duplicate pills and filters foreign private items on direct tip:update collab events", () => {
+  it("reg_r2_hardening: normalizes untrimmed currencies without duplicate pills and ignores untrusted direct tip:update collab payloads", () => {
     render(
       <EditableDailyTips
         tripId="trip-1"
@@ -1254,7 +1263,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     expect(screen.getAllByRole("button", { name: /^JPY$/i })).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: /取消/ }))
 
-    // Direct tabiji:collab-event tip:update must filter foreign private items from live DOM
+    // Direct tabiji:collab-event tip:update carrying untrusted data MUST NOT inject or overwrite live DOM
     act(() => {
       window.dispatchEvent(
         new CustomEvent("tabiji:collab-event", {
@@ -1263,20 +1272,19 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
             dayIndex: 1,
             type: "costs",
             data: [
-              { item: "公開拉麵", amount: "1200", currency: "JPY" },
+              { item: "偽造拉麵", amount: "1200", currency: "JPY" },
               { item: "他人秘密伴手禮", amount: "5000", currency: "JPY", is_private: true, private_owner_id: "user-A" },
-              { item: "我的私人花費", amount: "800", currency: "JPY", is_private: true, private_owner_id: "user-B" },
             ],
           },
         })
       )
     })
-    expect(screen.getByText("公開拉麵")).toBeDefined()
-    expect(screen.getByText("我的私人花費")).toBeDefined()
+    expect(screen.getByText("拉麵")).toBeDefined()
+    expect(screen.queryByText("偽造拉麵")).toBeNull()
     expect(screen.queryByText("他人秘密伴手禮")).toBeNull()
   })
 
-  it("reg_live_ws_wire_zero_leak: broadcastTripEvent strips all private items and raw private_owner_id UUIDs before hitting WebSocket", async () => {
+  it("reg_live_ws_wire_zero_leak: broadcastTripEvent strips ALL plaintext items, data, and raw UUIDs (True Opaque Realtime Signal) before hitting WebSocket", async () => {
     const sentPayloads: unknown[] = []
     mockSupabaseChannel.mockImplementationOnce(() => {
       const ch = {
@@ -1325,18 +1333,21 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
 
     expect(sentPayloads).toHaveLength(3)
     const wireText = JSON.stringify(sentPayloads)
-    expect(wireText).toContain("Public Item")
-    expect(wireText).toContain("Public Ramen")
-    expect(wireText).toContain("Public Pass")
+    // True Opaque Realtime Signal: ZERO plaintext business data on wire (neither public nor private)
+    expect(wireText).not.toContain("Public Item")
+    expect(wireText).not.toContain("Public Ramen")
+    expect(wireText).not.toContain("Public Pass")
     expect(wireText).not.toContain("TOP_SECRET_CHECKLIST")
     expect(wireText).not.toContain("TOP_SECRET_COST")
     expect(wireText).not.toContain("TOP_SECRET_TICKET")
     expect(wireText).not.toContain("owner-uuid-9999")
     expect(wireText).not.toContain("private_owner_id")
+    expect(wireText).not.toContain('"items"')
+    expect(wireText).not.toContain('"data"')
     unmount()
   })
 
-  it("reg_live_receiver_preserves_own_private_items_on_peer_broadcast: remote public-only broadcast never wipes local own private items in DOM or SWR cache", () => {
+  it("reg_live_receiver_preserves_own_private_items_on_peer_broadcast: remote broadcast never wipes local own private items or injects untrusted wire payloads into DOM or SWR cache", () => {
     const OWNER_UUID = "owner-uuid-1"
     const COLLAB_UUID = "collab-uuid-2"
 
@@ -1376,7 +1387,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     const collabCb = realtimeHandlers["collab:event"]
     expect(typeof collabCb).toBe("function")
 
-    // Collaborator broadcasts public-only checklist update (zero private items on wire)
+    // Even if an older/malicious client broadcasts plaintext items on the wire, receiver strips them & preserves Owner's DOM state
     act(() => {
       collabCb({
         payload: {
@@ -1386,7 +1397,6 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
           items: [
             { id: "c-pub", text: "Shared Passport", checked: true },
             { id: "c-peer", text: "Peer Public Umbrella", checked: false },
-            // Defense-in-depth: even if an older client leaked Collab's own private item (with or without private_owner_id), Owner MUST NOT receive it
             { id: "c-collab-priv", text: "Collab Secret Diary", checked: false, is_private: true, private_owner_id: COLLAB_UUID },
             { id: "c-ownerless-leak", text: "Leaked Ownerless Private", checked: false, is_private: true },
           ],
@@ -1394,33 +1404,18 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
       })
     })
 
-    // Owner DOM MUST show Peer's new public item AND preserve Owner's own private item, while blocking Collab's private item
-    expect(screen.getByText("Peer Public Umbrella")).toBeDefined()
+    // Owner DOM MUST preserve Owner's own items, block untrusted wire injection, and request authenticated SWR revalidation
+    expect(screen.getByText("Shared Passport")).toBeDefined()
     expect(screen.getByText("My Secret Ring")).toBeDefined()
+    expect(screen.queryByText("Peer Public Umbrella")).toBeNull()
     expect(screen.queryByText("Collab Secret Diary")).toBeNull()
     expect(screen.queryByText("Leaked Ownerless Private")).toBeNull()
 
-    // Verify SWR optimistic updater ALSO preserves Owner's private item & blocks Collab's private item (including ownerless incoming leak)
-    const [, chkUpdater] = mockSwrMutate.mock.calls[0]
-    const patchedTrip = chkUpdater({
-      id: "trip-merge-1",
-      created_by: OWNER_UUID,
-      day_checklists: {
-        1: [
-          { id: "c-pub", text: "Shared Passport", checked: false },
-          { id: "c-own-priv", text: "My Secret Ring", checked: false, is_private: true, private_owner_id: OWNER_UUID },
-          { id: "c-own-legacy", text: "Owner Existing Legacy Private", checked: false, is_private: true },
-        ],
-      },
-    })
-    const chkTexts = patchedTrip.day_checklists[1].map((i: { text: string }) => i.text)
-    expect(chkTexts).toContain("Peer Public Umbrella")
-    expect(chkTexts).toContain("My Secret Ring")
-    expect(chkTexts).toContain("Owner Existing Legacy Private")
-    expect(chkTexts).not.toContain("Collab Secret Diary")
-    expect(chkTexts).not.toContain("Leaked Ownerless Private")
+    expect(mockSwrMutate).toHaveBeenCalledTimes(1)
+    expect(mockSwrMutate.mock.calls[0][1]).toBeUndefined()
+    expect(mockSwrMutate.mock.calls[0][2]).toEqual({ revalidate: true })
 
-    // Collaborator broadcasts public-only costs update
+    // Remote tip:update also triggers authenticated SWR revalidation without touching local state directly
     act(() => {
       collabCb({
         payload: {
@@ -1435,11 +1430,15 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
         },
       })
     })
-    expect(screen.getByText("Peer Coffee")).toBeDefined()
+    expect(screen.getByText("Shared Ramen")).toBeDefined()
     expect(screen.getByText("My Secret Gift Cost")).toBeDefined()
+    expect(screen.queryByText("Peer Coffee")).toBeNull()
+    expect(mockSwrMutate).toHaveBeenCalledTimes(2)
+    expect(mockSwrMutate.mock.calls[1][1]).toBeUndefined()
+    expect(mockSwrMutate.mock.calls[1][2]).toEqual({ revalidate: true })
   })
 
-  it("reg_live_single_error_toast_and_post_persist_broadcast: privacy toggle emits exactly 1 error toast on failure, and itinerary-view broadcasts only after DB persistence without duplicate parent error toasts", async () => {
+  it("reg_live_single_error_toast_and_post_persist_broadcast: privacy toggle emits exactly 1 error toast on failure, and itinerary-view sends opaque signal only after DB persistence without duplicate parent error toasts", async () => {
     const failingUpdate = vi.fn().mockResolvedValue(false)
     render(
       <EditableDailyTips
@@ -1470,7 +1469,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     expect(toast.error).toHaveBeenCalledTimes(1)
     expect(toast.error).toHaveBeenCalledWith("更新失敗")
 
-    // Structural contract on itinerary-view.tsx: persist BEFORE broadcast, strip private, zero duplicate parent toast.error
+    // Structural contract on itinerary-view.tsx: persist BEFORE broadcast, opaque signal only (zero plaintext data/items), zero duplicate parent toast.error
     const viewSrc = fs.readFileSync(path.join(frontendDir, "components/views/itinerary-view.tsx"), "utf-8")
     const dayDataBlock = viewSrc.slice(
       viewSrc.indexOf("const handleDayDataUpdate"),
@@ -1478,7 +1477,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     )
     expect(dayDataBlock.indexOf("await tripsApi.updateDayData")).toBeGreaterThan(-1)
     expect(dayDataBlock.indexOf("broadcastTripEvent")).toBeGreaterThan(dayDataBlock.indexOf("await tripsApi.updateDayData"))
-    expect(dayDataBlock).toContain("stripPrivateForBroadcast")
+    expect(dayDataBlock).not.toContain("data: broadcastData")
     expect(dayDataBlock).not.toContain("toast.error(")
 
     const checklistBlock = viewSrc.slice(
@@ -1487,7 +1486,7 @@ describe("Daily Dashboard 5-Tab Cards Unification & Safety-Net Suite", () => {
     )
     expect(checklistBlock.indexOf("await tripsApi.updateDayData")).toBeGreaterThan(-1)
     expect(checklistBlock.indexOf("broadcastTripEvent")).toBeGreaterThan(checklistBlock.indexOf("await tripsApi.updateDayData"))
-    expect(checklistBlock).toContain("stripPrivateForBroadcast")
+    expect(checklistBlock).not.toContain("items: stripPrivateForBroadcast")
     expect(checklistBlock).not.toContain("toast.error(")
   })
 })

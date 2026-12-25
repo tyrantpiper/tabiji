@@ -31,6 +31,7 @@ import { useLanguage, type TranslationKey } from "@/lib/LanguageContext"
 import { compressImage, isImageFile, readImageFileAsDataUrl } from "@/lib/image-utils"
 import { type ParsedItinerary, type ParsedItineraryItem } from "@/lib/itinerary-types"
 import { stashPendingAiImport } from "@/lib/ai-import-handoff"
+import { runAsyncTask, runAsyncResult } from "@/lib/async-utils"
 import * as authSession from "@/lib/auth-session"
 
 const MISSING_KEY_SENTINEL = "__SETUP_REQUIRED__"
@@ -134,11 +135,58 @@ const CITY_COORDS: Record<string, { lat: number; lng: number }> = {
     "沖繩": { lat: 26.2124, lng: 127.6809 },
 }
 
+function resolveTripLocation(activeTripTitle?: string | null): { lat: number; lng: number; name: string } | null {
+    if (!activeTripTitle) return null
+    const titleLower = activeTripTitle.toLowerCase()
+    for (const [city, coords] of Object.entries(CITY_COORDS)) {
+        if (titleLower.includes(city)) {
+            return { ...coords, name: city }
+        }
+    }
+    return null
+}
+
+async function readResponseErrorDetail(res: Response, fallbackToText = false, includeMessage = true): Promise<string> {
+    const cloneOrSelf = () => (typeof res.clone === "function" ? res.clone() : res)
+    try {
+        const errJson = await cloneOrSelf().json()
+        return String(errJson?.detail || (includeMessage ? errJson?.message : "") || "")
+    } catch {
+        if (!fallbackToText) return ""
+        const fallbackTarget = cloneOrSelf()
+        return typeof fallbackTarget.text === "function"
+            ? await fallbackTarget.text().catch(() => "")
+            : ""
+    }
+}
+
 /** 🆕 Read device safe area bottom inset from CSS env() bridge */
 function getSafeAreaBottom(): number {
     if (typeof window === 'undefined') return 0
     const val = getComputedStyle(document.documentElement).getPropertyValue('--sab').trim()
     return parseInt(val, 10) || 0
+}
+
+function readSavedChatPosition(): Position {
+    if (typeof window === "undefined") return { x: 16, y: 100 }
+    try {
+        const saved = localStorage.getItem("chat_widget_position")
+        if (saved) {
+            const pos = JSON.parse(saved)
+            if (pos && typeof pos.x === "number" && typeof pos.y === "number") {
+                const buttonSize = 56
+                const margin = 16
+                const safeBottom = getSafeAreaBottom()
+                const minY = 80 + safeBottom
+                const maxY = window.innerHeight - buttonSize - margin
+                return {
+                    x: pos.x,
+                    y: Math.max(minY, Math.min(pos.y, maxY)),
+                }
+            }
+        }
+    } catch { /* ignore */ }
+    return { x: 16, y: 100 }
 }
 
 export default function ChatWidget() {
@@ -190,20 +238,14 @@ export default function ChatWidget() {
     const weatherStore = useWeatherStore()
 
     // 從行程標題解析位置（即時更新）
-    const tripLocation = useMemo(() => {
-        if (!activeTrip?.title) return null
-        const titleLower = (activeTrip.title as string).toLowerCase()
-        for (const [city, coords] of Object.entries(CITY_COORDS)) {
-            if (titleLower.includes(city)) {
-                return { ...coords, name: city }
-            }
-        }
-        return null
-    }, [activeTrip])
+    const tripLocation = useMemo(
+        () => resolveTripLocation(activeTrip?.title as string | undefined),
+        [activeTrip?.title]
+    )
 
     const focusedDay = useFocusedDay()
-    // 🆕 產生精簡版行程供 AI 使用 (含 day_notes/costs/checklists/tickets)
-    const leanItinerary: LeanItinerary | null = useMemo(() => {
+    // 🆕 產生精簡版行程供 AI 使用 (含 day_notes/costs/checklists/tickets；於發送當下計算以保 render 純粹性與最新天氣新鮮度)
+    const getLatestLeanItinerary = useCallback((): LeanItinerary | null => {
         if (!activeTrip || !matchedTripDetail) return null // 🔧 FIX: Don't check for .items yet
 
         // 🔧 2026 FIX: Flatten API 'days' structure to 'items' & map keys
@@ -308,6 +350,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
     const compressingImageRef = useRef(false)
     const imageUploadGenRef = useRef(0)
     const pendingIntentHintRef = useRef<{ text: string; hint: ChatIntentHint } | null>(null)
+    const textareaRef = useRef<HTMLTextAreaElement>(null)
 
     const applyQuickPrompt = useCallback((promptText: string, hint: ChatIntentHint) => {
         pendingIntentHintRef.current = { text: promptText, hint }
@@ -327,7 +370,6 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
     const isSummarizingRef = useRef(false)
     const summaryTripGenRef = useRef(0)
     const messagesEndRef = useRef<HTMLDivElement>(null)
-    const textareaRef = useRef<HTMLTextAreaElement>(null)
     // 🆕 v5.3: 行動端 Auto-Dock 狀態 (地圖運鏡時自動下潛收合，避免遮擋主地圖)
     const [isDocked, setIsDocked] = useState(false)
     const [isComposerMenuOpen, setIsComposerMenuOpen] = useState(false)
@@ -391,6 +433,27 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
     // ----------------------------------------------------------------------
     // 🆕 修復：當使用者切換不同行程時，強制清除上一個行程的對話記憶與摘要
     // ----------------------------------------------------------------------
+    const [trackedTripId, setTrackedTripId] = useState(activeTripId)
+    if (activeTripId && trackedTripId !== activeTripId) {
+        setTrackedTripId(activeTripId)
+        setIsCompressingImage(false)
+        setIsComposerMenuOpen(false)
+        setIsLoading(false)
+        setIsDeepResearch(false)
+        setSelectedImage(null)
+        setImagePreviewError(false)
+        setMessages([
+            hydrateMessage({
+                role: "model",
+                displayContent: "__GREETING__"
+            })
+        ])
+        setMemoryState(null)
+        if (isOpen) {
+            setIsOpen(false)
+        }
+    }
+
     const prevTripIdRef = useRef(activeTripId)
 
     useEffect(() => {
@@ -398,8 +461,6 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
             // 🚨 關鍵補全：切斷前一個行程還在生成的 AI 回應與背景輪詢
             imageUploadGenRef.current += 1
             compressingImageRef.current = false
-            setIsCompressingImage(false)
-            setIsComposerMenuOpen(false)
             const prevResearchId = activeResearchIdRef.current
             activeResearchIdRef.current = null
             abortControllerRef.current?.abort()
@@ -408,38 +469,20 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
             if (prevResearchId) {
                 cancelResearchBackend(prevResearchId)
             }
-            setIsLoading(false)
             pendingIntentHintRef.current = null
             isDeepResearchRef.current = false
-            setIsDeepResearch(false)
-            setSelectedImage(null)
-            setImagePreviewError(false)
 
-            // 重置對話清單為初始的打招呼訊息
-            setMessages([
-                hydrateMessage({
-                    role: "model",
-                    displayContent: "__GREETING__"
-                })
-            ])
-
-            // 清除長期的記憶摘要片段並遞增世代鎖，作廢前一行程尚未返回的背景摘要
+            // 遞增世代鎖，作廢前一行程尚未返回的背景摘要
             summaryTripGenRef.current += 1
             isSummarizingRef.current = false
-            setMemoryState(null)
 
             // 更新追蹤器
             prevTripIdRef.current = activeTripId
-
-            // (選用) 切換時自動將可能開著的聊天氣泡關閉
-            if (isOpen) {
-                setIsOpen(false)
-            }
         }
-    }, [activeTripId, isOpen, cancelResearchBackend])
+    }, [activeTripId, cancelResearchBackend])
 
     // Draggable state & 2D Magnetic Snap
-    const [position, setPosition] = useState<Position>({ x: 16, y: 100 })
+    const [position, setPosition] = useState<Position>(readSavedChatPosition)
     const [isDragging, setIsDragging] = useState(false)
     const [isIdle, setIsIdle] = useState(false)
     const dragRef = useRef<HTMLDivElement>(null)
@@ -447,32 +490,18 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
     const hasMovedRef = useRef(false)
 
     // 4 秒無操作自動半透明 (Idle Dimming)
+    const idleResetKey = `${isOpen}-${isDragging}-${position.x}-${position.y}`
+    const [prevIdleResetKey, setPrevIdleResetKey] = useState(idleResetKey)
+    if (prevIdleResetKey !== idleResetKey) {
+        setPrevIdleResetKey(idleResetKey)
+        if (isIdle) setIsIdle(false)
+    }
+
     useEffect(() => {
-        if (isOpen || isDragging) {
-            setIsIdle(false)
-            return
-        }
+        if (isOpen || isDragging) return
         const timer = setTimeout(() => setIsIdle(true), 4000)
         return () => clearTimeout(timer)
     }, [isOpen, isDragging, position])
-
-    // Load saved position + clamp to current viewport
-    useEffect(() => {
-        const saved = localStorage.getItem("chat_widget_position")
-        if (saved) {
-            try {
-                const pos = JSON.parse(saved)
-                // 🆕 Clamp to current viewport on load
-                const buttonSize = 56
-                const margin = 16
-                const safeBottom = getSafeAreaBottom()
-                const minY = 80 + safeBottom
-                const maxY = window.innerHeight - buttonSize - margin
-                pos.y = Math.max(minY, Math.min(pos.y, maxY))
-                setPosition(pos)
-            } catch { }
-        }
-    }, [])
 
     // 🆕 Re-clamp position on viewport resize / orientation change
     useEffect(() => {
@@ -688,8 +717,8 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
             const capturedGen = summaryTripGenRef.current
             const capturedCoveredCount = targetCut
             const targetUserId = contextUserId || localStorage.getItem("user_uuid") || ""
-            void (async () => {
-                try {
+            void runAsyncTask(
+                async () => {
                     let token = authSession.getCachedToken()
                     if (!token && typeof window !== "undefined") {
                         token = await authSession.ensureValidSession().catch(() => null)
@@ -715,13 +744,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                         body: payload
                     })
                     if (res.status === 401 && typeof window !== "undefined") {
-                        let errDetail = ""
-                        try {
-                            const errJson = await res.clone().json()
-                            errDetail = String(errJson?.detail || errJson?.message || "")
-                        } catch {
-                            errDetail = await res.clone().text().catch(() => "")
-                        }
+                        const errDetail = await readResponseErrorDetail(res, true, true)
                         const isGeminiKeyAuthError = /gemini|api[_ ]?key|金鑰|個人檔案|profile|google ai studio|已失效|無效或已過期/i.test(errDetail)
                         const hasSessionToken = Boolean(token || localStorage.getItem("tabiji_session_token"))
                         if (!isGeminiKeyAuthError && hasSessionToken) {
@@ -754,14 +777,16 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                         )
                         toast.success(t('ai_summarized'))
                     }
-                } catch (err) {
+                },
+                (err) => {
                     console.error(t('ai_summary_failed'), err)
-                } finally {
+                },
+                () => {
                     if (summaryTripGenRef.current === capturedGen) {
                         isSummarizingRef.current = false
                     }
                 }
-            })()
+            )
         }
 
         // 準備 history（以 coveredCount 無縫接續，>25 句時 0 遺漏中段對話）
@@ -815,363 +840,359 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
             setIsLoading(true)
             setSearchStatus({ phase: "thinking" })
             const cleanPrompt = userMsg.replace(/^\/research\s*/, "").trim()
-            try {
-                // 優先自 tripDetail.flight_info 提取合法 IATA，並計算真實 days[].activities 總數與精簡每日行程摘要
-                const outboundLeg = Array.isArray(tripDetail?.flight_info?.outbound)
-                    ? tripDetail.flight_info.outbound[0]
-                    : undefined
-                const iataOrigin = typeof outboundLeg?.dep_airport === "string" && /^[A-Za-z]{3}$/.test(outboundLeg.dep_airport.trim())
-                    ? outboundLeg.dep_airport.trim().toUpperCase()
-                    : undefined
-                const iataDestination = typeof outboundLeg?.arr_airport === "string" && /^[A-Za-z]{3}$/.test(outboundLeg.arr_airport.trim())
-                    ? outboundLeg.arr_airport.trim().toUpperCase()
-                    : undefined
+            await runAsyncTask(
+                async () => {
+                    // 優先自 tripDetail.flight_info 提取合法 IATA，並計算真實 days[].activities 總數與精簡每日行程摘要
+                    const outboundLeg = Array.isArray(tripDetail?.flight_info?.outbound)
+                        ? tripDetail.flight_info.outbound[0]
+                        : undefined
+                    const iataOrigin = typeof outboundLeg?.dep_airport === "string" && /^[A-Za-z]{3}$/.test(outboundLeg.dep_airport.trim())
+                        ? outboundLeg.dep_airport.trim().toUpperCase()
+                        : undefined
+                    const iataDestination = typeof outboundLeg?.arr_airport === "string" && /^[A-Za-z]{3}$/.test(outboundLeg.arr_airport.trim())
+                        ? outboundLeg.arr_airport.trim().toUpperCase()
+                        : undefined
 
-                let researchBookingContext: string | undefined
-                if (tripDetail) {
-                    const daysArr = Array.isArray(tripDetail.days)
-                        ? (tripDetail.days as Array<{ day: number; activities?: Array<{ place?: string; place_name?: string; time?: string }> }>)
-                        : []
-                    const totalActivities = daysArr.length > 0
-                        ? daysArr.reduce((acc, d) => acc + (Array.isArray(d.activities) ? d.activities.length : 0), 0)
-                        : (Array.isArray(tripDetail.items) ? tripDetail.items.length : 0)
-                    const daySummaries = daysArr
-                        .filter((d) => Array.isArray(d.activities) && d.activities.length > 0)
-                        .slice(0, 10)
-                        .map((d) => {
-                            const places = (d.activities || [])
-                                .slice(0, 6)
-                                .map((a) => a.place || a.place_name || "")
-                                .filter(Boolean)
-                                .join(" -> ")
-                            return `Day ${d.day}: ${places}`
-                        })
-                    const parts = [
-                        `Trip: ${tripDetail.title || activeTrip?.title || ""}`,
-                        `Activities: ${totalActivities}`,
-                    ]
-                    if (tripDetail.start_date || tripDetail.end_date) {
-                        parts.push(`Dates: ${tripDetail.start_date || "?"} ~ ${tripDetail.end_date || "?"}`)
-                    }
-                    if (iataOrigin && iataDestination) {
-                        parts.push(`Flight: ${iataOrigin} -> ${iataDestination}`)
-                    }
-                    if (daySummaries.length > 0) {
-                        parts.push(`Schedule: ${daySummaries.join(" | ").slice(0, 600)}`)
-                    }
-                    researchBookingContext = parts.join(", ")
-                }
-
-                // Opt-in Two-Phase SSE 深度研究（保持 HTTP 活躍避開 Cloud Run cpu-throttling 凍結；遇 404/非串流自動退回 JSON 輪詢）
-                const streamId = `stream_${Date.now()}`
-                let streamCardInserted = false
-                const ensureStreamCard = (engineName?: string) => {
-                    if (!isMountedRef.current || currentController.signal.aborted) return
-                    const resolvedEngine = engineName || "gemini-flash-stream"
-                    if (streamCardInserted) {
-                        if (engineName) {
-                            setMessages(prev => prev.map(m =>
-                                m.researchData?.id === streamId && m.researchData.engine !== engineName
-                                    ? {
-                                        ...m,
-                                        researchData: {
-                                            ...m.researchData,
-                                            engine: engineName,
-                                        }
-                                    }
-                                    : m
-                            ))
+                    let researchBookingContext: string | undefined
+                    if (tripDetail) {
+                        const daysArr = Array.isArray(tripDetail.days)
+                            ? (tripDetail.days as Array<{ day: number; activities?: Array<{ place?: string; place_name?: string; time?: string }> }>)
+                            : []
+                        const totalActivities = daysArr.length > 0
+                            ? daysArr.reduce((acc, d) => acc + (Array.isArray(d.activities) ? d.activities.length : 0), 0)
+                            : (Array.isArray(tripDetail.items) ? tripDetail.items.length : 0)
+                        const daySummaries = daysArr
+                            .filter((d) => Array.isArray(d.activities) && d.activities.length > 0)
+                            .slice(0, 10)
+                            .map((d) => {
+                                const places = (d.activities || [])
+                                    .slice(0, 6)
+                                    .map((a) => a.place || a.place_name || "")
+                                    .filter(Boolean)
+                                    .join(" -> ")
+                                return `Day ${d.day}: ${places}`
+                            })
+                        const parts = [
+                            `Trip: ${tripDetail.title || activeTrip?.title || ""}`,
+                            `Activities: ${totalActivities}`,
+                        ]
+                        if (tripDetail.start_date || tripDetail.end_date) {
+                            parts.push(`Dates: ${tripDetail.start_date || "?"} ~ ${tripDetail.end_date || "?"}`)
                         }
-                        return
-                    }
-                    streamCardInserted = true
-                    activeResearchIdRef.current = streamId
-                    setMessages(prev => [...prev, hydrateMessage({
-                        role: "model",
-                        displayContent: "",
-                        researchData: {
-                            id: streamId,
-                            status: "running",
-                            prompt: cleanPrompt,
-                            engine: resolvedEngine,
+                        if (iataOrigin && iataDestination) {
+                            parts.push(`Flight: ${iataOrigin} -> ${iataDestination}`)
                         }
-                    })])
-                }
+                        if (daySummaries.length > 0) {
+                            parts.push(`Schedule: ${daySummaries.join(" | ").slice(0, 600)}`)
+                        }
+                        researchBookingContext = parts.join(", ")
+                    }
 
-                const streamRes = await streamDeepResearch({
-                    apiUrl: API_HOST,
-                    apiKey,
-                    prompt: cleanPrompt,
-                    origin: iataOrigin || undefined,
-                    destination: iataDestination || activeTrip?.title || undefined,
-                    booking_context: researchBookingContext,
-                    locale: lang,
-                    signal: currentController.signal,
-                    onThinking: (_status, engine) => {
-                        ensureStreamCard(engine)
-                    },
-                    onText: (chunkText) => {
-                        ensureStreamCard()
+                    // Opt-in Two-Phase SSE 深度研究（保持 HTTP 活躍避開 Cloud Run cpu-throttling 凍結；遇 404/非串流自動退回 JSON 輪詢）
+                    const streamId = `stream_${Date.now()}`
+                    let streamCardInserted = false
+                    const ensureStreamCard = (engineName?: string) => {
                         if (!isMountedRef.current || currentController.signal.aborted) return
-                        setMessages(prev => prev.map(m =>
-                            m.researchData?.id === streamId
-                                ? {
-                                    ...m,
-                                    displayContent: (m.displayContent || "") + chunkText,
-                                    researchData: {
-                                        ...m.researchData,
-                                        outputText: (m.researchData.outputText || "") + chunkText,
-                                    }
-                                }
-                                : m
-                        ))
-                    },
-                })
-
-                if (streamRes.supported) {
-                    if (activeResearchIdRef.current === streamId) {
-                        activeResearchIdRef.current = null
-                    }
-                    if (!isMountedRef.current || currentController.signal.aborted) return
-                    if (streamRes.error) {
+                        const resolvedEngine = engineName || "gemini-flash-stream"
                         if (streamCardInserted) {
-                            setMessages(prev => prev.map(m =>
-                                m.researchData?.id === streamId
-                                    ? {
-                                        ...m,
-                                        researchData: {
-                                            ...m.researchData,
-                                            status: "failed",
-                                            error: streamRes.error,
+                            if (engineName) {
+                                setMessages(prev => prev.map(m =>
+                                    m.researchData?.id === streamId && m.researchData.engine !== engineName
+                                        ? {
+                                            ...m,
+                                            researchData: {
+                                                ...m.researchData,
+                                                engine: engineName,
+                                            }
                                         }
-                                    }
-                                    : m
-                            ))
+                                        : m
+                                ))
+                            }
+                            return
                         }
-                        toast.error(streamRes.error)
-                    } else {
-                        const finalOutput = streamRes.text || ""
-                        const finalEngine = streamRes.engine || "gemini-flash-stream"
-                        const finalSources = streamRes.sources && streamRes.sources.length > 0 ? streamRes.sources : undefined
-                        if (streamCardInserted) {
-                            setMessages(prev => prev.map(m =>
-                                m.researchData?.id === streamId
-                                    ? {
-                                        ...m,
-                                        displayContent: finalOutput,
-                                        researchData: {
-                                            ...m.researchData,
-                                            status: "completed",
-                                            outputText: finalOutput,
-                                            engine: finalEngine,
-                                            ...(finalSources ? { sources: finalSources } : {}),
-                                        }
-                                    }
-                                    : m
-                            ))
-                        } else {
-                            setMessages(prev => [...prev, hydrateMessage({
-                                role: "model",
-                                displayContent: finalOutput,
-                                researchData: {
-                                    id: streamId,
-                                    status: "completed",
-                                    prompt: cleanPrompt,
-                                    outputText: finalOutput,
-                                    engine: finalEngine,
-                                    ...(finalSources ? { sources: finalSources } : {}),
-                                }
-                            })])
-                        }
+                        streamCardInserted = true
+                        activeResearchIdRef.current = streamId
+                        setMessages(prev => [...prev, hydrateMessage({
+                            role: "model",
+                            displayContent: "",
+                            researchData: {
+                                id: streamId,
+                                status: "running",
+                                prompt: cleanPrompt,
+                                engine: resolvedEngine,
+                            }
+                        })])
                     }
-                    if (abortControllerRef.current === currentController) {
-                        setIsLoading(false)
-                    }
-                    isDeepResearchRef.current = false
-                    setIsDeepResearch(false)
-                    return
-                }
 
-                const res = await fetch(`${API_HOST}/api/agents/research`, {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "X-Gemini-API-Key": apiKey
-                    },
-                    signal: currentController.signal,
-                    body: JSON.stringify({
+                    const streamRes = await streamDeepResearch({
+                        apiUrl: API_HOST,
+                        apiKey,
                         prompt: cleanPrompt,
                         origin: iataOrigin || undefined,
                         destination: iataDestination || activeTrip?.title || undefined,
                         booking_context: researchBookingContext,
-                        locale: lang
+                        locale: lang,
+                        signal: currentController.signal,
+                        onThinking: (_status, engine) => {
+                            ensureStreamCard(engine)
+                        },
+                        onText: (chunkText) => {
+                            ensureStreamCard()
+                            if (!isMountedRef.current || currentController.signal.aborted) return
+                            setMessages(prev => prev.map(m =>
+                                m.researchData?.id === streamId
+                                    ? {
+                                        ...m,
+                                        displayContent: (m.displayContent || "") + chunkText,
+                                        researchData: {
+                                            ...m.researchData,
+                                            outputText: (m.researchData.outputText || "") + chunkText,
+                                        }
+                                    }
+                                    : m
+                            ))
+                        },
                     })
-                })
-                if (!res.ok) {
-                    let startDetail = ""
-                    try {
-                        const errJson = await res.clone().json()
-                        startDetail = String(errJson?.detail || errJson?.message || "")
-                    } catch {
-                        startDetail = ""
-                    }
-                    throw new Error(startDetail || `HTTP ${res.status}`)
-                }
-                const data = await res.json()
-                if (!isMountedRef.current || currentController.signal.aborted) return
-                const interactionId = data.interaction_id
-                activeResearchIdRef.current = interactionId
 
-                // 插入初始卡片狀態
-                const initialResearchData: DeepResearchData = {
-                    id: interactionId,
-                    status: "running",
-                    prompt: cleanPrompt,
-                    engine: data.engine
-                }
-                setMessages(prev => [...prev, hydrateMessage({
-                    role: "model",
-                    displayContent: "",
-                    researchData: initialResearchData
-                })])
-
-                // 背景輪詢狀態 (含 404/401/連續錯誤熔斷防禦、AbortSignal 中止與 Unmount 清理)
-                let consecutivePollErrors = 0
-                const pollInterval = setInterval(async () => {
-                    if (!isMountedRef.current || currentController.signal.aborted) {
-                        clearInterval(pollInterval)
-                        activePollIntervalsRef.current.delete(pollInterval)
-                        return
-                    }
-                    const failResearchCard = (errMsg: string) => {
-                        clearInterval(pollInterval)
-                        activePollIntervalsRef.current.delete(pollInterval)
-                        if (activeResearchIdRef.current === interactionId) {
+                    if (streamRes.supported) {
+                        if (activeResearchIdRef.current === streamId) {
                             activeResearchIdRef.current = null
                         }
                         if (!isMountedRef.current || currentController.signal.aborted) return
-                        setMessages(prev => {
-                            const updated = [...prev]
-                            const targetIdx = updated.findIndex(m => m.researchData?.id === interactionId)
-                            if (targetIdx === -1) return prev
-                            updated[targetIdx] = {
-                                ...updated[targetIdx],
-                                displayContent: updated[targetIdx].displayContent || "",
-                                researchData: {
-                                    id: interactionId,
-                                    status: "failed",
-                                    prompt: cleanPrompt,
-                                    engine: data.engine,
-                                    error: errMsg
-                                }
+                        if (streamRes.error) {
+                            if (streamCardInserted) {
+                                setMessages(prev => prev.map(m =>
+                                    m.researchData?.id === streamId
+                                        ? {
+                                            ...m,
+                                            researchData: {
+                                                ...m.researchData,
+                                                status: "failed",
+                                                error: streamRes.error,
+                                            }
+                                        }
+                                        : m
+                                ))
                             }
-                            return updated
-                        })
-                        toast.error(errMsg)
+                            toast.error(streamRes.error)
+                        } else {
+                            const finalOutput = streamRes.text || ""
+                            const finalEngine = streamRes.engine || "gemini-flash-stream"
+                            const finalSources = streamRes.sources && streamRes.sources.length > 0 ? streamRes.sources : undefined
+                            if (streamCardInserted) {
+                                setMessages(prev => prev.map(m =>
+                                    m.researchData?.id === streamId
+                                        ? {
+                                            ...m,
+                                            displayContent: finalOutput,
+                                            researchData: {
+                                                ...m.researchData,
+                                                status: "completed",
+                                                outputText: finalOutput,
+                                                engine: finalEngine,
+                                                ...(finalSources ? { sources: finalSources } : {}),
+                                            }
+                                        }
+                                        : m
+                                ))
+                            } else {
+                                setMessages(prev => [...prev, hydrateMessage({
+                                    role: "model",
+                                    displayContent: finalOutput,
+                                    researchData: {
+                                        id: streamId,
+                                        status: "completed",
+                                        prompt: cleanPrompt,
+                                        outputText: finalOutput,
+                                        engine: finalEngine,
+                                        ...(finalSources ? { sources: finalSources } : {}),
+                                    }
+                                })])
+                            }
+                        }
                         if (abortControllerRef.current === currentController) {
                             setIsLoading(false)
                         }
+                        isDeepResearchRef.current = false
+                        setIsDeepResearch(false)
+                        return
                     }
 
-                    try {
-                        const pollRes = await fetch(`${API_HOST}/api/agents/interactions/${interactionId}`, {
-                            headers: { "X-Gemini-API-Key": apiKey },
-                            signal: currentController.signal
+                    const res = await fetch(`${API_HOST}/api/agents/research`, {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "X-Gemini-API-Key": apiKey
+                        },
+                        signal: currentController.signal,
+                        body: JSON.stringify({
+                            prompt: cleanPrompt,
+                            origin: iataOrigin || undefined,
+                            destination: iataDestination || activeTrip?.title || undefined,
+                            booking_context: researchBookingContext,
+                            locale: lang
                         })
+                    })
+                    if (!res.ok) {
+                        const startDetail = await readResponseErrorDetail(res, false, true)
+                        throw new Error(startDetail || `HTTP ${res.status}`)
+                    }
+                    const data = await res.json()
+                    if (!isMountedRef.current || currentController.signal.aborted) return
+                    const interactionId = data.interaction_id
+                    activeResearchIdRef.current = interactionId
+
+                    // 插入初始卡片狀態
+                    const initialResearchData: DeepResearchData = {
+                        id: interactionId,
+                        status: "running",
+                        prompt: cleanPrompt,
+                        engine: data.engine
+                    }
+                    setMessages(prev => [...prev, hydrateMessage({
+                        role: "model",
+                        displayContent: "",
+                        researchData: initialResearchData
+                    })])
+
+                    // 背景輪詢狀態 (含 404/401/連續錯誤熔斷防禦、AbortSignal 中止與 Unmount 清理)
+                    let consecutivePollErrors = 0
+                    const pollInterval = setInterval(() => {
                         if (!isMountedRef.current || currentController.signal.aborted) {
                             clearInterval(pollInterval)
                             activePollIntervalsRef.current.delete(pollInterval)
                             return
                         }
-                        if (!pollRes.ok) {
-                            consecutivePollErrors += 1
-                            if (pollRes.status === 404 || pollRes.status === 401 || pollRes.status === 403 || consecutivePollErrors >= 3) {
-                                let detail = `HTTP ${pollRes.status}`
-                                try {
-                                    const errBody = await pollRes.json()
-                                    if (errBody?.detail) detail = errBody.detail
-                                } catch { /* keep HTTP code */ }
-                                failResearchCard(detail)
-                            }
-                            return
-                        }
-                        consecutivePollErrors = 0
-                        const pollData = await pollRes.json()
-                        if (!isMountedRef.current || currentController.signal.aborted) {
-                            clearInterval(pollInterval)
-                            activePollIntervalsRef.current.delete(pollInterval)
-                            return
-                        }
-                        if (pollData.status === "completed" || pollData.status === "failed" || pollData.status === "cancelled") {
+                        const failResearchCard = (errMsg: string) => {
                             clearInterval(pollInterval)
                             activePollIntervalsRef.current.delete(pollInterval)
                             if (activeResearchIdRef.current === interactionId) {
                                 activeResearchIdRef.current = null
                             }
-                            const pollSources = Array.isArray(pollData.sources)
-                                ? sanitizeGroundingSources(pollData.sources)
-                                : []
+                            if (!isMountedRef.current || currentController.signal.aborted) return
                             setMessages(prev => {
                                 const updated = [...prev]
                                 const targetIdx = updated.findIndex(m => m.researchData?.id === interactionId)
                                 if (targetIdx === -1) return prev
                                 updated[targetIdx] = {
                                     ...updated[targetIdx],
-                                    displayContent: pollData.output_text || "",
+                                    displayContent: updated[targetIdx].displayContent || "",
                                     researchData: {
                                         id: interactionId,
-                                        status: pollData.status,
+                                        status: "failed",
                                         prompt: cleanPrompt,
-                                        outputText: pollData.output_text,
-                                        engine: pollData.engine,
-                                        ...(pollSources.length > 0 ? { sources: pollSources } : {}),
-                                        error: pollData.error
+                                        engine: data.engine,
+                                        error: errMsg
                                     }
                                 }
                                 return updated
                             })
-                            if (pollData.status === "failed" && pollData.error) {
-                                toast.error(pollData.error)
-                            }
+                            toast.error(errMsg)
                             if (abortControllerRef.current === currentController) {
                                 setIsLoading(false)
                             }
                         }
-                    } catch (err) {
-                        if (!isMountedRef.current || currentController.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
-                            clearInterval(pollInterval)
-                            activePollIntervalsRef.current.delete(pollInterval)
-                            return
-                        }
-                        console.error("Polling interaction failed:", err)
-                        consecutivePollErrors += 1
-                        if (consecutivePollErrors >= 3) {
-                            failResearchCard(zh ? "深度研究狀態輪詢失敗，請稍後重試" : "Failed to poll research task status")
-                        }
-                    }
-                }, 2000)
-                activePollIntervalsRef.current.add(pollInterval)
 
-                isDeepResearchRef.current = false
-                setIsDeepResearch(false)
-                return
-            } catch (err) {
-                if (currentController.signal.aborted || !isMountedRef.current) {
-                    return
+                        void runAsyncTask(
+                            async () => {
+                                const pollRes = await fetch(`${API_HOST}/api/agents/interactions/${interactionId}`, {
+                                    headers: { "X-Gemini-API-Key": apiKey },
+                                    signal: currentController.signal
+                                })
+                                if (!isMountedRef.current || currentController.signal.aborted) {
+                                    clearInterval(pollInterval)
+                                    activePollIntervalsRef.current.delete(pollInterval)
+                                    return
+                                }
+                                if (!pollRes.ok) {
+                                    consecutivePollErrors += 1
+                                    if (pollRes.status === 404 || pollRes.status === 401 || pollRes.status === 403 || consecutivePollErrors >= 3) {
+                                        const detail = (await readResponseErrorDetail(pollRes, false, false)) || `HTTP ${pollRes.status}`
+                                        failResearchCard(detail)
+                                    }
+                                    return
+                                }
+                                consecutivePollErrors = 0
+                                const pollData = await pollRes.json()
+                                if (!isMountedRef.current || currentController.signal.aborted) {
+                                    clearInterval(pollInterval)
+                                    activePollIntervalsRef.current.delete(pollInterval)
+                                    return
+                                }
+                                if (pollData.status === "completed" || pollData.status === "failed" || pollData.status === "cancelled") {
+                                    clearInterval(pollInterval)
+                                    activePollIntervalsRef.current.delete(pollInterval)
+                                    if (activeResearchIdRef.current === interactionId) {
+                                        activeResearchIdRef.current = null
+                                    }
+                                    const pollSources = Array.isArray(pollData.sources)
+                                        ? sanitizeGroundingSources(pollData.sources)
+                                        : []
+                                    setMessages(prev => {
+                                        const updated = [...prev]
+                                        const targetIdx = updated.findIndex(m => m.researchData?.id === interactionId)
+                                        if (targetIdx === -1) return prev
+                                        updated[targetIdx] = {
+                                            ...updated[targetIdx],
+                                            displayContent: pollData.output_text || "",
+                                            researchData: {
+                                                id: interactionId,
+                                                status: pollData.status,
+                                                prompt: cleanPrompt,
+                                                outputText: pollData.output_text,
+                                                engine: pollData.engine,
+                                                ...(pollSources.length > 0 ? { sources: pollSources } : {}),
+                                                error: pollData.error
+                                            }
+                                        }
+                                        return updated
+                                    })
+                                    if (pollData.status === "failed" && pollData.error) {
+                                        toast.error(pollData.error)
+                                    }
+                                    if (abortControllerRef.current === currentController) {
+                                        setIsLoading(false)
+                                    }
+                                }
+                            },
+                            (err) => {
+                                if (!isMountedRef.current || currentController.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+                                    clearInterval(pollInterval)
+                                    activePollIntervalsRef.current.delete(pollInterval)
+                                    return
+                                }
+                                console.error("Polling interaction failed:", err)
+                                consecutivePollErrors += 1
+                                if (consecutivePollErrors >= 3) {
+                                    failResearchCard(zh ? "深度研究狀態輪詢失敗，請稍後重試" : "Failed to poll research task status")
+                                }
+                            }
+                        )
+                    }, 2000)
+                    activePollIntervalsRef.current.add(pollInterval)
+
+                    isDeepResearchRef.current = false
+                    setIsDeepResearch(false)
+                },
+                (err) => {
+                    if (currentController.signal.aborted || !isMountedRef.current) {
+                        return
+                    }
+                    console.error("Failed to start deep research:", err)
+                    const errMessage = err instanceof Error ? err.message : ""
+                    toast.error(errMessage || (zh ? "啟動深度研究失敗" : "Failed to start research"))
+                    if (abortControllerRef.current === currentController) {
+                        setIsLoading(false)
+                    }
+                    isDeepResearchRef.current = false
+                    setIsDeepResearch(false)
                 }
-                console.error("Failed to start deep research:", err)
-                const errMessage = err instanceof Error ? err.message : ""
-                toast.error(errMessage || (zh ? "啟動深度研究失敗" : "Failed to start research"))
-                if (abortControllerRef.current === currentController) {
-                    setIsLoading(false)
-                }
-                isDeepResearchRef.current = false
-                setIsDeepResearch(false)
-                return
-            }
+            )
+            return
         }
 
         // 🆕 嘗試使用 Streaming API
+        const leanItinerary = getLatestLeanItinerary()
         let streamingText = ""
         let streamingRawParts: Part[] = []
         let streamingSuccess = false
@@ -1182,341 +1203,352 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         // 如果有圖片，跳過 streaming (目前不支援)
         if (!currentImage && apiKey) {
             setSearchStatus({ phase: "thinking" })
-            try {
-                await streamChat(
-                    API_HOST,
-                    userMsg,
-                    history,
-                    apiKey,
-                    {
-                        onStart: () => {
-                            debugLog("🟢 SSE 連線建立")
-                        },
-                        onThinking: (status, meta) => {
-                            if (currentController.signal.aborted || !isMountedRef.current) return
-                            debugLog("🧠 AI 思考中:", status, meta)
-                            if (status === "searching" || status === "reading") {
-                                setSearchStatus({
-                                    phase: "searching",
-                                    query: meta?.query,
-                                    url: meta?.url
-                                })
-                            } else {
-                                setSearchStatus({ phase: "thinking" })
-                            }
-                        },
-                        onTool: (toolCall) => {
-                            if (currentController.signal.aborted || !isMountedRef.current) return
-                            debugLog("🛠️ SSE 收到 Tool Call:", toolCall)
-                            setSearchStatus({ phase: "thinking" })
-                            const part: Part = {
-                                function_call: toolCall,
-                                functionCall: toolCall,
-                                _raw: JSON.stringify(toolCall)
-                            }
-                            streamingRawParts.push(part)
-                            setMessages(prev => {
-                                const updated = [...prev]
-                                const lastMsg = updated[updated.length - 1]
-                                if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
-                                    const parts = lastMsg.rawParts ? [...lastMsg.rawParts] : []
-                                    const isDup = parts.some(p => {
-                                        const existing = p.function_call || p.functionCall
-                                        return existing?.name === toolCall.name &&
-                                            JSON.stringify(existing?.args) === JSON.stringify(toolCall.args)
+            await runAsyncTask(
+                async () => {
+                    await streamChat(
+                        API_HOST,
+                        userMsg,
+                        history,
+                        apiKey,
+                        {
+                            onStart: () => {
+                                debugLog("🟢 SSE 連線建立")
+                            },
+                            onThinking: (status, meta) => {
+                                if (currentController.signal.aborted || !isMountedRef.current) return
+                                debugLog("🧠 AI 思考中:", status, meta)
+                                if (status === "searching" || status === "reading") {
+                                    setSearchStatus({
+                                        phase: "searching",
+                                        query: meta?.query,
+                                        url: meta?.url
                                     })
-                                    if (!isDup) {
-                                        parts.push(part)
-                                    }
-                                    updated[updated.length - 1] = {
-                                        ...lastMsg,
-                                        rawParts: parts
-                                    }
                                 } else {
-                                    updated.push(hydrateMessage({
-                                        role: "model",
-                                        displayContent: streamingText,
-                                        rawParts: [part],
-                                        modelUsed: "__streaming__"
-                                    }))
+                                    setSearchStatus({ phase: "thinking" })
                                 }
-                                return updated
-                            })
-                        },
-                        onText: (text) => {
-                            if (currentController.signal.aborted || !isMountedRef.current) return
-                            setSearchStatus({ phase: "thinking" })
-                            streamingText += text
-                            // 🆕 即時更新 UI (打字機效果)
-                            setMessages(prev => {
-                                const updated = [...prev]
-                                const lastMsg = updated[updated.length - 1]
-                                if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
-                                    // 🟢 修復 React State Mutation 導致的重複渲染/錯誤
-                                    updated[updated.length - 1] = {
-                                        ...lastMsg,
-                                        displayContent: streamingText
+                            },
+                            onTool: (toolCall) => {
+                                if (currentController.signal.aborted || !isMountedRef.current) return
+                                debugLog("🛠️ SSE 收到 Tool Call:", toolCall)
+                                setSearchStatus({ phase: "thinking" })
+                                const part: Part = {
+                                    function_call: toolCall,
+                                    functionCall: toolCall,
+                                    _raw: JSON.stringify(toolCall)
+                                }
+                                streamingRawParts.push(part)
+                                setMessages(prev => {
+                                    const updated = [...prev]
+                                    const lastMsg = updated[updated.length - 1]
+                                    if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
+                                        const parts = lastMsg.rawParts ? [...lastMsg.rawParts] : []
+                                        const isDup = parts.some(p => {
+                                            const existing = p.function_call || p.functionCall
+                                            return existing?.name === toolCall.name &&
+                                                JSON.stringify(existing?.args) === JSON.stringify(toolCall.args)
+                                        })
+                                        if (!isDup) {
+                                            parts.push(part)
+                                        }
+                                        updated[updated.length - 1] = {
+                                            ...lastMsg,
+                                            rawParts: parts
+                                        }
+                                    } else {
+                                        updated.push(hydrateMessage({
+                                            role: "model",
+                                            displayContent: streamingText,
+                                            rawParts: [part],
+                                            modelUsed: "__streaming__"
+                                        }))
                                     }
-                                } else {
-                                    updated.push(hydrateMessage({
-                                        role: "model",
-                                        displayContent: streamingText,
-                                        modelUsed: "__streaming__"
-                                    }))
+                                    return updated
+                                })
+                            },
+                            onText: (text) => {
+                                if (currentController.signal.aborted || !isMountedRef.current) return
+                                setSearchStatus({ phase: "thinking" })
+                                streamingText += text
+                                // 🆕 即時更新 UI (打字機效果)
+                                setMessages(prev => {
+                                    const updated = [...prev]
+                                    const lastMsg = updated[updated.length - 1]
+                                    if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
+                                        // 🟢 修復 React State Mutation 導致的重複渲染/錯誤
+                                        updated[updated.length - 1] = {
+                                            ...lastMsg,
+                                            displayContent: streamingText
+                                        }
+                                    } else {
+                                        updated.push(hydrateMessage({
+                                            role: "model",
+                                            displayContent: streamingText,
+                                            modelUsed: "__streaming__"
+                                        }))
+                                    }
+                                    return updated
+                                })
+                            },
+                            onDone: (data) => {
+                                if (currentController.signal.aborted || !isMountedRef.current) return
+                                debugLog("✅ SSE 完成:", data.model_used, "來源數:", data.sources?.length ?? 0)
+                                setSearchStatus({ phase: "thinking" })
+                                streamingRawParts = (data.raw_parts && data.raw_parts.length > 0) ? (data.raw_parts as Part[]) : streamingRawParts
+                                streamingSuccess = true
+
+                                // 更新最終訊息 (🆕 v5.3: 修復純 Tool Call 回應時佔位訊息缺失)
+                                const groundingSources = data.sources?.map(s => ({
+                                    title: s.title,
+                                    uri: s.uri || s.url || "",
+                                    citation_index: s.citation_index,
+                                    category: s.category,
+                                    badge: s.badge,
+                                    snippet: s.snippet
+                                }))
+
+                                // 🆕 儲存至本機裝置搜尋快取 (IndexedDB / RAM)
+                                const cleanText = streamingText.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
+                                const hasCards = Boolean(
+                                    extractRemoveFunctionCall(streamingRawParts) ||
+                                    extractItineraryFunctionCalls(streamingRawParts).length > 0 ||
+                                    extractExpenseFunctionCall(streamingRawParts)
+                                )
+                                if (!cleanText && !hasCards) {
+                                    // 🛡️ 嚴禁以假問候語掩飾 AI 空回應，明確呈現錯誤並保留重試狀態
+                                    streamingSuccess = false
+                                    streamEmptyError = true
+                                    setLastFailedMessage(userMsg)
+                                    const emptyErrMsg = zh ? "⚠️ AI 回應為空，請重試。" : "⚠️ AI returned an empty response. Please try again."
+                                    toast.error(emptyErrMsg)
+                                    setMessages(prev => {
+                                        const updated = [...prev]
+                                        const lastMsg = updated[updated.length - 1]
+                                        if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
+                                            updated[updated.length - 1] = {
+                                                ...lastMsg,
+                                                displayContent: emptyErrMsg,
+                                                rawParts: [{ text: emptyErrMsg }],
+                                                modelUsed: data.model_used || "empty_error"
+                                            }
+                                        } else {
+                                            updated.push(hydrateMessage({
+                                                role: "model",
+                                                displayContent: emptyErrMsg,
+                                                rawParts: [{ text: emptyErrMsg }],
+                                                modelUsed: data.model_used || "empty_error"
+                                            }))
+                                        }
+                                        return updated
+                                    })
+                                    return
                                 }
-                                return updated
-                            })
-                        },
-                        onDone: (data) => {
-                            if (currentController.signal.aborted || !isMountedRef.current) return
-                            debugLog("✅ SSE 完成:", data.model_used, "來源數:", data.sources?.length ?? 0)
-                            setSearchStatus({ phase: "thinking" })
-                            streamingRawParts = (data.raw_parts && data.raw_parts.length > 0) ? (data.raw_parts as Part[]) : streamingRawParts
-                            streamingSuccess = true
-
-                            // 更新最終訊息 (🆕 v5.3: 修復純 Tool Call 回應時佔位訊息缺失)
-                            const groundingSources = data.sources?.map(s => ({
-                                title: s.title,
-                                uri: s.uri || s.url || "",
-                                citation_index: s.citation_index,
-                                category: s.category,
-                                badge: s.badge,
-                                snippet: s.snippet
-                            }))
-
-                            // 🆕 儲存至本機裝置搜尋快取 (IndexedDB / RAM)
-                            const cleanText = streamingText.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
-                            const hasCards = Boolean(
-                                extractRemoveFunctionCall(streamingRawParts) ||
-                                extractItineraryFunctionCalls(streamingRawParts).length > 0 ||
-                                extractExpenseFunctionCall(streamingRawParts)
-                            )
-                            if (!cleanText && !hasCards) {
-                                // 🛡️ 嚴禁以假問候語掩飾 AI 空回應，明確呈現錯誤並保留重試狀態
-                                streamingSuccess = false
-                                streamEmptyError = true
-                                setLastFailedMessage(userMsg)
-                                const emptyErrMsg = zh ? "⚠️ AI 回應為空，請重試。" : "⚠️ AI returned an empty response. Please try again."
-                                toast.error(emptyErrMsg)
+                                if (groundingSources && groundingSources.length > 0 && cleanText) {
+                                    setSearchCache(userMsg, groundingSources, cleanText).catch(() => {})
+                                }
+                                setMessages(prev => {
+                                    const updated = [...prev]
+                                    const lastMsg = updated[updated.length - 1]
+                                    const effectiveText = cleanText
+                                    if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
+                                        // 已有串流佔位訊息 → 🟢 取代整個 Object 防止 Mutation 錯誤
+                                        updated[updated.length - 1] = {
+                                            ...lastMsg,
+                                            displayContent: effectiveText,
+                                            rawParts: streamingRawParts,
+                                            modelUsed: data.model_used,
+                                            groundingSources
+                                        }
+                                    } else {
+                                        // 🟢 純 Tool Call 回應或保底回應 → 新增 model 訊息
+                                        updated.push(hydrateMessage({
+                                            role: "model",
+                                            displayContent: effectiveText,
+                                            rawParts: streamingRawParts,
+                                            modelUsed: data.model_used,
+                                            groundingSources
+                                        }))
+                                    }
+                                    return updated
+                                })
+                            },
+                            onReset: () => {
+                                if (currentController.signal.aborted || !isMountedRef.current) return
+                                streamingText = ""
+                                streamingRawParts = []
+                                setSearchStatus({ phase: "thinking" })
                                 setMessages(prev => {
                                     const updated = [...prev]
                                     const lastMsg = updated[updated.length - 1]
                                     if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
                                         updated[updated.length - 1] = {
                                             ...lastMsg,
-                                            displayContent: emptyErrMsg,
-                                            rawParts: [{ text: emptyErrMsg }],
-                                            modelUsed: data.model_used || "empty_error"
+                                            displayContent: "",
+                                            rawParts: []
                                         }
-                                    } else {
-                                        updated.push(hydrateMessage({
-                                            role: "model",
-                                            displayContent: emptyErrMsg,
-                                            rawParts: [{ text: emptyErrMsg }],
-                                            modelUsed: data.model_used || "empty_error"
-                                        }))
                                     }
                                     return updated
                                 })
-                                return
-                            }
-                            if (groundingSources && groundingSources.length > 0 && cleanText) {
-                                setSearchCache(userMsg, groundingSources, cleanText).catch(() => {})
-                            }
-                            setMessages(prev => {
-                                const updated = [...prev]
-                                const lastMsg = updated[updated.length - 1]
-                                const effectiveText = cleanText
-                                if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
-                                    // 已有串流佔位訊息 → 🟢 取代整個 Object 防止 Mutation 錯誤
-                                    updated[updated.length - 1] = {
-                                        ...lastMsg,
-                                        displayContent: effectiveText,
-                                        rawParts: streamingRawParts,
-                                        modelUsed: data.model_used,
-                                        groundingSources
-                                    }
-                                } else {
-                                    // 🟢 純 Tool Call 回應或保底回應 → 新增 model 訊息
-                                    updated.push(hydrateMessage({
+                            },
+                            onError: (error) => {
+                                if (currentController.signal.aborted || !isMountedRef.current) return
+                                setSearchStatus({ phase: "thinking" })
+                                // 🛡️ 如果 onDone 已經成功處理，忽略後續 error 事件
+                                if (streamingSuccess) return
+
+                                console.error("🔴 SSE 錯誤:", JSON.stringify(error, null, 2))
+                                const errDetail = (error as { detail?: string; message?: string })?.detail || error?.message
+
+                                if (error?.code === 401 || error?.message === "API_KEY_INVALID") {
+                                    streamingFatalAuthError = errDetail || (zh ? "Gemini API Key 無效或已過期，請檢查設定" : "Invalid or expired Gemini API Key")
+                                    toast.error(streamingFatalAuthError)
+                                    setMessages(prev => [...prev, hydrateMessage({
                                         role: "model",
-                                        displayContent: effectiveText,
-                                        rawParts: streamingRawParts,
-                                        modelUsed: data.model_used,
-                                        groundingSources
-                                    }))
+                                        displayContent: `⚠️ ${streamingFatalAuthError}`
+                                    })])
+                                    return
                                 }
-                                return updated
-                            })
-                        },
-                        onReset: () => {
-                            if (currentController.signal.aborted || !isMountedRef.current) return
-                            streamingText = ""
-                            streamingRawParts = []
-                            setSearchStatus({ phase: "thinking" })
-                            setMessages(prev => {
-                                const updated = [...prev]
-                                const lastMsg = updated[updated.length - 1]
-                                if (lastMsg?.role === "model" && lastMsg.modelUsed === "__streaming__") {
-                                    updated[updated.length - 1] = {
-                                        ...lastMsg,
-                                        displayContent: "",
-                                        rawParts: []
-                                    }
-                                }
-                                return updated
-                            })
-                        },
-                        onError: (error) => {
-                            if (currentController.signal.aborted || !isMountedRef.current) return
-                            setSearchStatus({ phase: "thinking" })
-                            // 🛡️ 如果 onDone 已經成功處理，忽略後續 error 事件
-                            if (streamingSuccess) return
-                            
-                            console.error("🔴 SSE 錯誤:", JSON.stringify(error, null, 2))
-                            const errDetail = (error as { detail?: string; message?: string })?.detail || error?.message
 
-                            if (error?.code === 401 || error?.message === "API_KEY_INVALID") {
-                                streamingFatalAuthError = errDetail || (zh ? "Gemini API Key 無效或已過期，請檢查設定" : "Invalid or expired Gemini API Key")
-                                toast.error(streamingFatalAuthError)
-                                setMessages(prev => [...prev, hydrateMessage({
-                                    role: "model",
-                                    displayContent: `⚠️ ${streamingFatalAuthError}`
-                                })])
-                                return
-                            }
-
-                            // 若已經接收到文字，明確標示錯誤中斷但不偽裝為成功，也不重複觸發 fallback 覆蓋部分回覆
-                            if (streamingText.trim().length > 0) {
-                                streamErroredWithPartial = true
-                                const interruptedNotice = zh ? "\n\n[⚠️ 系統提示：連線異常，訊息中斷]" : "\n\n[⚠️ System notice: Connection lost, response interrupted]"
-                                const finalPartialText = streamingText + interruptedNotice
-                                streamingText = finalPartialText
-                                toast.error(errDetail || (zh ? "AI 回應中斷，請稍後重試" : "AI stream interrupted, please retry"))
-                                setMessages(prev => {
-                                    const updated = [...prev]
-                                    const lastMsg = updated[updated.length - 1]
-                                    if (lastMsg?.role === "model") {
-                                        updated[updated.length - 1] = {
-                                            ...lastMsg,
-                                            displayContent: finalPartialText,
-                                            rawParts: [{ text: finalPartialText }],
-                                            modelUsed: "error_recovered"
+                                // 若已經接收到文字，明確標示錯誤中斷但不偽裝為成功，也不重複觸發 fallback 覆蓋部分回覆
+                                if (streamingText.trim().length > 0) {
+                                    streamErroredWithPartial = true
+                                    const interruptedNotice = zh ? "\n\n[⚠️ 系統提示：連線異常，訊息中斷]" : "\n\n[⚠️ System notice: Connection lost, response interrupted]"
+                                    const finalPartialText = streamingText + interruptedNotice
+                                    streamingText = finalPartialText
+                                    toast.error(errDetail || (zh ? "AI 回應中斷，請稍後重試" : "AI stream interrupted, please retry"))
+                                    setMessages(prev => {
+                                        const updated = [...prev]
+                                        const lastMsg = updated[updated.length - 1]
+                                        if (lastMsg?.role === "model") {
+                                            updated[updated.length - 1] = {
+                                                ...lastMsg,
+                                                displayContent: finalPartialText,
+                                                rawParts: [{ text: finalPartialText }],
+                                                modelUsed: "error_recovered"
+                                            }
                                         }
-                                    }
-                                    return updated
-                                })
+                                        return updated
+                                    })
+                                }
                             }
-                        }
-                    },
-                    currentController.signal,  // 🆕 傳入 AbortSignal
-                    leanItinerary,  // 🆕 行程上下文
-                    focusedDay,   // 🆕 v3.8: 傳入當前焦點天數
-                    contextUserId || localStorage.getItem("user_uuid") || "",
-                    undefined,
-                    undefined,
-                    lang,  // 🌐 雙語語系管線傳遞
-                    resolvedIntentHint  // 🧭 Wave 4D: 快捷鈕結構化意圖提示（手動編輯即清空）
-                )
-            } catch (streamError) {
-                console.error("⚠️ Streaming 失敗，使用 fallback:", streamError)
-            }
+                        },
+                        currentController.signal,  // 🆕 傳入 AbortSignal
+                        leanItinerary,  // 🆕 行程上下文
+                        focusedDay,   // 🆕 v3.8: 傳入當前焦點天數
+                        contextUserId || localStorage.getItem("user_uuid") || "",
+                        undefined,
+                        undefined,
+                        lang,  // 🌐 雙語語系管線傳遞
+                        resolvedIntentHint  // 🧭 Wave 4D: 快捷鈕結構化意圖提示（手動編輯即清空）
+                    )
+                },
+                (streamError) => {
+                    console.error("⚠️ Streaming 失敗，使用 fallback:", streamError)
+                }
+            )
         }
 
         // 🔄 Fallback: 如果 streaming 失敗或有圖片，使用原有 API (401 金鑰無效或已渲染錯誤中斷部分結果時不重複發請求)
         if (!streamingSuccess && !streamErroredWithPartial && !streamEmptyError && !streamingFatalAuthError && !currentController.signal.aborted) {
-            try {
-                let token = authSession.getCachedToken()
-                if (!token && typeof window !== "undefined") {
-                    token = await authSession.ensureValidSession().catch(() => null)
-                }
-                const headers: Record<string, string> = {
-                    "Content-Type": "application/json",
-                    "X-Gemini-API-Key": apiKey,
-                    "X-User-ID": contextUserId || localStorage.getItem("user_uuid") || ""
-                }
-                if (token) {
-                    headers["Authorization"] = `Bearer ${token}`
-                }
-                const chatPayload = JSON.stringify({
-                    message: userMsg,
-                    history: history,
-                    image: currentImage,
-                    location: tripLocation,
-                    // 🆕 注入精簡版行程上下文與即時時間
-                    current_itinerary: leanItinerary,
-                    focused_day: focusedDay,
-                    client_time: new Date().toISOString(),
-                    client_timezone: typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Taipei",
-                    locale: lang,
-                    ...(resolvedIntentHint ? { intent_hint: resolvedIntentHint } : {})
-                })
+            let abortedEarly = false
+            const exitedEarly = await runAsyncResult<boolean>(
+                async () => {
+                    let token = authSession.getCachedToken()
+                    if (!token && typeof window !== "undefined") {
+                        token = await authSession.ensureValidSession().catch(() => null)
+                    }
+                    const headers: Record<string, string> = {
+                        "Content-Type": "application/json",
+                        "X-Gemini-API-Key": apiKey,
+                        "X-User-ID": contextUserId || localStorage.getItem("user_uuid") || ""
+                    }
+                    if (token) {
+                        headers["Authorization"] = `Bearer ${token}`
+                    }
+                    const chatPayload = JSON.stringify({
+                        message: userMsg,
+                        history: history,
+                        image: currentImage,
+                        location: tripLocation,
+                        // 🆕 注入精簡版行程上下文與即時時間
+                        current_itinerary: leanItinerary,
+                        focused_day: focusedDay,
+                        client_time: new Date().toISOString(),
+                        client_timezone: typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Taipei",
+                        locale: lang,
+                        ...(resolvedIntentHint ? { intent_hint: resolvedIntentHint } : {})
+                    })
 
-                let res = await fetch(`${API_HOST}/api/chat`, {
-                    method: "POST",
-                    headers,
-                    body: chatPayload,
-                    signal: currentController.signal
-                })
+                    let res = await fetch(`${API_HOST}/api/chat`, {
+                        method: "POST",
+                        headers,
+                        body: chatPayload,
+                        signal: currentController.signal
+                    })
 
-                // 🛡️ 401 自癒重試防禦：僅針對後端 Session Token 失效刷新，切勿因 Gemini API Key 401 誤刪用戶 Session
-                if (res.status === 401 && typeof window !== "undefined") {
-                    const errText = await res.clone().text().catch(() => "")
-                    const isGeminiKeyAuthError = /gemini|api[_ ]?key|金鑰|個人檔案|profile|google ai studio|已失效|無效或已過期/i.test(errText)
-                    if (!isGeminiKeyAuthError && (token || localStorage.getItem("tabiji_session_token"))) {
-                        console.warn("⚠️ [Chat] Received 401 Unauthorized in fallback chat, refreshing session token...")
-                        const freshToken = await authSession.ensureValidSession(true).catch(() => null)
-                        if (!freshToken) {
-                            const isTransientFailure = typeof authSession.wasLastAuthExchangeTransientFailure === "function" && authSession.wasLastAuthExchangeTransientFailure()
-                            if (!isTransientFailure) {
-                                localStorage.removeItem("tabiji_session_token")
+                    // 🛡️ 401 自癒重試防禦：僅針對後端 Session Token 失效刷新，切勿因 Gemini API Key 401 誤刪用戶 Session
+                    if (res.status === 401 && typeof window !== "undefined") {
+                        const errText = await res.clone().text().catch(() => "")
+                        const isGeminiKeyAuthError = /gemini|api[_ ]?key|金鑰|個人檔案|profile|google ai studio|已失效|無效或已過期/i.test(errText)
+                        if (!isGeminiKeyAuthError && (token || localStorage.getItem("tabiji_session_token"))) {
+                            console.warn("⚠️ [Chat] Received 401 Unauthorized in fallback chat, refreshing session token...")
+                            const freshToken = await authSession.ensureValidSession(true).catch(() => null)
+                            if (!freshToken) {
+                                const isTransientFailure = typeof authSession.wasLastAuthExchangeTransientFailure === "function" && authSession.wasLastAuthExchangeTransientFailure()
+                                if (!isTransientFailure) {
+                                    localStorage.removeItem("tabiji_session_token")
+                                }
+                            }
+                            if (freshToken) {
+                                headers["Authorization"] = `Bearer ${freshToken}`
+                                res = await fetch(`${API_HOST}/api/chat`, {
+                                    method: "POST",
+                                    headers,
+                                    body: chatPayload,
+                                    signal: currentController.signal
+                                })
                             }
                         }
-                        if (freshToken) {
-                            headers["Authorization"] = `Bearer ${freshToken}`
-                            res = await fetch(`${API_HOST}/api/chat`, {
-                                method: "POST",
-                                headers,
-                                body: chatPayload,
-                                signal: currentController.signal
-                            })
-                        }
                     }
+
+                    if (currentController.signal.aborted || !isMountedRef.current) return true
+
+                    const data = await res.json()
+
+                    if (!res.ok) throw new Error(data.detail || "Failed to send message")
+                    const hasFallbackCards = Boolean(
+                        data.raw_parts?.some((p: Part) => p.function_call || p.functionCall)
+                    )
+                    if (!String(data.response || "").trim() && !hasFallbackCards) {
+                        throw new Error(zh ? "AI 回應為空，請重試。" : "AI returned an empty response. Please try again.")
+                    }
+
+                    const aiMessage: Message = {
+                        role: "model",
+                        displayContent: data.response,
+                        rawParts: data.raw_parts || [{ text: data.response }],
+                        groundingSources: data.grounding_metadata?.sources,
+                        modelUsed: data.model_used
+                    }
+
+                    setMessages(prev => [...prev, aiMessage])
+                    return false
+                },
+                false,
+                (error) => {
+                    if (currentController.signal.aborted || (error instanceof Error && error.name === "AbortError") || !isMountedRef.current) {
+                        abortedEarly = true
+                        return
+                    }
+                    console.error(error)
+                    // 🆕 v3.5: 保存失敗訊息供重試
+                    setLastFailedMessage(userMsg)
+                    setMessages(prev => [
+                        ...prev,
+                        hydrateMessage({ role: "model", displayContent: t('ai_connection_error') })
+                    ])
                 }
-
-                if (currentController.signal.aborted || !isMountedRef.current) return
-
-                const data = await res.json()
-
-                if (!res.ok) throw new Error(data.detail || "Failed to send message")
-                const hasFallbackCards = Boolean(
-                    data.raw_parts?.some((p: Part) => p.function_call || p.functionCall)
-                )
-                if (!String(data.response || "").trim() && !hasFallbackCards) {
-                    throw new Error(zh ? "AI 回應為空，請重試。" : "AI returned an empty response. Please try again.")
-                }
-
-                const aiMessage: Message = {
-                    role: "model",
-                    displayContent: data.response,
-                    rawParts: data.raw_parts || [{ text: data.response }],
-                    groundingSources: data.grounding_metadata?.sources,
-                    modelUsed: data.model_used
-                }
-
-                setMessages(prev => [...prev, aiMessage])
-            } catch (error) {
-                if (currentController.signal.aborted || (error instanceof Error && error.name === "AbortError") || !isMountedRef.current) {
-                    return
-                }
-                console.error(error)
-                // 🆕 v3.5: 保存失敗訊息供重試
-                setLastFailedMessage(userMsg)
-                setMessages(prev => [
-                    ...prev,
-                    hydrateMessage({ role: "model", displayContent: t('ai_connection_error') })
-                ])
-            }
+            )
+            if (exitedEarly || abortedEarly) return
         }
 
         // 🆕 清除失敗狀態（如果成功）
@@ -1589,35 +1621,39 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         const currentGen = ++imageUploadGenRef.current
         compressingImageRef.current = true
         setIsCompressingImage(true)
-        try {
-            const compressed = await compressImage(file, "ai_input")
-            if (!isMountedRef.current || imageUploadGenRef.current !== currentGen) return
-            if (compressed.size > 10 * 1024 * 1024) {
-                toast.error(zh ? "壓縮後圖片仍超過 10MB，請選擇較小圖片" : "Compressed image still exceeds 10MB")
-                return
-            }
+        await runAsyncTask(
+            async () => {
+                const compressed = await compressImage(file, "ai_input")
+                if (!isMountedRef.current || imageUploadGenRef.current !== currentGen) return
+                if (compressed.size > 10 * 1024 * 1024) {
+                    toast.error(zh ? "壓縮後圖片仍超過 10MB，請選擇較小圖片" : "Compressed image still exceeds 10MB")
+                    return
+                }
 
-            const dataUrl = await readImageFileAsDataUrl(compressed)
-            if (!isMountedRef.current || imageUploadGenRef.current !== currentGen) return
-            setImagePreviewError(false)
-            setSelectedImage(dataUrl)
-            if (isDeepResearchRef.current) {
-                isDeepResearchRef.current = false
-                setIsDeepResearch(false)
-                toast.info(t('ai_composer_deep_research_auto_off'), { position: "top-center", duration: 2400 })
-            }
-        } catch (err) {
-            if (!isMountedRef.current || imageUploadGenRef.current !== currentGen) return
-            console.error("[ChatWidget] Image compression error:", err)
-            toast.error(zh ? "圖片處理失敗，請重試" : "Failed to process image")
-        } finally {
-            if (imageUploadGenRef.current === currentGen) {
-                compressingImageRef.current = false
-                if (isMountedRef.current) {
-                    setIsCompressingImage(false)
+                const dataUrl = await readImageFileAsDataUrl(compressed)
+                if (!isMountedRef.current || imageUploadGenRef.current !== currentGen) return
+                setImagePreviewError(false)
+                setSelectedImage(dataUrl)
+                if (isDeepResearchRef.current) {
+                    isDeepResearchRef.current = false
+                    setIsDeepResearch(false)
+                    toast.info(t('ai_composer_deep_research_auto_off'), { position: "top-center", duration: 2400 })
+                }
+            },
+            (err) => {
+                if (!isMountedRef.current || imageUploadGenRef.current !== currentGen) return
+                console.error("[ChatWidget] Image compression error:", err)
+                toast.error(zh ? "圖片處理失敗，請重試" : "Failed to process image")
+            },
+            () => {
+                if (imageUploadGenRef.current === currentGen) {
+                    compressingImageRef.current = false
+                    if (isMountedRef.current) {
+                        setIsCompressingImage(false)
+                    }
                 }
             }
-        }
+        )
     }, [zh, t])
 
     // 🔒 未登錄時不渲染任何內容
@@ -1759,22 +1795,25 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                                                     ? { ...m, researchData: { ...m.researchData, status: "cancelled" } }
                                                                     : m
                                                             ))
-                                                            try {
-                                                                if (id.startsWith("stream_")) {
-                                                                    toast.info(zh ? "已取消深度研究任務" : "Research cancelled", { position: "top-center", duration: 2200 })
-                                                                } else {
-                                                                    const k = getSecureApiKey()
-                                                                    if (k) {
-                                                                        await fetch(`${API_HOST}/api/agents/interactions/${id}/cancel`, {
-                                                                            method: "POST",
-                                                                            headers: { "X-Gemini-API-Key": k }
-                                                                        })
+                                                            await runAsyncTask(
+                                                                async () => {
+                                                                    if (id.startsWith("stream_")) {
                                                                         toast.info(zh ? "已取消深度研究任務" : "Research cancelled", { position: "top-center", duration: 2200 })
+                                                                    } else {
+                                                                        const k = getSecureApiKey()
+                                                                        if (k) {
+                                                                            await fetch(`${API_HOST}/api/agents/interactions/${id}/cancel`, {
+                                                                                method: "POST",
+                                                                                headers: { "X-Gemini-API-Key": k }
+                                                                            })
+                                                                            toast.info(zh ? "已取消深度研究任務" : "Research cancelled", { position: "top-center", duration: 2200 })
+                                                                        }
                                                                     }
+                                                                },
+                                                                (e) => {
+                                                                    console.error("Cancel failed:", e)
                                                                 }
-                                                            } catch (e) {
-                                                                console.error("Cancel failed:", e)
-                                                            }
+                                                            )
                                                         }}
                                                         onAddToItinerary={(content) => {
                                                             if (!content?.trim()) return

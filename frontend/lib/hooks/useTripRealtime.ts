@@ -179,44 +179,204 @@ export function mergeIncomingWithLocalPrivate<T>(
     return [...visibleIncoming, ...preservedPrivate]
 }
 
+export type RealtimeTripEvent =
+    | "tip:update"
+    | "tip:typing"
+    | "item:reorder"
+    | "item:mutate"
+    | "checklist:update"
+    | "expense:update"
+    | "info:update"
+    | "capsule:update"
+    | "capsule:unveil"
+
+export const ALLOWED_REALTIME_EVENTS: ReadonlySet<string> = new Set<RealtimeTripEvent>([
+    "tip:update",
+    "tip:typing",
+    "item:reorder",
+    "item:mutate",
+    "checklist:update",
+    "expense:update",
+    "info:update",
+    "capsule:update",
+    "capsule:unveil",
+])
+
+const ALLOWED_INFO_SCOPES: ReadonlySet<string> = new Set(["flight_hotel", "cover_image", "title"])
+const ALLOWED_TIP_TYPES: ReadonlySet<string> = new Set(["notes", "costs", "tickets"])
+const ALLOWED_ITEM_MUTATE_ACTIONS: ReadonlySet<string> = new Set([
+    "create",
+    "update",
+    "delete",
+    "delete_day",
+    "update_dates",
+    "import",
+])
+const ALLOWED_EXPENSE_ACTIONS: ReadonlySet<string> = new Set(["create", "update", "delete"])
+
+const FORBIDDEN_ID_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"])
+
+function isValidDayInt(v: unknown): v is number {
+    return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 365
+}
+
+function isSafeShortId(v: unknown): v is string {
+    return (
+        typeof v === "string" &&
+        v.trim().length > 0 &&
+        v.length <= 64 &&
+        !FORBIDDEN_ID_KEYS.has(v.trim()) &&
+        !/[\x00-\x1f\x7f]/.test(v)
+    )
+}
+
+function getOwn(obj: Record<string, unknown>, key: string): unknown {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined
+}
+
+/**
+ * 🛡️ True Opaque Realtime Signal 嚴格白名單過濾器
+ * 公開 WebSocket 房間僅允許傳遞無敏感業務資料的門鈴訊號（scope/dayIndex/type/action/orderedItemIds），
+ * 全面剝除 PNR、訂房編號、清單與筆記明文、封面 URL、標題與原生使用者 UUID。
+ */
+export function sanitizeOpaqueBroadcastPayload(
+    event: string,
+    data: unknown
+): Record<string, unknown> {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return {}
+    const raw = data as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+
+    switch (event) {
+        case "info:update": {
+            const scope = getOwn(raw, "scope")
+            if (typeof scope === "string" && ALLOWED_INFO_SCOPES.has(scope)) {
+                out.scope = scope
+            }
+            return out
+        }
+        case "checklist:update": {
+            const dayIndex = getOwn(raw, "dayIndex")
+            if (isValidDayInt(dayIndex)) {
+                out.dayIndex = dayIndex
+            }
+            return out
+        }
+        case "tip:update":
+        case "tip:typing": {
+            const dayIndex = getOwn(raw, "dayIndex")
+            const type = getOwn(raw, "type")
+            if (isValidDayInt(dayIndex)) {
+                out.dayIndex = dayIndex
+            }
+            if (typeof type === "string" && ALLOWED_TIP_TYPES.has(type)) {
+                out.type = type
+            }
+            return out
+        }
+        case "capsule:update": {
+            const dayNumber = getOwn(raw, "day_number")
+            const action = getOwn(raw, "action")
+            if (isValidDayInt(dayNumber)) {
+                out.day_number = dayNumber
+            }
+            if (action === "sealed") {
+                out.action = "sealed"
+            }
+            return out
+        }
+        case "capsule:unveil": {
+            const dayNumber = getOwn(raw, "day_number")
+            if (isValidDayInt(dayNumber)) {
+                out.day_number = dayNumber
+            }
+            return out
+        }
+        case "item:reorder": {
+            const dayNumber = getOwn(raw, "dayNumber")
+            const orderedItemIds = getOwn(raw, "orderedItemIds")
+            if (isValidDayInt(dayNumber)) {
+                out.dayNumber = dayNumber
+            }
+            if (Array.isArray(orderedItemIds)) {
+                const safeIds: string[] = []
+                const limit = Math.min(orderedItemIds.length, 500)
+                for (let i = 0; i < limit; i++) {
+                    const entry = orderedItemIds[i]
+                    if (isSafeShortId(entry)) {
+                        safeIds.push(entry)
+                    }
+                }
+                if (safeIds.length > 0) {
+                    out.orderedItemIds = safeIds
+                }
+            }
+            return out
+        }
+        case "item:mutate": {
+            const action = getOwn(raw, "action")
+            const id = getOwn(raw, "id")
+            const dayNumber = getOwn(raw, "dayNumber")
+            if (typeof action === "string" && ALLOWED_ITEM_MUTATE_ACTIONS.has(action)) {
+                out.action = action
+            }
+            if (isSafeShortId(id)) {
+                out.id = id
+            }
+            if (isValidDayInt(dayNumber)) {
+                out.dayNumber = dayNumber
+            }
+            return out
+        }
+        case "expense:update": {
+            const action = getOwn(raw, "action")
+            const id = getOwn(raw, "id")
+            const deletedId = getOwn(raw, "deleted_id")
+            if (typeof action === "string" && ALLOWED_EXPENSE_ACTIONS.has(action)) {
+                out.action = action
+            }
+            if (isSafeShortId(id)) {
+                out.id = id
+            }
+            if (isSafeShortId(deletedId)) {
+                out.deleted_id = deletedId
+            }
+            return out
+        }
+        default:
+            return out
+    }
+}
+
 /**
  * ⚡ 廣播即時協同事件給同一行程的其他協同者 (Phoenix Channels 記憶體扇出，<10ms)
- * 🛡️ 強制剝離所有私人項目與原生 private_owner_id UUID，確保 WebSocket 傳輸層零私密外洩
+ * 🛡️ 強制套用 True Opaque Realtime Signal 白名單，確保公開 WebSocket 房間零業務明文與零原生 UUID 外洩
  */
 export const broadcastTripEvent = async (
     tripId: string,
-    event: "tip:update" | "tip:typing" | "item:reorder" | "item:mutate" | "checklist:update" | "expense:update" | "info:update" | "capsule:update" | "capsule:unveil",
+    event: RealtimeTripEvent,
     data: Record<string, unknown>
 ) => {
     if (typeof window === "undefined" || !tripId) return
-    const safeData: Record<string, unknown> = (() => {
-        if (event === "checklist:update" && Array.isArray(data.items)) {
-            return { ...data, items: stripPrivateForBroadcast(data.items) }
-        }
-        if (
-            event === "tip:update" &&
-            (data.type === "costs" || data.type === "tickets") &&
-            Array.isArray(data.data)
-        ) {
-            return { ...data, data: stripPrivateForBroadcast(data.data) }
-        }
-        return data
-    })()
+    if (!ALLOWED_REALTIME_EVENTS.has(event)) return
+
+    const safeData = sanitizeOpaqueBroadcastPayload(event, data)
 
     await RealtimeChannelCoordinator.get().broadcast(tripId, event, {
+        ...safeData,
         tripId,
         senderSessionId: getClientSessionId(),
         timestamp: Date.now(),
-        ...safeData,
     });
 }
 
 /**
  * 🔄 E6: Supabase Realtime 跨裝置即時協同 Hook
  * 監聽當前行程 (itineraries)、細項 (itinerary_items) 與分帳費用 (expenses) 的變更
- * 同時支援 Broadcast 記憶體通道，達成 Google Docs 級別的 15ms 鏡像反應
+ * 採 True Opaque Realtime Signal：公開 Broadcast 僅傳遞門鈴訊號，所有業務資料一律經鑑權 HTTPS SWR 拉取
  */
-export function useTripRealtime(tripId: string | null | undefined, userId?: string | null) {
+export function useTripRealtime(tripId: string | null | undefined, _userId?: string | null) {
+    void _userId
     const { mutate } = useSWRConfig()
     const lastToastTimeRef = useRef<number>(0)
     const clientSessionId = getClientSessionId()
@@ -231,31 +391,36 @@ export function useTripRealtime(tripId: string | null | undefined, userId?: stri
         const channel = supabase.channel(channelName)
         RealtimeChannelCoordinator.get().attach(tripId, channel)
 
-        // ⚡ Broadcast 記憶體協同事件 (<10ms 鏡像同步；不再依賴會被匿名 RLS 靜默攔截的 postgres_changes)
+        // ⚡ Broadcast 記憶體協同事件 (True Opaque Realtime Signal；不再依賴會被匿名 RLS 靜默攔截的 postgres_changes)
         channel.on(
             "broadcast",
             { event: "collab:event" },
-            ({ payload }) => {
+            (msg) => {
+                const payload = msg?.payload
+                if (!payload || typeof payload !== "object" || Array.isArray(payload)) return
                 // 🛡️ 關鍵加固：抑制自己發送的廣播，避免本地焦點與游標被覆蓋
-                if (!payload || payload.senderSessionId === clientSessionId) return
+                if (payload.senderSessionId === clientSessionId) return
+                // 🛡️ 嚴格事件白名單閘道：拒絕未知或偽造的事件名稱
+                if (typeof payload.event !== "string" || !ALLOWED_REALTIME_EVENTS.has(payload.event)) return
+                // 🛡️ 跨行程信封防偽：若封包攜帶 tripId 但與訂閱頻道不符，一律拒收
+                if (payload.tripId !== undefined && payload.tripId !== tripId) return
                 console.log("⚡ [Realtime Broadcast] Remote collab event:", payload.event)
 
-                // 🛡️ 派發自定義 DOM 事件前先過濾他人的私人項目，防止敏感私人資料閃現至協作者畫面
-                const sanitizedPayload = (() => {
-                    if (payload.event === "checklist:update" && Array.isArray(payload.items)) {
-                        return { ...payload, items: filterVisiblePrivateItems(payload.items, userId, false) }
-                    }
-                    if (
-                        payload.event === "tip:update" &&
-                        (payload.type === "costs" || payload.type === "tickets") &&
-                        Array.isArray(payload.data)
-                    ) {
-                        return { ...payload, data: filterVisiblePrivateItems(payload.data, userId, false) }
-                    }
-                    return payload
-                })()
+                // 🛡️ 縱深防禦：接收端再次以白名單清洗，杜絕舊版或惡意發送端夾帶明文業務資料與原生 UUID
+                const safeSignal = sanitizeOpaqueBroadcastPayload(payload.event, payload)
+                const sanitizedPayload: Record<string, unknown> = {
+                    ...safeSignal,
+                    event: payload.event,
+                    ...(typeof payload.senderSessionId === "string" && payload.senderSessionId.length <= 128
+                        ? { senderSessionId: payload.senderSessionId }
+                        : {}),
+                    ...(payload.tripId === tripId ? { tripId } : {}),
+                    ...(typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp)
+                        ? { timestamp: payload.timestamp }
+                        : {}),
+                }
 
-                // 派發自定義 DOM 事件以通知特定元件 (例如卡片重排、Daily Tips 或 Checklist 輸入)
+                // 派發自定義 DOM 事件以通知特定元件 (例如卡片重排、編輯中草稿保護提醒或膠囊破印盛典)
                 if (typeof window !== "undefined") {
                     window.dispatchEvent(new CustomEvent("tabiji:collab-event", { detail: sanitizedPayload }))
                 }
@@ -277,82 +442,11 @@ export function useTripRealtime(tripId: string | null | undefined, userId?: stri
                     }
                 }
 
-                // 📝 每日提醒 / 花費 / 票券 / 行前清單廣播事件：同步 SWR 行程詳情快取並背景校驗
+                // 📝 每日提醒 / 花費 / 票券 / 行前清單門鈴事件：一律觸發鑑權 HTTPS SWR 重拉，嚴禁 patch 未鑑權廣播陣列
                 if (payload.event === "tip:update" || payload.event === "checklist:update") {
-                    const rawDayIndex = payload.dayIndex
-                    const dayKey =
-                        rawDayIndex !== undefined &&
-                        rawDayIndex !== null &&
-                        String(rawDayIndex).trim() !== ""
-                            ? Number(rawDayIndex)
-                            : null
-                    const hasValidDay = dayKey !== null && Number.isInteger(dayKey) && dayKey >= 0
-
                     mutate(
                         (key: unknown) => Array.isArray(key) && key[0] === `/api/trips/${tripId}`,
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                        (current: any) => {
-                            if (!current || typeof current !== "object" || !hasValidDay) return current
-                            const isTripOwner = Boolean(userId && current.created_by && current.created_by === userId)
-                            if (payload.event === "checklist:update" && Array.isArray(payload.items)) {
-                                const existingDayItems =
-                                    current.day_checklists?.[dayKey] ?? current.day_checklists?.[String(dayKey)]
-                                const mergedItems = mergeIncomingWithLocalPrivate(
-                                    existingDayItems,
-                                    payload.items,
-                                    userId,
-                                    false,
-                                    isTripOwner
-                                )
-                                const nextChecklists = {
-                                    ...(current.day_checklists || {}),
-                                    [dayKey]: mergedItems,
-                                }
-                                if (dayKey === 1) {
-                                    const existingDay0 =
-                                        current.day_checklists?.[0] ?? current.day_checklists?.["0"]
-                                    nextChecklists[0] = filterVisiblePrivateItems(
-                                        Array.isArray(existingDay0) ? existingDay0 : [],
-                                        userId,
-                                        isTripOwner
-                                    ).filter((entry) => isPrivateRecord(entry))
-                                }
-                                return {
-                                    ...current,
-                                    day_checklists: nextChecklists,
-                                }
-                            }
-                            if (payload.event === "tip:update" && Array.isArray(payload.data)) {
-                                const fieldMap: Record<string, string> = {
-                                    notes: "day_notes",
-                                    costs: "day_costs",
-                                    tickets: "day_tickets",
-                                }
-                                const targetField = typeof payload.type === "string" ? fieldMap[payload.type] : undefined
-                                if (targetField) {
-                                    const existingDayData =
-                                        current[targetField]?.[dayKey] ?? current[targetField]?.[String(dayKey)]
-                                    const nextDayValue =
-                                        targetField === "day_notes"
-                                            ? payload.data
-                                            : mergeIncomingWithLocalPrivate(
-                                                existingDayData,
-                                                payload.data,
-                                                userId,
-                                                false,
-                                                isTripOwner
-                                            )
-                                    return {
-                                        ...current,
-                                        [targetField]: {
-                                            ...(current[targetField] || {}),
-                                            [dayKey]: nextDayValue,
-                                        },
-                                    }
-                                }
-                            }
-                            return current
-                        },
+                        undefined,
                         { revalidate: true }
                     )
                 }
@@ -403,6 +497,6 @@ export function useTripRealtime(tripId: string | null | undefined, userId?: stri
             RealtimeChannelCoordinator.get().detach(tripId)
             supabase.removeChannel(channel)
         }
-    }, [tripId, userId, mutate, clientSessionId])
+    }, [tripId, mutate, clientSessionId])
 }
 

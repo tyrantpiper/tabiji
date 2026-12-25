@@ -1,13 +1,14 @@
 "use client"
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react"
 import { motion, AnimatePresence } from "framer-motion"
 import { AlertCircle, Loader2 } from "lucide-react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { useTripDetail, useOnlineStatus, useHaptic, useTripCapsules } from "@/lib/hooks"
-import { broadcastTripEvent, stripPrivateForBroadcast } from "@/lib/hooks/useTripRealtime"
+import { broadcastTripEvent } from "@/lib/hooks/useTripRealtime"
+import { runAsyncTask, runAsyncResult } from "@/lib/async-utils"
 import { useLanguage } from "@/lib/LanguageContext"
 import { ItineraryItemState, Trip, Activity, DailyLocation, DayWeather, ChecklistItem, NoteItem, CostItem, TicketItem } from "@/lib/itinerary-types"
 import { calculateChecklistProgress } from "@/lib/itinerary-metrics"
@@ -68,11 +69,134 @@ function getDayData<T>(data: Record<number | string, T> | undefined, day: number
     return data[day] ?? data[String(day)]
 }
 
+/**
+ * 🛡️ Anti-Jitter: High-Precision Coordinate Stability Check (pure synchronous helper hoisted outside component)
+ * 閾值: 0.001 度 (~100m) - 2026 標配
+ */
+function isStickyWeatherCoords(raw: string | null, lat: number, lng: number): boolean {
+    if (!raw) return false
+    try {
+        const last = JSON.parse(raw)
+        const latDiff = Math.abs(last.lat - lat)
+        const lngDiff = Math.abs(last.lng - lng)
+        return latDiff < 0.001 && lngDiff < 0.001
+    } catch {
+        return false
+    }
+}
+
 // 🛡️ 模組級穩定空陣列常數，避免每次 render 產生新參考覆寫子組件即時協同狀態
 const EMPTY_NOTES: NoteItem[] = []
 const EMPTY_COSTS: CostItem[] = []
 const EMPTY_TICKETS: TicketItem[] = []
 const EMPTY_CHECKLIST: ChecklistItem[] = []
+const EMPTY_SUBSCRIBE = () => () => {}
+
+// 常見城市座標對照表（含時區，提升至模組層避免每次 effect 重建）
+const WEATHER_CITY_COORDS: Record<string, { lat: number; lng: number; name: string; timezone: string }> = {
+    // 日本主要都道府縣與觀光大區
+    "東京": { lat: 35.6895, lng: 139.6917, name: "東京", timezone: "Asia/Tokyo" },
+    "Tokyo": { lat: 35.6895, lng: 139.6917, name: "Tokyo", timezone: "Asia/Tokyo" },
+    "大阪": { lat: 34.6937, lng: 135.5023, name: "大阪", timezone: "Asia/Tokyo" },
+    "Osaka": { lat: 34.6937, lng: 135.5023, name: "Osaka", timezone: "Asia/Tokyo" },
+    "京都": { lat: 35.0116, lng: 135.7681, name: "京都", timezone: "Asia/Tokyo" },
+    "Kyoto": { lat: 35.0116, lng: 135.7681, name: "Kyoto", timezone: "Asia/Tokyo" },
+    "北海道": { lat: 43.0618, lng: 141.3545, name: "北海道", timezone: "Asia/Tokyo" },
+    "Hokkaido": { lat: 43.0618, lng: 141.3545, name: "Hokkaido", timezone: "Asia/Tokyo" },
+    "札幌": { lat: 43.0618, lng: 141.3545, name: "札幌", timezone: "Asia/Tokyo" },
+    "Sapporo": { lat: 43.0618, lng: 141.3545, name: "Sapporo", timezone: "Asia/Tokyo" },
+    "函館": { lat: 41.7687, lng: 140.7288, name: "函館", timezone: "Asia/Tokyo" },
+    "Hakodate": { lat: 41.7687, lng: 140.7288, name: "Hakodate", timezone: "Asia/Tokyo" },
+    "小樽": { lat: 43.1907, lng: 140.9947, name: "小樽", timezone: "Asia/Tokyo" },
+    "Otaru": { lat: 43.1907, lng: 140.9947, name: "Otaru", timezone: "Asia/Tokyo" },
+    "旭川": { lat: 43.7706, lng: 142.3650, name: "旭川", timezone: "Asia/Tokyo" },
+    "Asahikawa": { lat: 43.7706, lng: 142.3650, name: "Asahikawa", timezone: "Asia/Tokyo" },
+    "富良野": { lat: 43.3421, lng: 142.3832, name: "富良野", timezone: "Asia/Tokyo" },
+    "Furano": { lat: 43.3421, lng: 142.3832, name: "Furano", timezone: "Asia/Tokyo" },
+    "二世谷": { lat: 42.8622, lng: 140.7042, name: "二世谷", timezone: "Asia/Tokyo" },
+    "新雪谷": { lat: 42.8622, lng: 140.7042, name: "新雪谷", timezone: "Asia/Tokyo" },
+    "Niseko": { lat: 42.8622, lng: 140.7042, name: "Niseko", timezone: "Asia/Tokyo" },
+    "福岡": { lat: 33.5904, lng: 130.4017, name: "福岡", timezone: "Asia/Tokyo" },
+    "Fukuoka": { lat: 33.5904, lng: 130.4017, name: "Fukuoka", timezone: "Asia/Tokyo" },
+    "名古屋": { lat: 35.1815, lng: 136.9066, name: "名古屋", timezone: "Asia/Tokyo" },
+    "Nagoya": { lat: 35.1815, lng: 136.9066, name: "Nagoya", timezone: "Asia/Tokyo" },
+    "沖繩": { lat: 26.2124, lng: 127.6809, name: "沖繩", timezone: "Asia/Tokyo" },
+    "那霸": { lat: 26.2124, lng: 127.6809, name: "那霸", timezone: "Asia/Tokyo" },
+    "Okinawa": { lat: 26.2124, lng: 127.6809, name: "Okinawa", timezone: "Asia/Tokyo" },
+    "石垣島": { lat: 24.3448, lng: 124.1572, name: "石垣島", timezone: "Asia/Tokyo" },
+    "宮古島": { lat: 24.8055, lng: 125.2811, name: "宮古島", timezone: "Asia/Tokyo" },
+    "仙台": { lat: 38.2682, lng: 140.8694, name: "仙台", timezone: "Asia/Tokyo" },
+    "Sendai": { lat: 38.2682, lng: 140.8694, name: "Sendai", timezone: "Asia/Tokyo" },
+    "青森": { lat: 40.8222, lng: 140.7474, name: "青森", timezone: "Asia/Tokyo" },
+    "Aomori": { lat: 40.8222, lng: 140.7474, name: "Aomori", timezone: "Asia/Tokyo" },
+    "金澤": { lat: 36.5613, lng: 136.6562, name: "金澤", timezone: "Asia/Tokyo" },
+    "Kanazawa": { lat: 36.5613, lng: 136.6562, name: "Kanazawa", timezone: "Asia/Tokyo" },
+    "輕井澤": { lat: 36.3488, lng: 138.6358, name: "輕井澤", timezone: "Asia/Tokyo" },
+    "Karuizawa": { lat: 36.3488, lng: 138.6358, name: "Karuizawa", timezone: "Asia/Tokyo" },
+    "日光": { lat: 36.7554, lng: 139.5986, name: "日光", timezone: "Asia/Tokyo" },
+    "Nikko": { lat: 36.7554, lng: 139.5986, name: "Nikko", timezone: "Asia/Tokyo" },
+    "橫濱": { lat: 35.4437, lng: 139.6380, name: "橫濱", timezone: "Asia/Tokyo" },
+    "Yokohama": { lat: 35.4437, lng: 139.6380, name: "Yokohama", timezone: "Asia/Tokyo" },
+    "神戶": { lat: 34.6901, lng: 135.1955, name: "神戶", timezone: "Asia/Tokyo" },
+    "Kobe": { lat: 34.6901, lng: 135.1955, name: "Kobe", timezone: "Asia/Tokyo" },
+    "奈良": { lat: 34.6851, lng: 135.8048, name: "奈良", timezone: "Asia/Tokyo" },
+    "Nara": { lat: 34.6851, lng: 135.8048, name: "Nara", timezone: "Asia/Tokyo" },
+    "廣島": { lat: 34.3853, lng: 132.4553, name: "廣島", timezone: "Asia/Tokyo" },
+    "Hiroshima": { lat: 34.3853, lng: 132.4553, name: "Hiroshima", timezone: "Asia/Tokyo" },
+    // 台灣全區
+    "台北": { lat: 25.0330, lng: 121.5654, name: "台北", timezone: "Asia/Taipei" },
+    "Taipei": { lat: 25.0330, lng: 121.5654, name: "Taipei", timezone: "Asia/Taipei" },
+    "新北": { lat: 25.0169, lng: 121.4628, name: "新北", timezone: "Asia/Taipei" },
+    "New Taipei": { lat: 25.0169, lng: 121.4628, name: "New Taipei", timezone: "Asia/Taipei" },
+    "台中": { lat: 24.1477, lng: 120.6736, name: "台中", timezone: "Asia/Taipei" },
+    "Taichung": { lat: 24.1477, lng: 120.6736, name: "Taichung", timezone: "Asia/Taipei" },
+    "台南": { lat: 22.9999, lng: 120.2269, name: "台南", timezone: "Asia/Taipei" },
+    "Tainan": { lat: 22.9999, lng: 120.2269, name: "Tainan", timezone: "Asia/Taipei" },
+    "高雄": { lat: 22.6273, lng: 120.3014, name: "高雄", timezone: "Asia/Taipei" },
+    "Kaohsiung": { lat: 22.6273, lng: 120.3014, name: "Kaohsiung", timezone: "Asia/Taipei" },
+    "花蓮": { lat: 23.9872, lng: 121.6016, name: "花蓮", timezone: "Asia/Taipei" },
+    "Hualien": { lat: 23.9872, lng: 121.6016, name: "Hualien", timezone: "Asia/Taipei" },
+    "台東": { lat: 22.7583, lng: 121.1444, name: "台東", timezone: "Asia/Taipei" },
+    "Taitung": { lat: 22.7583, lng: 121.1444, name: "Taitung", timezone: "Asia/Taipei" },
+    "宜蘭": { lat: 24.7570, lng: 121.7530, name: "宜蘭", timezone: "Asia/Taipei" },
+    "Yilan": { lat: 24.7570, lng: 121.7530, name: "Yilan", timezone: "Asia/Taipei" },
+    "新竹": { lat: 24.8138, lng: 120.9675, name: "新竹", timezone: "Asia/Taipei" },
+    "澎湖": { lat: 23.5711, lng: 119.5793, name: "澎湖", timezone: "Asia/Taipei" },
+    "金門": { lat: 24.4493, lng: 118.3766, name: "金門", timezone: "Asia/Taipei" },
+    // 國際熱門旅遊目的地 (全球通用)
+    "首爾": { lat: 37.5665, lng: 126.9780, name: "首爾", timezone: "Asia/Seoul" },
+    "Seoul": { lat: 37.5665, lng: 126.9780, name: "Seoul", timezone: "Asia/Seoul" },
+    "釜山": { lat: 35.1796, lng: 129.0756, name: "釜山", timezone: "Asia/Seoul" },
+    "Busan": { lat: 35.1796, lng: 129.0756, name: "Busan", timezone: "Asia/Seoul" },
+    "香港": { lat: 22.3193, lng: 114.1694, name: "香港", timezone: "Asia/Hong_Kong" },
+    "Hong Kong": { lat: 22.3193, lng: 114.1694, name: "Hong Kong", timezone: "Asia/Hong_Kong" },
+    "新加坡": { lat: 1.3521, lng: 103.8198, name: "新加坡", timezone: "Asia/Singapore" },
+    "Singapore": { lat: 1.3521, lng: 103.8198, name: "Singapore", timezone: "Asia/Singapore" },
+    "曼谷": { lat: 13.7563, lng: 100.5018, name: "曼谷", timezone: "Asia/Bangkok" },
+    "Bangkok": { lat: 13.7563, lng: 100.5018, name: "Bangkok", timezone: "Asia/Bangkok" },
+    "清邁": { lat: 18.7883, lng: 98.9853, name: "清邁", timezone: "Asia/Bangkok" },
+    "Chiang Mai": { lat: 18.7883, lng: 98.9853, name: "Chiang Mai", timezone: "Asia/Bangkok" },
+    "峴港": { lat: 16.0544, lng: 108.2022, name: "峴港", timezone: "Asia/Ho_Chi_Minh" },
+    "Da Nang": { lat: 16.0544, lng: 108.2022, name: "Da Nang", timezone: "Asia/Ho_Chi_Minh" },
+    "峇里島": { lat: -8.4095, lng: 115.1889, name: "峇里島", timezone: "Asia/Makassar" },
+    "巴里島": { lat: -8.4095, lng: 115.1889, name: "巴里島", timezone: "Asia/Makassar" },
+    "Bali": { lat: -8.4095, lng: 115.1889, name: "Bali", timezone: "Asia/Makassar" },
+    "冰島": { lat: 64.9631, lng: -19.0208, name: "冰島", timezone: "Atlantic/Reykjavik" },
+    "Iceland": { lat: 64.9631, lng: -19.0208, name: "Iceland", timezone: "Atlantic/Reykjavik" },
+    "雷克雅維克": { lat: 64.1466, lng: -21.9426, name: "雷克雅維克", timezone: "Atlantic/Reykjavik" },
+    "Reykjavik": { lat: 64.1466, lng: -21.9426, name: "Reykjavik", timezone: "Atlantic/Reykjavik" },
+    "巴黎": { lat: 48.8566, lng: 2.3522, name: "巴黎", timezone: "Europe/Paris" },
+    "Paris": { lat: 48.8566, lng: 2.3522, name: "Paris", timezone: "Europe/Paris" },
+    "倫敦": { lat: 51.5074, lng: -0.1278, name: "倫敦", timezone: "Europe/London" },
+    "London": { lat: 51.5074, lng: -0.1278, name: "London", timezone: "Europe/London" },
+    "紐約": { lat: 40.7128, lng: -74.0060, name: "紐約", timezone: "America/New_York" },
+    "New York": { lat: 40.7128, lng: -74.0060, name: "New York", timezone: "America/New_York" },
+    "瑞士": { lat: 46.8182, lng: 8.2275, name: "瑞士", timezone: "Europe/Zurich" },
+    "蘇黎世": { lat: 47.3769, lng: 8.5417, name: "蘇黎世", timezone: "Europe/Zurich" },
+    "Zurich": { lat: 47.3769, lng: 8.5417, name: "Zurich", timezone: "Europe/Zurich" },
+    "羅馬": { lat: 41.9028, lng: 12.4964, name: "羅馬", timezone: "Europe/Rome" },
+    "Rome": { lat: 41.9028, lng: 12.4964, name: "Rome", timezone: "Europe/Rome" },
+}
 
 export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) {
     const pendingRefreshRef = useRef(false)
@@ -168,17 +292,18 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
     const [isEditOpen, setIsEditOpen] = useState(false)
     const [isAddMode, setIsAddMode] = useState(false)
     const [isSavingActivity, setIsSavingActivity] = useState(false)
-    const [mounted, setMounted] = useState(false)
-    useEffect(() => setMounted(true), []) // 🔧 Client-side only rendering for Portal
+    const mounted = useSyncExternalStore(EMPTY_SUBSCRIBE, () => true, () => false) // 🔧 Client-side only rendering for Portal
 
     // 📱 iOS Expandable Dashboard State
     const [isDashboardSheetOpen, setIsDashboardSheetOpen] = useState(false)
     const [activeDashboardTab, setActiveDashboardTab] = useState<DashboardSectionTab>("ai_review")
 
     // 🛡️ 換天時自動關閉底抽，防止跨天閉包殘留污染
-    useEffect(() => {
+    const [prevDayForSheet, setPrevDayForSheet] = useState(day)
+    if (prevDayForSheet !== day) {
+        setPrevDayForSheet(day)
         setIsDashboardSheetOpen(false)
-    }, [day])
+    }
 
     // 🚀 Spotlight Tour: 當導引進入建立行程步驟時，自動切換至清單視圖
     useEffect(() => {
@@ -197,17 +322,19 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
 
     // 🔔 全域重新整理事件監聽 (通知鈴鐺連動：略過 session-restored 重複 SWR；隱藏分頁採 dirty-flag 保留休眠自癒)
     useEffect(() => {
-        const executeGlobalRefresh = async () => {
-            try {
-                if (activeTripId) {
-                    await Promise.allSettled([reloadTripDetail(), reloadCapsules()])
-                } else {
-                    await reloadTrips()
+        const executeGlobalRefresh = () =>
+            runAsyncTask(
+                async () => {
+                    if (activeTripId) {
+                        await Promise.allSettled([reloadTripDetail(), reloadCapsules()])
+                    } else {
+                        await reloadTrips()
+                    }
+                },
+                (err) => {
+                    console.warn("[GlobalRefresh] Handled gracefully in ItineraryView:", err)
                 }
-            } catch (err) {
-                console.warn("[GlobalRefresh] Handled gracefully in ItineraryView:", err)
-            }
-        }
+            )
         if (isActive && pendingRefreshRef.current) {
             pendingRefreshRef.current = false
             void executeGlobalRefresh()
@@ -260,26 +387,36 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
 
     const originalUrlRef = useRef<string>("")
     const activeTripIdRef = useRef<string | undefined>(activeTripId)
-    activeTripIdRef.current = activeTripId
+    useEffect(() => {
+        activeTripIdRef.current = activeTripId
+    }, [activeTripId])
+
+    const userIdRef = useRef<string | null | undefined>(userId)
+    useEffect(() => {
+        userIdRef.current = userId
+    }, [userId])
 
     // 🆕 Calendar Range Picker States
     const [isDatePickerOpen, setIsDatePickerOpen] = useState(false)
     const [pendingShortenDates, setPendingShortenDates] = useState<{ start_date: string; end_date: string } | null>(null)
     const [isUpdatingDates, setIsUpdatingDates] = useState(false)
 
-    // 🛡️ Phase 2: 生命週期安全之 5 秒 Undo 刪除狀態機
+    // 🛡️ Phase 2: 生命週期安全之 5 秒 Undo 刪除狀態機（惰性初始化，避免於 render 期間讀寫 ref.current）
     const undoManagerRef = useRef<UndoDeleteManager<Activity> | null>(null)
-    if (!undoManagerRef.current) {
-        undoManagerRef.current = new UndoDeleteManager<Activity>(
-            async (id: string) => {
-                await itemsApi.delete(id, userId || "")
-                if (activeTripIdRef.current) {
-                    void broadcastTripEvent(activeTripIdRef.current, "item:mutate", { id, action: "delete" })
-                }
-            },
-            5000
-        )
-    }
+    const getUndoManager = useCallback(() => {
+        if (!undoManagerRef.current) {
+            undoManagerRef.current = new UndoDeleteManager<Activity>(
+                async (id: string) => {
+                    await itemsApi.delete(id, userIdRef.current || "")
+                    if (activeTripIdRef.current) {
+                        void broadcastTripEvent(activeTripIdRef.current, "item:mutate", { id, action: "delete" })
+                    }
+                },
+                5000
+            )
+        }
+        return undoManagerRef.current
+    }, [])
 
     // 守衛：切換天數或離開頁面時強制 Flush，防止幽靈資料
     useEffect(() => {
@@ -303,28 +440,31 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             ? targetDay
             : (day > 0 ? day : 1)
 
-        try {
-            await itemsApi.create({
-                trip_id: activeTripId,
-                user_id: userId || "", // 🔒 Fix: Auth header
-                day: destinationDay,
-                time: time || "10:00",
-                place: poi.name,
-                desc: notes || poi.address || "",
-                category: poi.type || "sightseeing",
-                lat: poi.lat,
-                lng: poi.lng,
-                image_url: poi.photo_url || poi.image_url
-            })
+        await runAsyncTask(
+            async () => {
+                await itemsApi.create({
+                    trip_id: activeTripId,
+                    user_id: userId || "", // 🔒 Fix: Auth header
+                    day: destinationDay,
+                    time: time || "10:00",
+                    place: poi.name,
+                    desc: notes || poi.address || "",
+                    category: poi.type || "sightseeing",
+                    lat: poi.lat,
+                    lng: poi.lng,
+                    image_url: poi.photo_url || poi.image_url
+                })
 
-            toast.success(t('iv_added_to_trip'))
-            void broadcastTripEvent(activeTripId, "item:mutate", { action: "create" })
-            // 立即重整
-            await reloadTripDetail()
-        } catch (error) {
-            console.error(error)
-            toast.error(t('iv_add_to_trip_failed'))
-        }
+                toast.success(t('iv_added_to_trip'))
+                void broadcastTripEvent(activeTripId, "item:mutate", { action: "create" })
+                // 立即重整
+                await reloadTripDetail()
+            },
+            (error) => {
+                console.error(error)
+                toast.error(t('iv_add_to_trip_failed'))
+            }
+        )
     }
 
     // 🆕 2026: Scoped active-view refresh event listener
@@ -375,7 +515,6 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
     }, [scrollerEl])
     const [weatherData, setWeatherData] = useState<DayWeather[]>([])
     const [weatherMode, setWeatherMode] = useState<'live' | 'forecast' | 'seasonal' | 'trend'>('live')
-    const [resolvedLocation, setResolvedLocation] = useState<{ name: string, lat: number, lng: number } | null>(null) // 🆕 統一位置狀態
     const [elevation, setElevation] = useState<number | null>(null)
     const [weatherConfidence, setWeatherConfidence] = useState<number | null>(null) // 🆕 2026: 預報信心度
 
@@ -383,11 +522,12 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
     const activeReqRef = useRef<string | null>(null)
     const prewarmerReqRef = useRef<string | null>(null) // 🆕 Phase 25: 專屬預熱隔離 Ref
     const weatherStore = useWeatherStore()
+    const currentTripDays = currentTrip?.days
     const currentDayData = useMemo(() => {
-        if (!currentTrip?.days || !Array.isArray(currentTrip.days)) return []
+        if (!currentTripDays || !Array.isArray(currentTripDays)) return []
         // 🛡️ 使用 Number() 確保型別一致，避免 JSON 序列化導致的 string vs number 比較失敗
-        return currentTrip.days.find((d) => Number(d.day) === Number(day))?.activities || []
-    }, [currentTrip?.days, day])
+        return currentTripDays.find((d) => Number(d.day) === Number(day))?.activities || []
+    }, [currentTripDays, day])
 
     const currentDayNotes = useMemo(() => {
         const raw = getDayData(currentTrip?.day_notes, day)
@@ -492,18 +632,21 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                 }
                 reloadTripDetail(revertedTrip, false)
             }
-            try {
-                const revertItems = previousOrder.map((activity, index) => ({
-                    item_id: activity.id,
-                    sort_order: index * 10,
-                    time_slot: activity.time_slot || null
-                }))
-                await itemsApi.reorder(revertItems, false, userId || "")
-                toast.success(zh ? "已復原排序" : "Order restored")
-            } catch {
-                toast.error(t('iv_reorder_failed'))
-                reloadTripDetail()
-            }
+            await runAsyncTask(
+                async () => {
+                    const revertItems = previousOrder.map((activity, index) => ({
+                        item_id: activity.id,
+                        sort_order: index * 10,
+                        time_slot: activity.time_slot || null
+                    }))
+                    await itemsApi.reorder(revertItems, false, userId || "")
+                    toast.success(zh ? "已復原排序" : "Order restored")
+                },
+                () => {
+                    toast.error(t('iv_reorder_failed'))
+                    reloadTripDetail()
+                }
+            )
         }
 
         toast.success(t('iv_reorder_done'), {
@@ -515,63 +658,64 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
         })
 
         // ⚡ 4. 背景持久化寫入資料庫
-        try {
-            const items = newOrder.map((activity, index) => ({
-                item_id: activity.id,
-                sort_order: index * 10,
-                time_slot: activity.time_slot || null
-            }))
-            await itemsApi.reorder(items, false, userId || "")
-        } catch (e) {
-            console.error("Reorder background error:", e)
-            toast.error(t('iv_reorder_failed'))
-            reloadTripDetail()
-        }
+        await runAsyncTask(
+            async () => {
+                const items = newOrder.map((activity, index) => ({
+                    item_id: activity.id,
+                    sort_order: index * 10,
+                    time_slot: activity.time_slot || null
+                }))
+                await itemsApi.reorder(items, false, userId || "")
+            },
+            (e) => {
+                console.error("Reorder background error:", e)
+                toast.error(t('iv_reorder_failed'))
+                reloadTripDetail()
+            }
+        )
     }, [currentDayData, isOnline, currentTrip, day, reloadTripDetail, activeTripId, userId, t, zh])
 
     // ⚡ 每日重點、費用與票券 0ms 樂觀更新與持久化後零外洩協同廣播
     const handleDayDataUpdate = useCallback(async (type: "notes" | "costs" | "tickets", data: unknown) => {
         if (!activeTripId) return false
-        try {
-            const updatePayload: Record<string, unknown> = {}
-            if (type === "notes") updatePayload.day_notes = { [day]: data }
-            if (type === "costs") updatePayload.day_costs = { [day]: data }
-            if (type === "tickets") updatePayload.day_tickets = { [day]: data }
+        return runAsyncResult<boolean>(
+            async () => {
+                const updatePayload: Record<string, unknown> = {}
+                if (type === "notes") updatePayload.day_notes = { [day]: data }
+                if (type === "costs") updatePayload.day_costs = { [day]: data }
+                if (type === "tickets") updatePayload.day_tickets = { [day]: data }
 
-            // ⚡ 1. 0ms SWR 樂觀快照更新 (立即反應在當前視圖)
-            if (currentTrip) {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const optimisticTrip: any = { ...currentTrip }
-                if (type === "notes") optimisticTrip.day_notes = { ...(optimisticTrip.day_notes || {}), [day]: data }
-                if (type === "costs") optimisticTrip.day_costs = { ...(optimisticTrip.day_costs || {}), [day]: data }
-                if (type === "tickets") optimisticTrip.day_tickets = { ...(optimisticTrip.day_tickets || {}), [day]: data }
-                reloadTripDetail(optimisticTrip, false)
-                saveTripSnapshot(activeTripId, optimisticTrip)
+                // ⚡ 1. 0ms SWR 樂觀快照更新 (立即反應在當前視圖)
+                if (currentTrip) {
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    const optimisticTrip: any = { ...currentTrip }
+                    if (type === "notes") optimisticTrip.day_notes = { ...(optimisticTrip.day_notes || {}), [day]: data }
+                    if (type === "costs") optimisticTrip.day_costs = { ...(optimisticTrip.day_costs || {}), [day]: data }
+                    if (type === "tickets") optimisticTrip.day_tickets = { ...(optimisticTrip.day_tickets || {}), [day]: data }
+                    reloadTripDetail(optimisticTrip, false)
+                    saveTripSnapshot(activeTripId, optimisticTrip)
+                }
+
+                // ⚡ 2. 先持久化寫入資料庫，再發送純門鈴協同訊號（True Opaque Realtime Signal，零明文資料上線）
+                await tripsApi.updateDayData(activeTripId, day, updatePayload, userId || "")
+
+                void broadcastTripEvent(activeTripId, "tip:update", {
+                    dayIndex: day,
+                    type,
+                })
+                return true
+            },
+            false,
+            (e) => {
+                console.error("Failed to update day data:", e)
+                // 錯誤 Toast 統一由子元件顯示精準語境提示，杜絕 HTTP 500 雙重彈窗
+                if (currentTrip) {
+                    reloadTripDetail(currentTrip, false)
+                    saveTripSnapshot(activeTripId, currentTrip)
+                }
+                reloadTripDetail()
             }
-
-            // ⚡ 2. 先持久化寫入資料庫，再廣播已剝離私人項目與原生 UUID 的公開內容
-            await tripsApi.updateDayData(activeTripId, day, updatePayload, userId || "")
-
-            const broadcastData =
-                (type === "costs" || type === "tickets") && Array.isArray(data)
-                    ? stripPrivateForBroadcast(data)
-                    : data
-            void broadcastTripEvent(activeTripId, "tip:update", {
-                dayIndex: day,
-                type,
-                data: broadcastData
-            })
-            return true
-        } catch (e) {
-            console.error("Failed to update day data:", e)
-            // 錯誤 Toast 統一由子元件顯示精準語境提示，杜絕 HTTP 500 雙重彈窗
-            if (currentTrip) {
-                reloadTripDetail(currentTrip, false)
-                saveTripSnapshot(activeTripId, currentTrip)
-            }
-            reloadTripDetail()
-            return false
-        }
+        )
     }, [activeTripId, day, currentTrip, reloadTripDetail, userId])
 
     // ⚡ 接收旅伴即時拖曳排序廣播 (<10ms 鏡像重排)
@@ -634,38 +778,31 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
     const [dailyLocs, setDailyLocs] = useState<Record<number, DailyLocation>>({})
     const [dailyLocsTripId, setDailyLocsTripId] = useState<string | null>(null)
     const [isLocEditOpen, setIsLocEditOpen] = useState(false)
-    const [currentTimezone, setCurrentTimezone] = useState<string>("Asia/Tokyo")  // 當前顯示地點的時區
 
     // 🔧 FIX: Clear stale data immediately when switching trips (before SWR cache loads)
-    // This prevents "ghost date" flash from previous trip's cached data
-    useEffect(() => {
+    // and re-sync cleanly even when returning to a previously cached Trip object reference.
+    const [prevActiveTripId, setPrevActiveTripId] = useState(activeTripId)
+    const [prevSyncedTrip, setPrevSyncedTrip] = useState<Trip | undefined>(undefined)
+    if (prevActiveTripId !== activeTripId) {
+        setPrevActiveTripId(activeTripId)
+        setPrevSyncedTrip(undefined)
         setDailyLocs({})   // Clear immediately
         setDailyLocsTripId(null)
         setWeatherData([]) // Clear weather
-    }, [activeTripId])
-
-    useEffect(() => {
-        // 🔄 State Sync Fix: Always sync state with props, defaulting to empty object if null
-        // This ensures that if backend clears data (e.g. Ghostbuster clean), the frontend state is also cleared.
-        // 🐛 FIX: Backend stores keys as strings ("1", "2"), but frontend uses numbers (1, 2)
-        // Convert string keys to number keys to ensure dailyLocs[day] works correctly
-        if (currentTrip) {
-            debugLog("🔍 DEBUG: currentTrip Content Dump:", {
-                checklist: currentTrip.day_checklists,
-                review: currentTrip.ai_review
-            })
-
-            const rawLocs = currentTrip.daily_locations || {}
-            debugLog("🔍 DEBUG: currentTrip.daily_locations =", JSON.stringify(rawLocs))
-            const normalizedLocs: Record<number, DailyLocation> = {}
-            for (const [key, value] of Object.entries(rawLocs)) {
-                normalizedLocs[Number(key)] = value as DailyLocation
-            }
-            debugLog("🔍 DEBUG: normalizedLocs (after conversion) =", JSON.stringify(normalizedLocs))
-            setDailyLocs(normalizedLocs)
-            setDailyLocsTripId(currentTrip.id)
+    } else if (
+        currentTrip &&
+        currentTrip !== prevSyncedTrip &&
+        (!activeTripId || !currentTrip.id || currentTrip.id === activeTripId)
+    ) {
+        setPrevSyncedTrip(currentTrip)
+        const rawLocs = currentTrip.daily_locations || {}
+        const normalizedLocs: Record<number, DailyLocation> = {}
+        for (const [key, value] of Object.entries(rawLocs)) {
+            normalizedLocs[Number(key)] = value as DailyLocation
         }
-    }, [currentTrip])
+        setDailyLocs(normalizedLocs)
+        setDailyLocsTripId(currentTrip.id)
+    }
 
     // 🆕 離線快取：有網路時將行程存入 localStorage
     useEffect(() => {
@@ -678,156 +815,13 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             }
         }
     }, [isOnline, currentTrip, activeTripId])
-    // Get the first activity with coordinates for the current day
 
+    // 🧭 衍生當前顯示地點與時區 (零 effect 同步 setState)
+    const weatherLocationResolution = useMemo(() => {
+        if (!currentTrip || day === 0) return null
 
-    useEffect(() => {
-        const getFirstActivityWithCoords = () => {
-            if (!currentTrip?.days || !Array.isArray(currentTrip.days)) return null
-
-            // Priority 1: Search current day
-            const currentDayData = currentTrip.days.find((d) => d.day === day)
-            if (currentDayData?.activities) {
-                for (const activity of currentDayData.activities) {
-                    if (activity.lat && activity.lng) {
-                        return { lat: activity.lat, lng: activity.lng, name: activity.place || t('iv_current_location') }
-                    }
-                }
-            }
-
-            // Priority 2: Search any day in the trip (for context)
-            for (const d of currentTrip.days) {
-                if (d.activities) {
-                    for (const activity of d.activities) {
-                        if (activity.lat && activity.lng) {
-                            return { lat: activity.lat, lng: activity.lng, name: t('iv_estimated_location', { place: activity.place || "" }) }
-                        }
-                    }
-                }
-            }
-            return null
-        }
-
-        // 🛑 Fix FOIC (Flash of Incorrect Content): Wait for trip to load
-        // 🛡️ Overview Guard: Skip single-day weather calculation when in Master Overview (day === 0)
-        if (!currentTrip || day === 0) return
-
-
-        // 🛡️ AbortController 防止競爭條件
-        const controller = new AbortController()
-
-        let lat = 35.6895  // Default: Tokyo
-        let lng = 139.6917
-
-        // 常見城市座標對照表（含時區）
-        const CITY_COORDS: { [key: string]: { lat: number, lng: number, name: string, timezone: string } } = {
-            // 日本主要都道府縣與觀光大區
-            "東京": { lat: 35.6895, lng: 139.6917, name: "東京", timezone: "Asia/Tokyo" },
-            "Tokyo": { lat: 35.6895, lng: 139.6917, name: "Tokyo", timezone: "Asia/Tokyo" },
-            "大阪": { lat: 34.6937, lng: 135.5023, name: "大阪", timezone: "Asia/Tokyo" },
-            "Osaka": { lat: 34.6937, lng: 135.5023, name: "Osaka", timezone: "Asia/Tokyo" },
-            "京都": { lat: 35.0116, lng: 135.7681, name: "京都", timezone: "Asia/Tokyo" },
-            "Kyoto": { lat: 35.0116, lng: 135.7681, name: "Kyoto", timezone: "Asia/Tokyo" },
-            "北海道": { lat: 43.0618, lng: 141.3545, name: "北海道", timezone: "Asia/Tokyo" },
-            "Hokkaido": { lat: 43.0618, lng: 141.3545, name: "Hokkaido", timezone: "Asia/Tokyo" },
-            "札幌": { lat: 43.0618, lng: 141.3545, name: "札幌", timezone: "Asia/Tokyo" },
-            "Sapporo": { lat: 43.0618, lng: 141.3545, name: "Sapporo", timezone: "Asia/Tokyo" },
-            "函館": { lat: 41.7687, lng: 140.7288, name: "函館", timezone: "Asia/Tokyo" },
-            "Hakodate": { lat: 41.7687, lng: 140.7288, name: "Hakodate", timezone: "Asia/Tokyo" },
-            "小樽": { lat: 43.1907, lng: 140.9947, name: "小樽", timezone: "Asia/Tokyo" },
-            "Otaru": { lat: 43.1907, lng: 140.9947, name: "Otaru", timezone: "Asia/Tokyo" },
-            "旭川": { lat: 43.7706, lng: 142.3650, name: "旭川", timezone: "Asia/Tokyo" },
-            "Asahikawa": { lat: 43.7706, lng: 142.3650, name: "Asahikawa", timezone: "Asia/Tokyo" },
-            "富良野": { lat: 43.3421, lng: 142.3832, name: "富良野", timezone: "Asia/Tokyo" },
-            "Furano": { lat: 43.3421, lng: 142.3832, name: "Furano", timezone: "Asia/Tokyo" },
-            "二世谷": { lat: 42.8622, lng: 140.7042, name: "二世谷", timezone: "Asia/Tokyo" },
-            "新雪谷": { lat: 42.8622, lng: 140.7042, name: "新雪谷", timezone: "Asia/Tokyo" },
-            "Niseko": { lat: 42.8622, lng: 140.7042, name: "Niseko", timezone: "Asia/Tokyo" },
-            "福岡": { lat: 33.5904, lng: 130.4017, name: "福岡", timezone: "Asia/Tokyo" },
-            "Fukuoka": { lat: 33.5904, lng: 130.4017, name: "Fukuoka", timezone: "Asia/Tokyo" },
-            "名古屋": { lat: 35.1815, lng: 136.9066, name: "名古屋", timezone: "Asia/Tokyo" },
-            "Nagoya": { lat: 35.1815, lng: 136.9066, name: "Nagoya", timezone: "Asia/Tokyo" },
-            "沖繩": { lat: 26.2124, lng: 127.6809, name: "沖繩", timezone: "Asia/Tokyo" },
-            "那霸": { lat: 26.2124, lng: 127.6809, name: "那霸", timezone: "Asia/Tokyo" },
-            "Okinawa": { lat: 26.2124, lng: 127.6809, name: "Okinawa", timezone: "Asia/Tokyo" },
-            "石垣島": { lat: 24.3448, lng: 124.1572, name: "石垣島", timezone: "Asia/Tokyo" },
-            "宮古島": { lat: 24.8055, lng: 125.2811, name: "宮古島", timezone: "Asia/Tokyo" },
-            "仙台": { lat: 38.2682, lng: 140.8694, name: "仙台", timezone: "Asia/Tokyo" },
-            "Sendai": { lat: 38.2682, lng: 140.8694, name: "Sendai", timezone: "Asia/Tokyo" },
-            "青森": { lat: 40.8222, lng: 140.7474, name: "青森", timezone: "Asia/Tokyo" },
-            "Aomori": { lat: 40.8222, lng: 140.7474, name: "Aomori", timezone: "Asia/Tokyo" },
-            "金澤": { lat: 36.5613, lng: 136.6562, name: "金澤", timezone: "Asia/Tokyo" },
-            "Kanazawa": { lat: 36.5613, lng: 136.6562, name: "Kanazawa", timezone: "Asia/Tokyo" },
-            "輕井澤": { lat: 36.3488, lng: 138.6358, name: "輕井澤", timezone: "Asia/Tokyo" },
-            "Karuizawa": { lat: 36.3488, lng: 138.6358, name: "Karuizawa", timezone: "Asia/Tokyo" },
-            "日光": { lat: 36.7554, lng: 139.5986, name: "日光", timezone: "Asia/Tokyo" },
-            "Nikko": { lat: 36.7554, lng: 139.5986, name: "Nikko", timezone: "Asia/Tokyo" },
-            "橫濱": { lat: 35.4437, lng: 139.6380, name: "橫濱", timezone: "Asia/Tokyo" },
-            "Yokohama": { lat: 35.4437, lng: 139.6380, name: "Yokohama", timezone: "Asia/Tokyo" },
-            "神戶": { lat: 34.6901, lng: 135.1955, name: "神戶", timezone: "Asia/Tokyo" },
-            "Kobe": { lat: 34.6901, lng: 135.1955, name: "Kobe", timezone: "Asia/Tokyo" },
-            "奈良": { lat: 34.6851, lng: 135.8048, name: "奈良", timezone: "Asia/Tokyo" },
-            "Nara": { lat: 34.6851, lng: 135.8048, name: "Nara", timezone: "Asia/Tokyo" },
-            "廣島": { lat: 34.3853, lng: 132.4553, name: "廣島", timezone: "Asia/Tokyo" },
-            "Hiroshima": { lat: 34.3853, lng: 132.4553, name: "Hiroshima", timezone: "Asia/Tokyo" },
-
-            // 台灣全區
-            "台北": { lat: 25.0330, lng: 121.5654, name: "台北", timezone: "Asia/Taipei" },
-            "Taipei": { lat: 25.0330, lng: 121.5654, name: "Taipei", timezone: "Asia/Taipei" },
-            "新北": { lat: 25.0169, lng: 121.4628, name: "新北", timezone: "Asia/Taipei" },
-            "New Taipei": { lat: 25.0169, lng: 121.4628, name: "New Taipei", timezone: "Asia/Taipei" },
-            "台中": { lat: 24.1477, lng: 120.6736, name: "台中", timezone: "Asia/Taipei" },
-            "Taichung": { lat: 24.1477, lng: 120.6736, name: "Taichung", timezone: "Asia/Taipei" },
-            "台南": { lat: 22.9999, lng: 120.2269, name: "台南", timezone: "Asia/Taipei" },
-            "Tainan": { lat: 22.9999, lng: 120.2269, name: "Tainan", timezone: "Asia/Taipei" },
-            "高雄": { lat: 22.6273, lng: 120.3014, name: "高雄", timezone: "Asia/Taipei" },
-            "Kaohsiung": { lat: 22.6273, lng: 120.3014, name: "Kaohsiung", timezone: "Asia/Taipei" },
-            "花蓮": { lat: 23.9872, lng: 121.6016, name: "花蓮", timezone: "Asia/Taipei" },
-            "Hualien": { lat: 23.9872, lng: 121.6016, name: "Hualien", timezone: "Asia/Taipei" },
-            "台東": { lat: 22.7583, lng: 121.1444, name: "台東", timezone: "Asia/Taipei" },
-            "Taitung": { lat: 22.7583, lng: 121.1444, name: "Taitung", timezone: "Asia/Taipei" },
-            "宜蘭": { lat: 24.7570, lng: 121.7530, name: "宜蘭", timezone: "Asia/Taipei" },
-            "Yilan": { lat: 24.7570, lng: 121.7530, name: "Yilan", timezone: "Asia/Taipei" },
-            "新竹": { lat: 24.8138, lng: 120.9675, name: "新竹", timezone: "Asia/Taipei" },
-            "澎湖": { lat: 23.5711, lng: 119.5793, name: "澎湖", timezone: "Asia/Taipei" },
-            "金門": { lat: 24.4493, lng: 118.3766, name: "金門", timezone: "Asia/Taipei" },
-
-            // 國際熱門旅遊目的地 (全球通用)
-            "首爾": { lat: 37.5665, lng: 126.9780, name: "首爾", timezone: "Asia/Seoul" },
-            "Seoul": { lat: 37.5665, lng: 126.9780, name: "Seoul", timezone: "Asia/Seoul" },
-            "釜山": { lat: 35.1796, lng: 129.0756, name: "釜山", timezone: "Asia/Seoul" },
-            "Busan": { lat: 35.1796, lng: 129.0756, name: "Busan", timezone: "Asia/Seoul" },
-            "香港": { lat: 22.3193, lng: 114.1694, name: "香港", timezone: "Asia/Hong_Kong" },
-            "Hong Kong": { lat: 22.3193, lng: 114.1694, name: "Hong Kong", timezone: "Asia/Hong_Kong" },
-            "新加坡": { lat: 1.3521, lng: 103.8198, name: "新加坡", timezone: "Asia/Singapore" },
-            "Singapore": { lat: 1.3521, lng: 103.8198, name: "Singapore", timezone: "Asia/Singapore" },
-            "曼谷": { lat: 13.7563, lng: 100.5018, name: "曼谷", timezone: "Asia/Bangkok" },
-            "Bangkok": { lat: 13.7563, lng: 100.5018, name: "Bangkok", timezone: "Asia/Bangkok" },
-            "清邁": { lat: 18.7883, lng: 98.9853, name: "清邁", timezone: "Asia/Bangkok" },
-            "Chiang Mai": { lat: 18.7883, lng: 98.9853, name: "Chiang Mai", timezone: "Asia/Bangkok" },
-            "峴港": { lat: 16.0544, lng: 108.2022, name: "峴港", timezone: "Asia/Ho_Chi_Minh" },
-            "Da Nang": { lat: 16.0544, lng: 108.2022, name: "Da Nang", timezone: "Asia/Ho_Chi_Minh" },
-            "峇里島": { lat: -8.4095, lng: 115.1889, name: "峇里島", timezone: "Asia/Makassar" },
-            "巴里島": { lat: -8.4095, lng: 115.1889, name: "巴里島", timezone: "Asia/Makassar" },
-            "Bali": { lat: -8.4095, lng: 115.1889, name: "Bali", timezone: "Asia/Makassar" },
-            "冰島": { lat: 64.9631, lng: -19.0208, name: "冰島", timezone: "Atlantic/Reykjavik" },
-            "Iceland": { lat: 64.9631, lng: -19.0208, name: "Iceland", timezone: "Atlantic/Reykjavik" },
-            "雷克雅維克": { lat: 64.1466, lng: -21.9426, name: "雷克雅維克", timezone: "Atlantic/Reykjavik" },
-            "Reykjavik": { lat: 64.1466, lng: -21.9426, name: "Reykjavik", timezone: "Atlantic/Reykjavik" },
-            "巴黎": { lat: 48.8566, lng: 2.3522, name: "巴黎", timezone: "Europe/Paris" },
-            "Paris": { lat: 48.8566, lng: 2.3522, name: "Paris", timezone: "Europe/Paris" },
-            "倫敦": { lat: 51.5074, lng: -0.1278, name: "倫敦", timezone: "Europe/London" },
-            "London": { lat: 51.5074, lng: -0.1278, name: "London", timezone: "Europe/London" },
-            "紐約": { lat: 40.7128, lng: -74.0060, name: "紐約", timezone: "America/New_York" },
-            "New York": { lat: 40.7128, lng: -74.0060, name: "New York", timezone: "America/New_York" },
-            "瑞士": { lat: 46.8182, lng: 8.2275, name: "瑞士", timezone: "Europe/Zurich" },
-            "蘇黎世": { lat: 47.3769, lng: 8.5417, name: "蘇黎世", timezone: "Europe/Zurich" },
-            "Zurich": { lat: 47.3769, lng: 8.5417, name: "Zurich", timezone: "Europe/Zurich" },
-            "羅馬": { lat: 41.9028, lng: 12.4964, name: "羅馬", timezone: "Europe/Rome" },
-            "Rome": { lat: 41.9028, lng: 12.4964, name: "Rome", timezone: "Europe/Rome" },
-        }
-
-        let activeLoc: { name: string, lat: number, lng: number } | null = null
+        let activeLoc: { name: string; lat: number; lng: number } | null = null
+        let timezone: string | null = null
         let found = false
 
         // Priority 1: Use manually set daily location (search results)
@@ -838,31 +832,56 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                 lng: dailyLocs[day].lng
             }
             found = true
-            for (const [cityName, coords] of Object.entries(CITY_COORDS)) {
+            for (const [cityName, coords] of Object.entries(WEATHER_CITY_COORDS)) {
                 if (activeLoc.name.includes(cityName)) {
-                    setCurrentTimezone(coords.timezone)
+                    timezone = coords.timezone
                     break
                 }
             }
         }
 
-        // Priority 2: Use current day activities
-        if (!found) {
-            const activityLoc = getFirstActivityWithCoords()
-            if (activityLoc) {
-                activeLoc = { name: activityLoc.name, lat: activityLoc.lat, lng: activityLoc.lng }
-                found = true
+        // Priority 2: Use current day or trip activities
+        if (!found && currentTrip.days && Array.isArray(currentTrip.days)) {
+            const currentDayObj = currentTrip.days.find((d) => d.day === day)
+            if (currentDayObj?.activities) {
+                for (const activity of currentDayObj.activities) {
+                    if (activity.lat && activity.lng) {
+                        activeLoc = { lat: activity.lat, lng: activity.lng, name: activity.place || t('iv_current_location') }
+                        found = true
+                        break
+                    }
+                }
+            }
+            if (!found) {
+                for (const d of currentTrip.days) {
+                    if (d.activities) {
+                        for (const activity of d.activities) {
+                            if (activity.lat && activity.lng) {
+                                activeLoc = { lat: activity.lat, lng: activity.lng, name: t('iv_estimated_location', { place: activity.place || "" }) }
+                                found = true
+                                break
+                            }
+                        }
+                    }
+                    if (found) break
+                }
             }
         }
 
-        // Priority 3: Fallback to Trip Title
-        if (!found && currentTrip?.title) {
-            activeLoc = { name: currentTrip.title, lat: 35.6895, lng: 139.6917 } // Default init
-            for (const [cityName, coords] of Object.entries(CITY_COORDS)) {
+        // Priority 3: Fallback to Trip Title (and infer timezone from title when not already resolved)
+        if (currentTrip.title) {
+            if (!found) {
+                activeLoc = { name: currentTrip.title, lat: 35.6895, lng: 139.6917 }
+            }
+            for (const [cityName, coords] of Object.entries(WEATHER_CITY_COORDS)) {
                 if (currentTrip.title.includes(cityName)) {
-                    activeLoc = { name: cityName, lat: coords.lat, lng: coords.lng }
-                    setCurrentTimezone(coords.timezone)
-                    found = true
+                    if (!found) {
+                        activeLoc = { name: cityName, lat: coords.lat, lng: coords.lng }
+                        found = true
+                    }
+                    if (!timezone) {
+                        timezone = coords.timezone
+                    }
                     break
                 }
             }
@@ -873,9 +892,21 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             activeLoc = { name: "東京", lat: 35.6895, lng: 139.6917 }
         }
 
-        setResolvedLocation(activeLoc)
-        lat = activeLoc.lat
-        lng = activeLoc.lng
+        return { activeLoc, timezone: timezone ?? "Asia/Tokyo" }
+    }, [currentTrip, day, dailyLocs, t])
+
+    const resolvedLocation = weatherLocationResolution?.activeLoc ?? null
+    const currentTimezone = weatherLocationResolution?.timezone ?? "Asia/Tokyo"
+
+    useEffect(() => {
+        // 🛑 Fix FOIC (Flash of Incorrect Content): Wait for trip to load
+        // 🛡️ Overview Guard: Skip single-day weather calculation when in Master Overview (day === 0)
+        if (!currentTrip || day === 0 || !weatherLocationResolution) return
+
+        // 🛡️ AbortController 防止競爭條件
+        const controller = new AbortController()
+        const lat = weatherLocationResolution.activeLoc.lat
+        const lng = weatherLocationResolution.activeLoc.lng
 
         const fetchWeather = async () => {
 
@@ -911,19 +942,9 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             // 🛡️ Anti-Jitter: High-Precision Coordinate Stability Check
             // 閾值: 0.001 度 (~100m) - 2026 標配
             const lastCoordsRaw = sessionStorage.getItem('last_weather_coords')
-            let isLocationStable = false
-
-            if (lastCoordsRaw) {
-                try {
-                    const last = JSON.parse(lastCoordsRaw)
-                    const latDiff = Math.abs(last.lat - lat)
-                    const lngDiff = Math.abs(last.lng - lng)
-                    // 如果位移小於 100m，視為同一個地點 (Sticky Elevation)
-                    if (latDiff < 0.001 && lngDiff < 0.001) {
-                        isLocationStable = true
-                        debugLog('📍 Sticky Location: Preserving elevation state')
-                    }
-                } catch { /* ignore */ }
+            const isLocationStable = isStickyWeatherCoords(lastCoordsRaw, lat, lng)
+            if (isLocationStable) {
+                debugLog('📍 Sticky Location: Preserving elevation state')
             }
 
             sessionStorage.setItem('last_weather_coords', JSON.stringify({ lat, lng, date: targetDate }))
@@ -968,221 +989,224 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                 return
             }
 
-            try {
-                // 🆕 P6: 嘗試使用 SDK (FlatBuffers) - 節省 70% 流量
-                if (mode === 'forecast' || mode === 'live') {
-                    const sdkResult = await fetchWeatherWithSDK(lat, lng, targetDate, daysFromNow)
+            await runAsyncTask(
+                async () => {
+                    // 🆕 P6: 嘗試使用 SDK (FlatBuffers) - 節省 70% 流量
+                    if (mode === 'forecast' || mode === 'live') {
+                        const sdkResult = await fetchWeatherWithSDK(lat, lng, targetDate, daysFromNow)
 
-                    // 🛡️ P8: Race Check
+                        // 🛡️ P8: Race Check
+                        if (activeReqRef.current !== currentReqId) {
+                            debugLog('🛡️ Race Condition Prevented (SDK): Stale response ignored')
+                            return
+                        }
+
+                        if (sdkResult) {
+                            setWeatherData(sdkResult.forecast)
+                            setWeatherMode(sdkResult.mode)
+                            if (sdkResult.confidenceScore !== undefined) setWeatherConfidence(sdkResult.confidenceScore)
+                            if (sdkResult.elevation !== undefined) {
+                                setElevation(sdkResult.elevation)
+                                if (typeof localStorage !== 'undefined') {
+                                    localStorage.setItem(`elev_${lat.toFixed(3)}_${lng.toFixed(3)}`, sdkResult.elevation.toString())
+                                }
+                            }
+
+                            weatherStore.setWeatherData(lat, lng, targetDate || 'today', sdkResult)
+                            debugLog(`💾 Weather Neural-Store STORE (SDK): ${cacheKey}`)
+                            return  // SDK 成功，直接返回
+                        }
+                    }
+
+                    // JSON Fallback (SDK 失敗或不支援的模式)
+                    // 🆕 P2: User-Agent Header (避免商業偵測)
+                    const headers: HeadersInit = {
+                        'User-Agent': 'RyanTravelApp/3.0 (Non-commercial travel planning tool)'
+                    }
+
+                    let apiUrl: string
+
+                    if (!targetDate || daysFromNow < -5 || daysFromNow > 45) {
+                        // 無日期或超出範圍：用今天天氣或去年同期
+                        if (targetDate && (daysFromNow < -5 || daysFromNow > 45)) {
+                            // 🆕 使用去年同期 (Archive API)
+                            const lastYear = new Date(targetDate)
+                            lastYear.setFullYear(lastYear.getFullYear() - 1)
+                            const archiveDate = lastYear.toISOString().split('T')[0]
+                            apiUrl = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lng}&hourly=temperature_2m,weather_code&start_date=${archiveDate}&end_date=${archiveDate}&timezone=auto`
+                        } else {
+                            // 即時天氣
+                            apiUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&hourly=temperature_2m,weather_code&timezone=auto&forecast_days=1`
+                        }
+                    } else if (daysFromNow <= 14) {
+                        // 🆕 P1: 1-14 天內使用 Forecast API (🛡️ Fix 400: Limit to 14 days)
+                        apiUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&hourly=temperature_2m,weather_code&start_date=${targetDate}&end_date=${targetDate}&timezone=auto`
+                    } else {
+                        // 🆕 14-45 天使用 Seasonal Forecast API (EC46) (🛡️ Fix 400: Expanded range)
+                        // P12.1: 加入 wind_speed_10m_max 用於體感校正
+                        apiUrl = `https://seasonal-api.open-meteo.com/v1/seasonal?latitude=${lat}&longitude=${lng}&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_sum,wind_speed_10m_max&start_date=${targetDate}&end_date=${targetDate}&timezone=auto`
+                    }
+
+                    debugLog(`🌡️ Weather API Request: ${mode} mode`)
+
+                    const res = await fetch(apiUrl, {
+                        signal: controller.signal,
+                        headers
+                    })
+                    const data = await res.json()
+
+                    // 🛡️ P8: Race Check (Post-fetch)
                     if (activeReqRef.current !== currentReqId) {
-                        debugLog('🛡️ Race Condition Prevented (SDK): Stale response ignored')
+                        debugLog('🛡️ Race Condition Prevented (JSON): Stale response ignored')
                         return
                     }
 
-                    if (sdkResult) {
-                        setWeatherData(sdkResult.forecast)
-                        setWeatherMode(sdkResult.mode)
-                        if (sdkResult.confidenceScore !== undefined) setWeatherConfidence(sdkResult.confidenceScore)
-                        if (sdkResult.elevation !== undefined) {
-                            setElevation(sdkResult.elevation)
-                            if (typeof localStorage !== 'undefined') {
-                                localStorage.setItem(`elev_${lat.toFixed(3)}_${lng.toFixed(3)}`, sdkResult.elevation.toString())
+                    let temps: number[]
+                    let codes: number[]
+                    const forecast: DayWeather[] = []  // 🆕 Phase 10: 提前宣告
+
+                    if (mode === 'seasonal' && data.daily) {
+                        // 🆕 Phase 11: Seasonal 模式 EnsembleMean 優化
+                        const getEnsembleMean = (dailyData: Record<string, number[] | undefined>, prefix: string) => {
+                            const members = Object.keys(dailyData).filter(k => k.startsWith(prefix))
+                            if (members.length === 0) return dailyData[prefix]?.[0]
+                            const values = members.map(m => dailyData[m]?.[0]).filter(v => v !== undefined && v !== null)
+                            if (values.length === 0) return undefined
+                            return values.reduce((a, b) => a + b, 0) / values.length
+                        }
+
+                        const tMin = getEnsembleMean(data.daily, 'temperature_2m_min') ?? 10
+                        const tMax = getEnsembleMean(data.daily, 'temperature_2m_max') ?? 20
+                        const precipSum = getEnsembleMean(data.daily, 'precipitation_sum') ?? 0
+                        const windSpeedMax = getEnsembleMean(data.daily, 'wind_speed_10m_max') ?? 0
+
+                        debugLog(`📊 Seasonal Ensemble Mean (N=${Object.keys(data.daily).filter(k => k.includes('member')).length / 6}): T:${tMin.toFixed(1)}~${tMax.toFixed(1)}, P:${precipSum.toFixed(1)}, W:${windSpeedMax.toFixed(1)}`)
+
+                        let inferredPrecipProb = 20
+                        let precipTrend: 'wet' | 'unstable' | 'dry' = 'dry'
+                        if (precipSum > 5) {
+                            inferredPrecipProb = 80
+                            precipTrend = 'wet'
+                        } else if (precipSum > 1) {
+                            inferredPrecipProb = 50
+                            precipTrend = 'unstable'
+                        }
+
+                        // 🆕 Phase 9: 根據降雨量推測天氣代碼 (Frontend Clustering)
+                        // >5mm: 雨天(63), >1mm: 小雨(51), <=1mm: 多雲(2)
+                        let inferredCode = 2
+                        if (precipSum > 5) inferredCode = 63
+                        else if (precipSum > 1) inferredCode = 51
+                        else if (precipSum <= 1) inferredCode = 1
+
+                        // 🆕 Phase 2: 從 API 獲取日出日落時間 (注意：Seasonal API 不支援，改用固定時段或今日值)
+                        let sunriseHour = 6
+                        let sunsetHour = 18
+
+                        if (data.daily && data.daily.sunrise?.[0] && data.daily.sunset?.[0]) {
+                            // API 回傳 ISO 格式如 "2026-05-18T05:30"
+                            const sunriseTime = new Date(data.daily.sunrise[0])
+                            const sunsetTime = new Date(data.daily.sunset[0])
+                            // 🔒 安全性驗證：確保日期有效
+                            if (!isNaN(sunriseTime.getTime()) && !isNaN(sunsetTime.getTime())) {
+                                sunriseHour = sunriseTime.getHours() + sunriseTime.getMinutes() / 60
+                                sunsetHour = sunsetTime.getHours() + sunsetTime.getMinutes() / 60
+                                debugLog(`🌅 Phase 2: sunrise=${sunriseHour.toFixed(1)}, sunset=${sunsetHour.toFixed(1)}`)
                             }
                         }
 
-                        weatherStore.setWeatherData(lat, lng, targetDate || 'today', sdkResult)
-                        debugLog(`💾 Weather Neural-Store STORE (SDK): ${cacheKey}`)
-                        return  // SDK 成功，直接返回
-                    }
-                }
+                        // 🆕 Phase 3: 從目標日期獲取月份用於季節調節
+                        const targetMonth = targetDate ? new Date(targetDate).getMonth() + 1 : new Date().getMonth() + 1
 
-                // JSON Fallback (SDK 失敗或不支援的模式)
-                // 🆕 P2: User-Agent Header (避免商業偵測)
-                const headers: HeadersInit = {
-                    'User-Agent': 'RyanTravelApp/3.0 (Non-commercial travel planning tool)'
-                }
+                        // 🆕 Phase 10: 儲存海拔
+                        if (data.elevation !== undefined) {
+                            setElevation(data.elevation)
+                            if (typeof localStorage !== 'undefined') {
+                                localStorage.setItem(`elev_${lat.toFixed(3)}_${lng.toFixed(3)}`, data.elevation.toString())
+                            }
+                        }
 
-                let apiUrl: string
+                        // 🆕 Phase 4 + 6 + 9: 使用緯度、海拔、與天氣代碼進行聚類修正
+                        temps = generateHourlyCurve(
+                            Math.round(tMin),
+                            Math.round(tMax),
+                            sunriseHour,
+                            sunsetHour,
+                            targetMonth,
+                            data.elevation,
+                            lat,
+                            inferredCode // 🆕 Phase 9: Weather Code
+                        )
+                        codes = Array(24).fill(inferredCode)  // 季節預報使用推測代碼
 
-                if (!targetDate || daysFromNow < -5 || daysFromNow > 45) {
-                    // 無日期或超出範圍：用今天天氣或去年同期
-                    if (targetDate && (daysFromNow < -5 || daysFromNow > 45)) {
-                        // 🆕 使用去年同期 (Archive API)
-                        const lastYear = new Date(targetDate)
-                        lastYear.setFullYear(lastYear.getFullYear() - 1)
-                        const archiveDate = lastYear.toISOString().split('T')[0]
-                        apiUrl = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lng}&hourly=temperature_2m,weather_code&start_date=${archiveDate}&end_date=${archiveDate}&timezone=auto`
+                        // 🆕 P12.2: 濕度動態區間 (下雨 85-95%, 多雲 65-75%, 晴天 40-60%)
+                        const getDynamicHumidity = () => {
+                            if (precipSum > 5) return 85 + Math.floor(Math.random() * 10)  // 85-95%
+                            if (precipSum > 1) return 65 + Math.floor(Math.random() * 10)  // 65-75%
+                            return 40 + Math.floor(Math.random() * 20)  // 40-60%
+                        }
+
+                        // 🆕 P12.3: 體感溫度校正 (含風速)
+                        const getApparentMod = () => {
+                            let mod = 0
+                            if (precipSum > 1) mod -= 2      // 下雨冷
+                            if (inferredCode <= 1) mod += 2  // 晴天熱
+                            // P12.3: 風速校正
+                            if (windSpeedMax > 20) mod -= 2  // 強風 (>20 km/h)
+                            else if (windSpeedMax > 10) mod -= 1  // 中風 (>10 km/h)
+                            return mod
+                        }
+
+                        // 🆕 Phase 11 + P12: 為 Seasonal 模式構建完整 forecast
+                        for (let i = 0; i <= 23 && i < temps.length; i++) {
+                            forecast.push({
+                                time: `${i}:00`,
+                                temp: Math.round(temps[i]),
+                                code: codes[i] || 0,
+                                precipitation_probability: inferredPrecipProb,
+                                apparent_temperature: Math.round(temps[i]) + getApparentMod(),
+                                humidity: getDynamicHumidity(),
+                                windSpeed: Math.round(windSpeedMax),  // 🆕 P12.1: 儲存風速供 UI 顯示
+                                precipTrend,
+                                isSeasonalEstimate: true
+                            })
+                        }
                     } else {
-                        // 即時天氣
-                        apiUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&hourly=temperature_2m,weather_code&timezone=auto&forecast_days=1`
-                    }
-                } else if (daysFromNow <= 14) {
-                    // 🆕 P1: 1-14 天內使用 Forecast API (🛡️ Fix 400: Limit to 14 days)
-                    apiUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&hourly=temperature_2m,weather_code&start_date=${targetDate}&end_date=${targetDate}&timezone=auto`
-                } else {
-                    // 🆕 14-45 天使用 Seasonal Forecast API (EC46) (🛡️ Fix 400: Expanded range)
-                    // P12.1: 加入 wind_speed_10m_max 用於體感校正
-                    apiUrl = `https://seasonal-api.open-meteo.com/v1/seasonal?latitude=${lat}&longitude=${lng}&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_sum,wind_speed_10m_max&start_date=${targetDate}&end_date=${targetDate}&timezone=auto`
-                }
+                        temps = data.hourly?.temperature_2m || []
+                        codes = data.hourly?.weather_code || []
 
-                debugLog(`🌡️ Weather API Request: ${mode} mode`)
-
-                const res = await fetch(apiUrl, {
-                    signal: controller.signal,
-                    headers
-                })
-                const data = await res.json()
-
-                // 🛡️ P8: Race Check (Post-fetch)
-                if (activeReqRef.current !== currentReqId) {
-                    debugLog('🛡️ Race Condition Prevented (JSON): Stale response ignored')
-                    return
-                }
-
-                let temps: number[]
-                let codes: number[]
-                const forecast: DayWeather[] = []  // 🆕 Phase 10: 提前宣告
-
-                if (mode === 'seasonal' && data.daily) {
-                    // 🆕 Phase 11: Seasonal 模式 EnsembleMean 優化
-                    const getEnsembleMean = (dailyData: Record<string, number[] | undefined>, prefix: string) => {
-                        const members = Object.keys(dailyData).filter(k => k.startsWith(prefix))
-                        if (members.length === 0) return dailyData[prefix]?.[0]
-                        const values = members.map(m => dailyData[m]?.[0]).filter(v => v !== undefined && v !== null)
-                        if (values.length === 0) return undefined
-                        return values.reduce((a, b) => a + b, 0) / values.length
-                    }
-
-                    const tMin = getEnsembleMean(data.daily, 'temperature_2m_min') ?? 10
-                    const tMax = getEnsembleMean(data.daily, 'temperature_2m_max') ?? 20
-                    const precipSum = getEnsembleMean(data.daily, 'precipitation_sum') ?? 0
-                    const windSpeedMax = getEnsembleMean(data.daily, 'wind_speed_10m_max') ?? 0
-
-                    debugLog(`📊 Seasonal Ensemble Mean (N=${Object.keys(data.daily).filter(k => k.includes('member')).length / 6}): T:${tMin.toFixed(1)}~${tMax.toFixed(1)}, P:${precipSum.toFixed(1)}, W:${windSpeedMax.toFixed(1)}`)
-
-                    let inferredPrecipProb = 20
-                    let precipTrend: 'wet' | 'unstable' | 'dry' = 'dry'
-                    if (precipSum > 5) {
-                        inferredPrecipProb = 80
-                        precipTrend = 'wet'
-                    } else if (precipSum > 1) {
-                        inferredPrecipProb = 50
-                        precipTrend = 'unstable'
-                    }
-
-                    // 🆕 Phase 9: 根據降雨量推測天氣代碼 (Frontend Clustering)
-                    // >5mm: 雨天(63), >1mm: 小雨(51), <=1mm: 多雲(2)
-                    let inferredCode = 2
-                    if (precipSum > 5) inferredCode = 63
-                    else if (precipSum > 1) inferredCode = 51
-                    else if (precipSum <= 1) inferredCode = 1
-
-                    // 🆕 Phase 2: 從 API 獲取日出日落時間 (注意：Seasonal API 不支援，改用固定時段或今日值)
-                    let sunriseHour = 6
-                    let sunsetHour = 18
-
-                    if (data.daily && data.daily.sunrise?.[0] && data.daily.sunset?.[0]) {
-                        // API 回傳 ISO 格式如 "2026-05-18T05:30"
-                        const sunriseTime = new Date(data.daily.sunrise[0])
-                        const sunsetTime = new Date(data.daily.sunset[0])
-                        // 🔒 安全性驗證：確保日期有效
-                        if (!isNaN(sunriseTime.getTime()) && !isNaN(sunsetTime.getTime())) {
-                            sunriseHour = sunriseTime.getHours() + sunriseTime.getMinutes() / 60
-                            sunsetHour = sunsetTime.getHours() + sunsetTime.getMinutes() / 60
-                            debugLog(`🌅 Phase 2: sunrise=${sunriseHour.toFixed(1)}, sunset=${sunsetHour.toFixed(1)}`)
+                        // Fallback JSON 模式 (手動構建)
+                        for (let i = 0; i <= 23 && i < temps.length; i++) {
+                            forecast.push({
+                                time: `${i}:00`,
+                                temp: Math.round(temps[i]),
+                                code: codes[i] || 0
+                                // JSON 模式沒有其他數據
+                            })
+                        }
+                        if (data.elevation !== undefined) {
+                            setElevation(data.elevation)
+                            if (typeof localStorage !== 'undefined') {
+                                localStorage.setItem(`elev_${lat.toFixed(3)}_${lng.toFixed(3)}`, data.elevation.toString())
+                            }
                         }
                     }
 
-                    // 🆕 Phase 3: 從目標日期獲取月份用於季節調節
-                    const targetMonth = targetDate ? new Date(targetDate).getMonth() + 1 : new Date().getMonth() + 1
+                    // P6 SDK 模式: 直接使用 SDK 回傳的完整資料 (已在上方處理)
+                    // 此處的 forecast 已由上方填充
 
-                    // 🆕 Phase 10: 儲存海拔
-                    if (data.elevation !== undefined) {
-                        setElevation(data.elevation)
-                        if (typeof localStorage !== 'undefined') {
-                            localStorage.setItem(`elev_${lat.toFixed(3)}_${lng.toFixed(3)}`, data.elevation.toString())
-                        }
-                    }
+                    setWeatherData(forecast)
+                    setWeatherMode(mode)  // 🆕 P3: 更新天氣模式
 
-                    // 🆕 Phase 4 + 6 + 9: 使用緯度、海拔、與天氣代碼進行聚類修正
-                    temps = generateHourlyCurve(
-                        Math.round(tMin),
-                        Math.round(tMax),
-                        sunriseHour,
-                        sunsetHour,
-                        targetMonth,
-                        data.elevation,
-                        lat,
-                        inferredCode // 🆕 Phase 9: Weather Code
-                    )
-                    codes = Array(24).fill(inferredCode)  // 季節預報使用推測代碼
-
-                    // 🆕 P12.2: 濕度動態區間 (下雨 85-95%, 多雲 65-75%, 晴天 40-60%)
-                    const getDynamicHumidity = () => {
-                        if (precipSum > 5) return 85 + Math.floor(Math.random() * 10)  // 85-95%
-                        if (precipSum > 1) return 65 + Math.floor(Math.random() * 10)  // 65-75%
-                        return 40 + Math.floor(Math.random() * 20)  // 40-60%
-                    }
-
-                    // 🆕 P12.3: 體感溫度校正 (含風速)
-                    const getApparentMod = () => {
-                        let mod = 0
-                        if (precipSum > 1) mod -= 2      // 下雨冷
-                        if (inferredCode <= 1) mod += 2  // 晴天熱
-                        // P12.3: 風速校正
-                        if (windSpeedMax > 20) mod -= 2  // 強風 (>20 km/h)
-                        else if (windSpeedMax > 10) mod -= 1  // 中風 (>10 km/h)
-                        return mod
-                    }
-
-                    // 🆕 Phase 11 + P12: 為 Seasonal 模式構建完整 forecast
-                    for (let i = 0; i <= 23 && i < temps.length; i++) {
-                        forecast.push({
-                            time: `${i}:00`,
-                            temp: Math.round(temps[i]),
-                            code: codes[i] || 0,
-                            precipitation_probability: inferredPrecipProb,
-                            apparent_temperature: Math.round(temps[i]) + getApparentMod(),
-                            humidity: getDynamicHumidity(),
-                            windSpeed: Math.round(windSpeedMax),  // 🆕 P12.1: 儲存風速供 UI 顯示
-                            precipTrend,
-                            isSeasonalEstimate: true
-                        })
-                    }
-                } else {
-                    temps = data.hourly?.temperature_2m || []
-                    codes = data.hourly?.weather_code || []
-
-                    // Fallback JSON 模式 (手動構建)
-                    for (let i = 0; i <= 23 && i < temps.length; i++) {
-                        forecast.push({
-                            time: `${i}:00`,
-                            temp: Math.round(temps[i]),
-                            code: codes[i] || 0
-                            // JSON 模式沒有其他數據
-                        })
-                    }
-                    if (data.elevation !== undefined) {
-                        setElevation(data.elevation)
-                        if (typeof localStorage !== 'undefined') {
-                            localStorage.setItem(`elev_${lat.toFixed(3)}_${lng.toFixed(3)}`, data.elevation.toString())
-                        }
+                    debugLog(`💾 Weather Cache STORE: ${cacheKey}`)
+                },
+                (e) => {
+                    // 忽略 AbortError（正常的取消操作）
+                    if ((e as Error).name !== 'AbortError') {
+                        console.error("Weather error", e)
                     }
                 }
-
-                // P6 SDK 模式: 直接使用 SDK 回傳的完整資料 (已在上方處理)
-                // 此處的 forecast 已由上方填充
-
-                setWeatherData(forecast)
-                setWeatherMode(mode)  // 🆕 P3: 更新天氣模式
-
-                debugLog(`💾 Weather Cache STORE: ${cacheKey}`)
-            } catch (e) {
-                // 忽略 AbortError（正常的取消操作）
-                if ((e as Error).name !== 'AbortError') {
-                    console.error("Weather error", e)
-                }
-            }
+            )
         }
         fetchWeather()
 
@@ -1226,13 +1250,16 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                 // 2026: 延遲執行以避免阻塞主執行緒
                 await new Promise(r => setTimeout(r, 200))
 
-                try {
-                    const result = await fetchWeatherWithSDK(dayLat, dayLng, dateStr, daysFromNow)
-                    // 🆕 Phase 25: 檢查隔離 Ref，確保預熱請求的過時結果不會干擾當前視圖
-                    if (result && prewarmerReqRef.current === currentReqId) {
-                        weatherStore.setWeatherData(dayLat, dayLng, dateStr, result)
-                    }
-                } catch { /* ignore */ }
+                await runAsyncTask(
+                    async () => {
+                        const result = await fetchWeatherWithSDK(dayLat, dayLng, dateStr, daysFromNow)
+                        // 🆕 Phase 25: 檢查隔離 Ref，確保預熱請求的過時結果不會干擾當前視圖
+                        if (result && prewarmerReqRef.current === currentReqId) {
+                            weatherStore.setWeatherData(dayLat, dayLng, dateStr, result)
+                        }
+                    },
+                    () => { /* ignore */ }
+                )
             }
 
             if (typeof sessionStorage !== 'undefined') {
@@ -1248,23 +1275,27 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             controller.abort()
             clearTimeout(prefetchTimer)
         }
-    }, [day, dailyLocs, currentTrip, activeTripId, weatherStore, t])
+    }, [day, dailyLocs, currentTrip, activeTripId, weatherStore, weatherLocationResolution])
 
     const handleLeaveTrip = async (tripId: string) => {
         if (leavingTripId) return // Prevent concurrent actions
         if (!confirm(t('iv_leave_confirm'))) return
 
         setLeavingTripId(tripId)
-        try {
-            await tripsApi.leave(tripId, userId || "")
-            toast.success(t('iv_left_trip'))
-            reloadTrips() // 刷新列表，行程會立即消失
-        } catch (e) {
-            console.error(e)
-            toast.error(t('iv_leave_failed'))
-        } finally {
-            setLeavingTripId(null)
-        }
+        await runAsyncTask(
+            async () => {
+                await tripsApi.leave(tripId, userId || "")
+                toast.success(t('iv_left_trip'))
+                reloadTrips() // 刷新列表，行程會立即消失
+            },
+            (e) => {
+                console.error(e)
+                toast.error(t('iv_leave_failed'))
+            },
+            () => {
+                setLeavingTripId(null)
+            }
+        )
     }
 
     const handleDeleteTrip = async (tripId: string) => {
@@ -1277,28 +1308,32 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
         haptic.tap()
 
         setIsDeleting(true)
-        try {
-            // 🔒 Standardized: Use tripsApi.delete with userId
-            await tripsApi.delete(deletingTripId, userId || undefined)
+        await runAsyncTask(
+            async () => {
+                // 🔒 Standardized: Use tripsApi.delete with userId
+                await tripsApi.delete(deletingTripId, userId || undefined)
 
-            haptic.success()
-            toast.success(t('iv_trip_deleted'))
+                haptic.success()
+                toast.success(t('iv_trip_deleted'))
 
-            // If we're deleting the active trip, clear selection
-            if (activeTripId === deletingTripId) {
-                setActiveTripId(null)
+                // If we're deleting the active trip, clear selection
+                if (activeTripId === deletingTripId) {
+                    setActiveTripId(null)
+                }
+
+                // Refresh the trips list
+                reloadTrips()
+                setDeletingTripId(null)
+            },
+            (error) => {
+                console.error(error)
+                haptic.error()
+                toast.error(t('iv_delete_failed'))
+            },
+            () => {
+                setIsDeleting(false)
             }
-
-            // Refresh the trips list
-            reloadTrips()
-            setDeletingTripId(null)
-        } catch (error) {
-            console.error(error)
-            haptic.error()
-            toast.error(t('iv_delete_failed'))
-        } finally {
-            setIsDeleting(false)
-        }
+        )
     }
 
 
@@ -1331,101 +1366,114 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
         if (!editItem?.isManualCoords && editItem?.place && (finalLat === null || finalLng === null)) {
             const controller = new AbortController()
             const timeoutId = setTimeout(() => controller.abort(), 3500)
-            try {
-                const saveBias = calculateBiasLocation(day)
-                const data = await geocodeApi.search({
-                    query: editItem.place,
-                    limit: 1,
-                    tripTitle: currentTrip?.title,
-                    lat: saveBias?.lat,
-                    lng: saveBias?.lng,
-                    locale: lang,
-                    signal: controller.signal
-                })
-                if (data.results && data.results.length > 0) {
-                    finalLat = data.results[0].lat
-                    finalLng = data.results[0].lng
+            const resolvedCoords = await runAsyncResult<{ lat: number | string | null; lng: number | string | null } | null>(
+                async () => {
+                    const saveBias = calculateBiasLocation(day)
+                    const data = await geocodeApi.search({
+                        query: editItem.place,
+                        limit: 1,
+                        tripTitle: currentTrip?.title,
+                        lat: saveBias?.lat,
+                        lng: saveBias?.lng,
+                        locale: lang,
+                        signal: controller.signal
+                    })
+                    if (data.results && data.results.length > 0) {
+                        return { lat: data.results[0].lat, lng: data.results[0].lng }
+                    }
+                    return null
+                },
+                null,
+                (e) => {
+                    console.warn("⚠️ Geocoding during save failed:", e)
+                },
+                () => {
+                    clearTimeout(timeoutId)
                 }
-            } catch (e) {
-                console.warn("⚠️ Geocoding during save failed:", e)
-            } finally {
-                clearTimeout(timeoutId)
+            )
+            if (resolvedCoords) {
+                finalLat = resolvedCoords.lat
+                finalLng = resolvedCoords.lng
             }
         }
 
-        try {
-            const activityData = {
-                trip_id: currentTrip?.id || "",
-                day: day,
-                time: editItem?.time || "10:00",
-                place: editItem?.place || "",
-                address: editItem?.address, // <=== 🌟 加入這行關鍵的通訊血脈
-                desc: editItem?.desc,
-                category: editItem?.category,
-                lat: (finalLat !== null && finalLat !== "" && !isNaN(parseFloat(String(finalLat)))) ? parseFloat(String(finalLat)) : (finalLat === null || finalLat === "" ? null : undefined),
-                lng: (finalLng !== null && finalLng !== "" && !isNaN(parseFloat(String(finalLng)))) ? parseFloat(String(finalLng)) : (finalLng === null || finalLng === "" ? null : undefined),
-                image_url: editItem?.image_url,
-                image_urls: editItem?.image_urls,
-                tags: editItem?.tags,
-                memo: editItem?.memo,
-                sub_items: editItem?.sub_items,
-                link_url: editItem?.link_url,
-                website_link: editItem?.website_link,
-                preview_metadata: editItem?.preview_metadata,
-                reservation_code: editItem?.reservation_code,
-                cost: editItem?.cost,
-                hide_navigation: editItem?.hide_navigation,
-                is_private: editItem?.is_private,
-                is_highlight: editItem?.is_highlight
-            }
+        await runAsyncTask(
+            async () => {
+                const activityData = {
+                    trip_id: currentTrip?.id || "",
+                    day: day,
+                    time: editItem?.time || "10:00",
+                    place: editItem?.place || "",
+                    address: editItem?.address, // <=== 🌟 加入這行關鍵的通訊血脈
+                    desc: editItem?.desc,
+                    category: editItem?.category,
+                    lat: (finalLat !== null && finalLat !== "" && !isNaN(parseFloat(String(finalLat)))) ? parseFloat(String(finalLat)) : (finalLat === null || finalLat === "" ? null : undefined),
+                    lng: (finalLng !== null && finalLng !== "" && !isNaN(parseFloat(String(finalLng)))) ? parseFloat(String(finalLng)) : (finalLng === null || finalLng === "" ? null : undefined),
+                    image_url: editItem?.image_url,
+                    image_urls: editItem?.image_urls,
+                    tags: editItem?.tags,
+                    memo: editItem?.memo,
+                    sub_items: editItem?.sub_items,
+                    link_url: editItem?.link_url,
+                    website_link: editItem?.website_link,
+                    preview_metadata: editItem?.preview_metadata,
+                    reservation_code: editItem?.reservation_code,
+                    cost: editItem?.cost,
+                    hide_navigation: editItem?.hide_navigation,
+                    is_private: editItem?.is_private,
+                    is_highlight: editItem?.is_highlight
+                }
 
-            if (isAddMode) {
-                if (!currentTrip || !editItem) {
-                    toast.error(t('iv_missing_params'))
-                    return
+                if (isAddMode) {
+                    if (!currentTrip || !editItem) {
+                        toast.error(t('iv_missing_params'))
+                        return
+                    }
+                    const hasManualValidCoords = Boolean(
+                        editItem.isManualCoords &&
+                        typeof activityData.lat === "number" &&
+                        typeof activityData.lng === "number" &&
+                        Number.isFinite(activityData.lat) &&
+                        Number.isFinite(activityData.lng) &&
+                        !(activityData.lat === 0 && activityData.lng === 0)
+                    )
+                    // 🔒 Fix: Pass user_id for auth header & preserve_coords for manual coordinates
+                    await itemsApi.create({
+                        ...activityData,
+                        trip_id: currentTrip.id,
+                        user_id: userId || "",
+                        preserve_coords: hasManualValidCoords,
+                    })
+                } else {
+                    if (!editItem || !editItem.id) {
+                        console.error("❌ Edit failed: Missing ID", editItem)
+                        toast.error(t('iv_missing_id'))
+                        return
+                    }
+                    // 🔒 Fix: Pass userId as 3rd argument for auth header
+                    await itemsApi.update(editItem.id, activityData, userId || "")
                 }
-                const hasManualValidCoords = Boolean(
-                    editItem.isManualCoords &&
-                    typeof activityData.lat === "number" &&
-                    typeof activityData.lng === "number" &&
-                    Number.isFinite(activityData.lat) &&
-                    Number.isFinite(activityData.lng) &&
-                    !(activityData.lat === 0 && activityData.lng === 0)
-                )
-                // 🔒 Fix: Pass user_id for auth header & preserve_coords for manual coordinates
-                await itemsApi.create({
-                    ...activityData,
-                    trip_id: currentTrip.id,
-                    user_id: userId || "",
-                    preserve_coords: hasManualValidCoords,
-                })
-            } else {
-                if (!editItem || !editItem.id) {
-                    console.error("❌ Edit failed: Missing ID", editItem)
-                    toast.error(t('iv_missing_id'))
-                    return
+                if (currentTrip?.id) {
+                    void broadcastTripEvent(currentTrip.id, "item:mutate", {
+                        id: editItem?.id,
+                        action: isAddMode ? "create" : "update"
+                    })
                 }
-                // 🔒 Fix: Pass userId as 3rd argument for auth header
-                await itemsApi.update(editItem.id, activityData, userId || "")
+                haptic.success()
+                toast.success(t('iv_saved'))
+                setIsEditOpen(false)
+                await reloadTripDetail()
+            },
+            (e) => {
+                console.error("🔥 Save activity error:", e)
+                haptic.error()
+                // 🆕 顯示更具體的錯誤
+                toast.error(e instanceof Error ? `${t('iv_save_failed_prefix')}${e.message}` : t('iv_save_failed'))
+            },
+            () => {
+                setIsSavingActivity(false)
             }
-            if (currentTrip?.id) {
-                void broadcastTripEvent(currentTrip.id, "item:mutate", {
-                    id: editItem?.id,
-                    action: isAddMode ? "create" : "update"
-                })
-            }
-            haptic.success()
-            toast.success(t('iv_saved'))
-            setIsEditOpen(false)
-            await reloadTripDetail()
-        } catch (e) {
-            console.error("🔥 Save activity error:", e)
-            haptic.error()
-            // 🆕 顯示更具體的錯誤
-            toast.error(e instanceof Error ? `${t('iv_save_failed_prefix')}${e.message}` : t('iv_save_failed'))
-        } finally {
-            setIsSavingActivity(false)
-        }
+        )
     }
 
     const handleUpdateActivity = useCallback(async (id: string, updates: Partial<Activity>, skipRevalidation?: boolean): Promise<boolean> => {
@@ -1444,25 +1492,28 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             saveTripSnapshot(currentTrip.id, optimisticData)
         }
 
-        try {
-            await itemsApi.update(id, updates, userId || "")
-            // Finish by revalidating with server data (triggers useTripDetail.onSuccess -> saveTripSnapshot)
-            if (!skipRevalidation) {
-                if (currentTrip?.id) {
-                    void broadcastTripEvent(currentTrip.id, "item:mutate", { id, action: "update" })
+        return runAsyncResult<boolean>(
+            async () => {
+                await itemsApi.update(id, updates, userId || "")
+                // Finish by revalidating with server data (triggers useTripDetail.onSuccess -> saveTripSnapshot)
+                if (!skipRevalidation) {
+                    if (currentTrip?.id) {
+                        void broadcastTripEvent(currentTrip.id, "item:mutate", { id, action: "update" })
+                    }
+                    await reloadTripDetail()
                 }
-                await reloadTripDetail()
+                return true
+            },
+            false,
+            async (e) => {
+                console.error("🔥 handleUpdateActivity error:", e)
+                toast.error(e instanceof Error ? `${t('iv_update_failed_prefix')}${e.message}` : t('iv_update_failed_short'))
+                // 🛡️ Rollback to last known good state from server and heal L0 snapshot via onSuccess
+                if (!skipRevalidation) {
+                    await reloadTripDetail()
+                }
             }
-            return true
-        } catch (e) {
-            console.error("🔥 handleUpdateActivity error:", e)
-            toast.error(e instanceof Error ? `${t('iv_update_failed_prefix')}${e.message}` : t('iv_update_failed_short'))
-            // 🛡️ Rollback to last known good state from server and heal L0 snapshot via onSuccess
-            if (!skipRevalidation) {
-                await reloadTripDetail()
-            }
-            return false
-        }
+        )
     }, [currentTrip, reloadTripDetail, userId, t])
 
 
@@ -1489,7 +1540,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
         }, false)
 
         // 2. 排入 5 秒延遲刪除隊列
-        undoManagerRef.current?.scheduleDelete(id, targetActivity)
+        getUndoManager().scheduleDelete(id, targetActivity)
 
         // 3. 彈出 Sonner Toast 附帶「復原 (Undo)」按鈕
         const itemName = targetActivity.place || targetActivity.place_name || (zh ? "行程" : "Activity")
@@ -1498,7 +1549,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             action: {
                 label: zh ? "復原" : "Undo",
                 onClick: () => {
-                    const restored = undoManagerRef.current?.undoDelete(id)
+                    const restored = getUndoManager().undoDelete(id)
                     if (restored) {
                         haptic.success()
                         const targetDayNum = restored.day_number || day
@@ -1530,7 +1581,7 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                 }
             }
         })
-    }, [zh, currentTrip, reloadTripDetail, haptic, day])
+    }, [zh, currentTrip, reloadTripDetail, haptic, day, getUndoManager])
 
     // ⚡ Memoized Handlers for SortableTimelineCard (Fixed: Stable References)
     const handleEditActivity = useCallback((item: Activity) => {
@@ -1578,23 +1629,26 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
         if (!confirm(t('iv_delete_day_confirm', { day: String(dayNum) }))) return
         haptic.tap()
 
-        try {
-            // 1. 先發送 API 請求
-            // 🔒 Standardized: Use tripsApi.deleteDay with userId
-            await tripsApi.deleteDay(currentTrip.id, dayNum, userId || "")
-            void broadcastTripEvent(currentTrip.id, "item:mutate", { action: "delete_day", dayNumber: dayNum })
+        await runAsyncTask(
+            async () => {
+                // 1. 先發送 API 請求
+                // 🔒 Standardized: Use tripsApi.deleteDay with userId
+                await tripsApi.deleteDay(currentTrip.id, dayNum, userId || "")
+                void broadcastTripEvent(currentTrip.id, "item:mutate", { action: "delete_day", dayNumber: dayNum })
 
-            haptic.success()
-            toast.success(t('iv_day_deleted'))
+                haptic.success()
+                toast.success(t('iv_day_deleted'))
 
-            // 2. 調整當前選擇的日期
-            if (day === dayNum && day > 1) setDay(day - 1)
+                // 2. 調整當前選擇的日期
+                if (day === dayNum && day > 1) setDay(day - 1)
 
-            // 3. 刷新資料
-            reloadTripDetail()
-        } catch {
-            toast.error(t('iv_delete_failed'))
-        }
+                // 3. 刷新資料
+                reloadTripDetail()
+            },
+            () => {
+                toast.error(t('iv_delete_failed'))
+            }
+        )
     }
 
     // 🧠 Add Day Loading State
@@ -1642,29 +1696,33 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
             setDay(newDaysCount)
         }
 
-        try {
-            await tripsApi.updateDates(currentTrip.id, {
-                start_date: startDate,
-                end_date: endDate,
-                on_shorten: onShorten
-            }, userId || "")
-            void broadcastTripEvent(currentTrip.id, "item:mutate", { action: "update_dates" })
+        await runAsyncTask(
+            async () => {
+                await tripsApi.updateDates(currentTrip.id, {
+                    start_date: startDate,
+                    end_date: endDate,
+                    on_shorten: onShorten
+                }, userId || "")
+                void broadcastTripEvent(currentTrip.id, "item:mutate", { action: "update_dates" })
 
-            setWeatherData([])
-            await reloadTrips()       // 全域 TripContext 同步
-            await reloadTripDetail()  // 背景核實最新權威資料
-            toast.success(t('cal_updated_success') || "行程日期已成功更新！")
-        } catch (e) {
-            console.error("🔥 Failed to update trip dates:", e)
-            // 🔄 失敗硬核回滾
-            await reloadTripDetail(backupTrip, false)
-            saveTripSnapshot(currentTrip.id, backupTrip)
-            toast.error(t('iv_update_failed_short') || "更新日期失敗，已恢復原行程")
-        } finally {
-            setIsUpdatingDates(false)
-            setIsDatePickerOpen(false)
-            setPendingShortenDates(null)
-        }
+                setWeatherData([])
+                await reloadTrips()       // 全域 TripContext 同步
+                await reloadTripDetail()  // 背景核實最新權威資料
+                toast.success(t('cal_updated_success') || "行程日期已成功更新！")
+            },
+            async (e) => {
+                console.error("🔥 Failed to update trip dates:", e)
+                // 🔄 失敗硬核回滾
+                await reloadTripDetail(backupTrip, false)
+                saveTripSnapshot(currentTrip.id, backupTrip)
+                toast.error(t('iv_update_failed_short') || "更新日期失敗，已恢復原行程")
+            },
+            () => {
+                setIsUpdatingDates(false)
+                setIsDatePickerOpen(false)
+                setPendingShortenDates(null)
+            }
+        )
     }
 
     const handleDateRangeChange = async (newStartDate: string, newEndDate: string) => {
@@ -1861,25 +1919,28 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                 dailyLocs={dailyLocs}
                 setDailyLocs={async (newLocs) => {
                     if (!activeTripId) return
-                    try {
-                        const targetLoc = newLocs[day]
-                        if (!targetLoc) return
+                    await runAsyncTask(
+                        async () => {
+                            const targetLoc = newLocs[day]
+                            if (!targetLoc) return
 
-                        // 🧠 Persistence: Immediately sync to backend
-                        await tripsApi.updateLocation(activeTripId, {
-                            day,
-                            name: targetLoc.name,
-                            lat: targetLoc.lat,
-                            lng: targetLoc.lng
-                        }, userId || "")
+                            // 🧠 Persistence: Immediately sync to backend
+                            await tripsApi.updateLocation(activeTripId, {
+                                day,
+                                name: targetLoc.name,
+                                lat: targetLoc.lat,
+                                lng: targetLoc.lng
+                            }, userId || "")
 
-                        setDailyLocs(newLocs)
-                        setDailyLocsTripId(activeTripId)
-                        await reloadTripDetail()
-                    } catch (e) {
-                        console.error("🔥 Location sync failed:", e)
-                        toast.error(t('iv_location_failed'))
-                    }
+                            setDailyLocs(newLocs)
+                            setDailyLocsTripId(activeTripId)
+                            await reloadTripDetail()
+                        },
+                        (e) => {
+                            console.error("🔥 Location sync failed:", e)
+                            toast.error(t('iv_location_failed'))
+                        }
+                    )
                 }}
                 currentTrip={currentTrip}
                 biasLoc={calculateBiasLocation(day)}
@@ -1999,7 +2060,6 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                                         const capsuleDay = day >= 0 ? day : 1
                                         broadcastTripEvent(activeTripId, "capsule:unveil", {
                                             day_number: capsuleDay,
-                                            author_id: userId,
                                         }).catch(() => {})
                                     }
                                 } else {
@@ -2133,36 +2193,38 @@ export function ItineraryView({ isActive = true }: { isActive?: boolean } = {}) 
                                             saveTripSnapshot(activeTripId, optimisticTrip)
                                         }
 
-                                        try {
-                                            await tripsApi.updateDayData(activeTripId, day, {
-                                                day_checklists: { [day]: items }
-                                            }, userId || "")
-
-                                            const hasDay0Items = (getDayData(currentTrip?.day_checklists, 0)?.length || 0) > 0
-                                            if (day === 1 && hasDay0Items) {
-                                                debugLog("🕵️ Detecting Day 0 items after merge, clearing Day 0...")
-                                                await tripsApi.updateDayData(activeTripId, 0, {
-                                                    day_checklists: { "0": [] }
+                                        return runAsyncResult<boolean>(
+                                            async () => {
+                                                await tripsApi.updateDayData(activeTripId, day, {
+                                                    day_checklists: { [day]: items }
                                                 }, userId || "")
-                                            }
 
-                                            // ⚡ 2. 持久化成功後再廣播已剝離私人項目與原生 UUID 的公開清單
-                                            void broadcastTripEvent(activeTripId, "checklist:update", {
-                                                dayIndex: day,
-                                                items: stripPrivateForBroadcast(items)
-                                            })
+                                                const hasDay0Items = (getDayData(currentTrip?.day_checklists, 0)?.length || 0) > 0
+                                                if (day === 1 && hasDay0Items) {
+                                                    debugLog("🕵️ Detecting Day 0 items after merge, clearing Day 0...")
+                                                    await tripsApi.updateDayData(activeTripId, 0, {
+                                                        day_checklists: { "0": [] }
+                                                    }, userId || "")
+                                                }
 
-                                            return true
-                                        } catch (e) {
-                                            console.error("Failed to update checklist:", e)
-                                            // 錯誤 Toast 統一由子元件顯示精準語境提示，杜絕 HTTP 500 雙重彈窗
-                                            if (currentTrip) {
-                                                reloadTripDetail(currentTrip, false)
-                                                saveTripSnapshot(activeTripId, currentTrip)
+                                                // ⚡ 2. 持久化成功後再發送純門鈴協同訊號（True Opaque Realtime Signal，零明文清單上線）
+                                                void broadcastTripEvent(activeTripId, "checklist:update", {
+                                                    dayIndex: day,
+                                                })
+
+                                                return true
+                                            },
+                                            false,
+                                            (e) => {
+                                                console.error("Failed to update checklist:", e)
+                                                // 錯誤 Toast 統一由子元件顯示精準語境提示，杜絕 HTTP 500 雙重彈窗
+                                                if (currentTrip) {
+                                                    reloadTripDetail(currentTrip, false)
+                                                    saveTripSnapshot(activeTripId, currentTrip)
+                                                }
+                                                reloadTripDetail()
                                             }
-                                            reloadTripDetail()
-                                            return false
-                                        }
+                                        )
                                     }}
                                 />
                             )}

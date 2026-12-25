@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { useHaptic } from "@/lib/hooks"
 import { toast } from "sonner"
 import { ChecklistItem } from "@/lib/itinerary-types"
-import { mergeIncomingWithLocalPrivate } from "@/lib/hooks/useTripRealtime"
+import { runAsyncTask } from "@/lib/async-utils"
 import { useLanguage } from "@/lib/LanguageContext"
 import { cn } from "@/lib/utils"
 import { buildContextualPlatformUrl, type TripContext } from "@/lib/affiliate-config"
@@ -74,7 +74,7 @@ function generateId(): string {
 
 export default function EditableDailyChecklist({
     tripId: _tripId,  // eslint-disable-line @typescript-eslint/no-unused-vars
-    day,
+    day: _day,  // eslint-disable-line @typescript-eslint/no-unused-vars
     items,
     onUpdate,
     readOnly = false,
@@ -91,6 +91,8 @@ export default function EditableDailyChecklist({
     const [newItemText, setNewItemText] = useState("")
     const [newItemPrivate, setNewItemPrivate] = useState(false)
     const [isUpdating, setIsUpdating] = useState(false)
+    const [hasPendingDebounce, setHasPendingDebounce] = useState(false)
+    const [syncedItemsProp, setSyncedItemsProp] = useState<ChecklistItem[] | undefined>(items)
     // 🆕 Per-item processing state for anti-spam
     const [processingItems, setProcessingItems] = useState<Set<string>>(new Set())
     // 🆕 編輯模式狀態
@@ -102,64 +104,48 @@ export default function EditableDailyChecklist({
     const hasPendingDebounceRef = useRef(false)
     const committedItemsRef = useRef<ChecklistItem[]>(items || [])
     const localItemsRef = useRef<ChecklistItem[]>(items || [])
-    const lastSyncedItemsPropRef = useRef<ChecklistItem[] | undefined>(items)
     const latestItemsPropRef = useRef<ChecklistItem[] | undefined>(items)
     // 🛡️ Synchronous single-frame lock to prevent double-tap duplicate creation
     const actionLockRef = useRef(false)
 
-    // 🆕 Track pending optimistic updates to prevent useEffect from overwriting
+    // 🆕 Track pending optimistic updates to prevent overwriting during in-flight operations
     const pendingUpdatesCount = useRef(0)
 
     const updateLocalItemsState = useCallback((nextItems: ChecklistItem[], markCommitted = false) => {
         localItemsRef.current = nextItems
         if (markCommitted) {
             committedItemsRef.current = nextItems
-            lastSyncedItemsPropRef.current = latestItemsPropRef.current
+            setSyncedItemsProp(latestItemsPropRef.current)
         }
         setLocalItems(nextItems)
     }, [])
 
-    useEffect(() => {
-        latestItemsPropRef.current = items
-    }, [items])
+    // 🛡️ Failure rollback MUST NOT stamp syncedItemsProp, so any fresher SWR prop that arrived
+    //    during the failed mutation automatically heals once locks release.
+    const rollbackLocalItemsState = useCallback((baselineItems: ChecklistItem[]) => {
+        localItemsRef.current = baselineItems
+        committedItemsRef.current = baselineItems
+        setLocalItems(baselineItems)
+    }, [])
 
-    // 🔧 FIX: Sync local items when props update (async data loading)
+    // 🔧 FIX: Sync local items during render when props update (React 19 zero-cascade prop sync)
     // 🛡️ L4 Protection: Skip sync if user is currently adding an item, editing, or mutation in-flight;
     //    only overwrite when the parent `items` prop reference actually changed (prevents wiping locally committed quick-add items on cancel).
-    useEffect(() => {
-        if (pendingUpdatesCount.current > 0 || hasPendingDebounceRef.current || isAdding || isEditing) return
-        if (items === lastSyncedItemsPropRef.current) return
-        lastSyncedItemsPropRef.current = items
-        updateLocalItemsState(items || [], true)
-    }, [items, isAdding, isEditing, updateLocalItemsState])
+    const canSyncFromProp = !isUpdating && !hasPendingDebounce && !isAdding && !isEditing
+    if (canSyncFromProp && items !== syncedItemsProp) {
+        setSyncedItemsProp(items)
+        setLocalItems(items || [])
+    }
 
-    // ⚡ 即時協同：接收廣播事件，毫秒級反映同伴勾選或修改的清單內容
     useEffect(() => {
-        const handleCollab = (e: Event) => {
-            const detail = (e as CustomEvent).detail
-            if (detail?.event === "checklist:update" && Number(detail?.dayIndex) === Number(day)) {
-                if (
-                    Array.isArray(detail.items) &&
-                    !isEditing &&
-                    !isAdding &&
-                    pendingUpdatesCount.current === 0 &&
-                    !hasPendingDebounceRef.current
-                ) {
-                    const currentOwnerId = resolveOwnerId(userId)
-                    const mergedItems = mergeIncomingWithLocalPrivate(
-                        localItemsRef.current,
-                        detail.items as ChecklistItem[],
-                        currentOwnerId,
-                        false,
-                        true
-                    )
-                    updateLocalItemsState(mergedItems, true)
-                }
-            }
+        latestItemsPropRef.current = items
+        if (canSyncFromProp) {
+            localItemsRef.current = localItems
+            committedItemsRef.current = localItems
         }
-        window.addEventListener("tabiji:collab-event", handleCollab)
-        return () => window.removeEventListener("tabiji:collab-event", handleCollab)
-    }, [day, userId, isEditing, isAdding, updateLocalItemsState])
+    }, [items, localItems, canSyncFromProp])
+
+    // 🛡️ True Opaque Realtime Signal：不直接信任公開廣播明文，遠端變更一律由 useTripRealtime 觸發鑑權 SWR 重拉並經上方 L4 prop 同步鎖安全更新
 
     // 🆕 Cleanup: cancel debounce on unmount or before immediate mutation to prevent zombie write / counter leak
     const cancelPendingDebounce = useCallback(() => {
@@ -169,15 +155,23 @@ export default function EditableDailyChecklist({
         }
         if (hasPendingDebounceRef.current) {
             hasPendingDebounceRef.current = false
+            setHasPendingDebounce(false)
             pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
         }
     }, [])
 
     useEffect(() => {
         return () => {
-            cancelPendingDebounce()
+            if (debounceRef.current) {
+                clearTimeout(debounceRef.current)
+                debounceRef.current = null
+            }
+            if (hasPendingDebounceRef.current) {
+                hasPendingDebounceRef.current = false
+                pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
+            }
         }
-    }, [cancelPendingDebounce])
+    }, [])
 
     // 切換勾選狀態 (with leak-free debounce & committed baseline rollback)
     const toggleItem = useCallback((id: string) => {
@@ -188,6 +182,7 @@ export default function EditableDailyChecklist({
         // 🛡️ Only increment pendingUpdatesCount ONCE per debounce window!
         if (!hasPendingDebounceRef.current) {
             hasPendingDebounceRef.current = true
+            setHasPendingDebounce(true)
             pendingUpdatesCount.current++
         }
 
@@ -202,32 +197,37 @@ export default function EditableDailyChecklist({
             clearTimeout(debounceRef.current)
         }
 
-        debounceRef.current = setTimeout(async () => {
+        debounceRef.current = setTimeout(() => {
             debounceRef.current = null
             const baselineItems = committedItemsRef.current
             const itemsToCommit = localItemsRef.current
             setIsUpdating(true)
-            try {
-                const success = await onUpdate(itemsToCommit)
-                if (!success) {
-                    updateLocalItemsState(baselineItems, true)
+            void runAsyncTask(
+                async () => {
+                    const success = await onUpdate(itemsToCommit)
+                    if (!success) {
+                        rollbackLocalItemsState(baselineItems)
+                        toast.error(zh ? "更新失敗" : "Update failed")
+                    } else {
+                        committedItemsRef.current = itemsToCommit
+                        setSyncedItemsProp(latestItemsPropRef.current)
+                    }
+                },
+                () => {
+                    rollbackLocalItemsState(baselineItems)
                     toast.error(zh ? "更新失敗" : "Update failed")
-                } else {
-                    committedItemsRef.current = itemsToCommit
-                    lastSyncedItemsPropRef.current = latestItemsPropRef.current
+                },
+                () => {
+                    setIsUpdating(false)
+                    if (hasPendingDebounceRef.current) {
+                        hasPendingDebounceRef.current = false
+                        setHasPendingDebounce(false)
+                        pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
+                    }
                 }
-            } catch {
-                updateLocalItemsState(baselineItems, true)
-                toast.error(zh ? "更新失敗" : "Update failed")
-            } finally {
-                setIsUpdating(false)
-                if (hasPendingDebounceRef.current) {
-                    hasPendingDebounceRef.current = false
-                    pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
-                }
-            }
+            )
         }, 500)
-    }, [onUpdate, readOnly, isUpdating, haptic, zh, updateLocalItemsState])
+    }, [onUpdate, readOnly, isUpdating, haptic, zh, updateLocalItemsState, rollbackLocalItemsState])
 
     // 新增項目 (支援表單輸入與個人必備快選晶片一鍵寫入，含同步互斥鎖與錯誤捕捉回滾)
     const addItemWithText = async (
@@ -270,29 +270,33 @@ export default function EditableDailyChecklist({
         // ⚡ 0ms 樂觀更新
         updateLocalItemsState(newItems, false)
 
-        try {
-            const success = await onUpdate(newItems)
-            if (!success) {
-                updateLocalItemsState(rollbackItems, true)
-                toast.error(zh ? "新增失敗" : "Failed to add")
-            } else {
-                committedItemsRef.current = newItems
-                lastSyncedItemsPropRef.current = latestItemsPropRef.current
-                if (options?.resetForm !== false) {
-                    setNewItemText("")
-                    setNewItemPrivate(false)
-                    setIsAdding(false)
+        await runAsyncTask(
+            async () => {
+                const success = await onUpdate(newItems)
+                if (!success) {
+                    rollbackLocalItemsState(rollbackItems)
+                    toast.error(zh ? "新增失敗" : "Failed to add")
+                } else {
+                    committedItemsRef.current = newItems
+                    setSyncedItemsProp(latestItemsPropRef.current)
+                    if (options?.resetForm !== false) {
+                        setNewItemText("")
+                        setNewItemPrivate(false)
+                        setIsAdding(false)
+                    }
+                    toast.success(zh ? "已新增項目" : "Item added")
                 }
-                toast.success(zh ? "已新增項目" : "Item added")
+            },
+            () => {
+                rollbackLocalItemsState(rollbackItems)
+                toast.error(zh ? "新增失敗" : "Failed to add")
+            },
+            () => {
+                setIsUpdating(false)
+                actionLockRef.current = false
+                pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
             }
-        } catch {
-            updateLocalItemsState(rollbackItems, true)
-            toast.error(zh ? "新增失敗" : "Failed to add")
-        } finally {
-            setIsUpdating(false)
-            actionLockRef.current = false
-            pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
-        }
+        )
     }
 
     // 🆕 一鍵批次加入全部尚未新增的個人必備快選（單次原子 onUpdate，自動去重且預設私人）
@@ -321,28 +325,32 @@ export default function EditableDailyChecklist({
         const newItems = [...prevItems, ...batchItems]
         updateLocalItemsState(newItems, false)
 
-        try {
-            const success = await onUpdate(newItems)
-            if (!success) {
-                updateLocalItemsState(rollbackItems, true)
+        await runAsyncTask(
+            async () => {
+                const success = await onUpdate(newItems)
+                if (!success) {
+                    rollbackLocalItemsState(rollbackItems)
+                    toast.error(zh ? "新增失敗" : "Failed to add")
+                } else {
+                    committedItemsRef.current = newItems
+                    setSyncedItemsProp(latestItemsPropRef.current)
+                    toast.success(
+                        zh
+                            ? `已加入 ${batchItems.length} 項個人必備`
+                            : `Added ${batchItems.length} personal essentials`
+                    )
+                }
+            },
+            () => {
+                rollbackLocalItemsState(rollbackItems)
                 toast.error(zh ? "新增失敗" : "Failed to add")
-            } else {
-                committedItemsRef.current = newItems
-                lastSyncedItemsPropRef.current = latestItemsPropRef.current
-                toast.success(
-                    zh
-                        ? `已加入 ${batchItems.length} 項個人必備`
-                        : `Added ${batchItems.length} personal essentials`
-                )
+            },
+            () => {
+                setIsUpdating(false)
+                actionLockRef.current = false
+                pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
             }
-        } catch {
-            updateLocalItemsState(rollbackItems, true)
-            toast.error(zh ? "新增失敗" : "Failed to add")
-        } finally {
-            setIsUpdating(false)
-            actionLockRef.current = false
-            pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
-        }
+        )
     }
 
     const addItem = async () => {
@@ -364,28 +372,32 @@ export default function EditableDailyChecklist({
         updateLocalItemsState(newItems, false)
 
         setIsUpdating(true)
-        try {
-            const success = await onUpdate(newItems)
-            if (!success) {
-                updateLocalItemsState(rollbackItems, true)
+        await runAsyncTask(
+            async () => {
+                const success = await onUpdate(newItems)
+                if (!success) {
+                    rollbackLocalItemsState(rollbackItems)
+                    toast.error(zh ? "刪除失敗" : "Delete failed")
+                } else {
+                    committedItemsRef.current = newItems
+                    setSyncedItemsProp(latestItemsPropRef.current)
+                }
+            },
+            () => {
+                rollbackLocalItemsState(rollbackItems)
                 toast.error(zh ? "刪除失敗" : "Delete failed")
-            } else {
-                committedItemsRef.current = newItems
-                lastSyncedItemsPropRef.current = latestItemsPropRef.current
+            },
+            () => {
+                setIsUpdating(false)
+                actionLockRef.current = false
+                pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
+                setProcessingItems(prev => {
+                    const next = new Set(prev)
+                    next.delete(id)
+                    return next
+                })
             }
-        } catch {
-            updateLocalItemsState(rollbackItems, true)
-            toast.error(zh ? "刪除失敗" : "Delete failed")
-        } finally {
-            setIsUpdating(false)
-            actionLockRef.current = false
-            pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
-            setProcessingItems(prev => {
-                const next = new Set(prev)
-                next.delete(id)
-                return next
-            })
-        }
+        )
     }
 
     // 🆕 Toggle privacy for checklist items
@@ -410,30 +422,34 @@ export default function EditableDailyChecklist({
         updateLocalItemsState(newItems, false)
 
         setIsUpdating(true)
-        try {
-            const success = await onUpdate(newItems)
-            if (!success) {
-                updateLocalItemsState(rollbackItems, true)
+        await runAsyncTask(
+            async () => {
+                const success = await onUpdate(newItems)
+                if (!success) {
+                    rollbackLocalItemsState(rollbackItems)
+                    toast.error(zh ? "更新失敗" : "Update failed")
+                } else {
+                    committedItemsRef.current = newItems
+                    setSyncedItemsProp(latestItemsPropRef.current)
+                    const item = newItems.find(i => i.id === id)
+                    toast.success(item?.is_private ? (zh ? "已設為私人" : "Set to private") : (zh ? "已設為公開" : "Set to public"))
+                }
+            },
+            () => {
+                rollbackLocalItemsState(rollbackItems)
                 toast.error(zh ? "更新失敗" : "Update failed")
-            } else {
-                committedItemsRef.current = newItems
-                lastSyncedItemsPropRef.current = latestItemsPropRef.current
-                const item = newItems.find(i => i.id === id)
-                toast.success(item?.is_private ? (zh ? "已設為私人" : "Set to private") : (zh ? "已設為公開" : "Set to public"))
+            },
+            () => {
+                setIsUpdating(false)
+                actionLockRef.current = false
+                pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
+                setProcessingItems(prev => {
+                    const next = new Set(prev)
+                    next.delete(id)
+                    return next
+                })
             }
-        } catch {
-            updateLocalItemsState(rollbackItems, true)
-            toast.error(zh ? "更新失敗" : "Update failed")
-        } finally {
-            setIsUpdating(false)
-            actionLockRef.current = false
-            pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
-            setProcessingItems(prev => {
-                const next = new Set(prev)
-                next.delete(id)
-                return next
-            })
-        }
+        )
     }
 
     // 🆕 編輯模式
@@ -463,22 +479,26 @@ export default function EditableDailyChecklist({
         actionLockRef.current = true
         setIsUpdating(true)
         pendingUpdatesCount.current++
-        try {
-            if (await onUpdate(normalizedItems)) {
-                updateLocalItemsState(normalizedItems, true)
-                setIsEditing(false)
-                setEditData([])
-                toast.success(zh ? "已儲存修改" : "Changes saved")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate(normalizedItems)) {
+                    updateLocalItemsState(normalizedItems, true)
+                    setIsEditing(false)
+                    setEditData([])
+                    toast.success(zh ? "已儲存修改" : "Changes saved")
+                } else {
+                    toast.error(zh ? "儲存失敗" : "Save failed")
+                }
+            },
+            () => {
                 toast.error(zh ? "儲存失敗" : "Save failed")
+            },
+            () => {
+                setIsUpdating(false)
+                actionLockRef.current = false
+                pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
             }
-        } catch {
-            toast.error(zh ? "儲存失敗" : "Save failed")
-        } finally {
-            setIsUpdating(false)
-            actionLockRef.current = false
-            pendingUpdatesCount.current = Math.max(0, pendingUpdatesCount.current - 1)
-        }
+        )
     }
 
     const handleCancelEdit = useCallback(() => {

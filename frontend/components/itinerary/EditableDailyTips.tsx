@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils"
 import { useLanguage } from "@/lib/LanguageContext"
 import { NoteItem, CostItem, TicketItem } from "@/lib/itinerary-types"
 import { parseCostAmount } from "@/lib/itinerary-metrics"
-import { mergeIncomingWithLocalPrivate } from "@/lib/hooks/useTripRealtime"
+import { runAsyncTask } from "@/lib/async-utils"
 
 interface EditableDailyTipsProps {
     tripId: string
@@ -400,7 +400,7 @@ const DEFAULT_CURRENCY = "TWD"
 
 export default function EditableDailyTips({
     tripId: _tripId,  // eslint-disable-line @typescript-eslint/no-unused-vars
-    day: _day,
+    day: _day,  // eslint-disable-line @typescript-eslint/no-unused-vars
     notes,
     costs,
     tickets,
@@ -414,7 +414,7 @@ export default function EditableDailyTips({
     const { lang } = useLanguage()
     const zh = lang === 'zh'
     const haptic = useHaptic()
-    const effectiveCurrency = (defaultCurrency || DEFAULT_CURRENCY).trim().toUpperCase() || DEFAULT_CURRENCY
+    const effectiveCurrency = String((defaultCurrency || DEFAULT_CURRENCY).trim().toUpperCase() || DEFAULT_CURRENCY)
 
     // Local state (initialized from props, synced via key prop from parent)
     const [localNotes, setLocalNotes] = useState<NoteItem[]>((notes || []).map(normalizeNote))
@@ -455,55 +455,36 @@ export default function EditableDailyTips({
     const [processingCosts, setProcessingCosts] = useState<Set<number>>(new Set())
     const [processingTickets, setProcessingTickets] = useState<Set<number>>(new Set())
 
-    // 🔧 FIX: Sync local state when props update (async data loading)
+    // 🔧 FIX: Sync local state during render when props update (React 19 zero-cascade prop sync)
     // 🛡️ L4 Protection: Skip sync if user is currently adding, editing, or saving an item
+    const latestNotesPropRef = useRef(notes)
+    const latestCostsPropRef = useRef(costs)
+    const latestTicketsPropRef = useRef(tickets)
     useEffect(() => {
-        if (!addingNote && !editingNotes && !savingNotes) {
-            setLocalNotes((notes || []).map(normalizeNote))
-        }
-    }, [notes, addingNote, editingNotes, savingNotes])
+        latestNotesPropRef.current = notes
+        latestCostsPropRef.current = costs
+        latestTicketsPropRef.current = tickets
+    }, [notes, costs, tickets])
 
-    useEffect(() => {
-        if (!addingCost && !editingCosts && !savingCosts && processingCosts.size === 0) {
-            setLocalCosts(costs || [])
-        }
-    }, [costs, addingCost, editingCosts, savingCosts, processingCosts.size])
+    const [prevNotesProp, setPrevNotesProp] = useState(notes)
+    if (notes !== prevNotesProp && !addingNote && !editingNotes && !savingNotes) {
+        setPrevNotesProp(notes)
+        setLocalNotes((notes || []).map(normalizeNote))
+    }
 
-    useEffect(() => {
-        if (!addingTicket && !editingTickets && !savingTickets && processingTickets.size === 0) {
-            setLocalTickets(tickets || [])
-        }
-    }, [tickets, addingTicket, editingTickets, savingTickets, processingTickets.size])
+    const [prevCostsProp, setPrevCostsProp] = useState(costs)
+    if (costs !== prevCostsProp && !addingCost && !editingCosts && !savingCosts && processingCosts.size === 0) {
+        setPrevCostsProp(costs)
+        setLocalCosts(costs || [])
+    }
 
-    // ⚡ 即時協同：接收廣播事件，毫秒級反映同伴新增或修改的內容
-    useEffect(() => {
-        const handleCollab = (e: Event) => {
-            const detail = (e as CustomEvent).detail
-            if (detail?.event === "tip:update" && Number(detail?.dayIndex) === Number(_day)) {
-                const currentOwnerId = resolveOwnerId(userId)
+    const [prevTicketsProp, setPrevTicketsProp] = useState(tickets)
+    if (tickets !== prevTicketsProp && !addingTicket && !editingTickets && !savingTickets && processingTickets.size === 0) {
+        setPrevTicketsProp(tickets)
+        setLocalTickets(tickets || [])
+    }
 
-                if (detail.type === "notes" && !editingNotes && !addingNote && !savingNotes) {
-                    if (Array.isArray(detail.data)) {
-                        setLocalNotes(detail.data.map(normalizeNote))
-                    }
-                } else if (detail.type === "costs" && !editingCosts && !addingCost && !savingCosts && processingCosts.size === 0) {
-                    if (Array.isArray(detail.data)) {
-                        setLocalCosts((prev) =>
-                            mergeIncomingWithLocalPrivate(prev, detail.data as CostItem[], currentOwnerId, false, true)
-                        )
-                    }
-                } else if (detail.type === "tickets" && !editingTickets && !addingTicket && !savingTickets && processingTickets.size === 0) {
-                    if (Array.isArray(detail.data)) {
-                        setLocalTickets((prev) =>
-                            mergeIncomingWithLocalPrivate(prev, detail.data as TicketItem[], currentOwnerId, false, true)
-                        )
-                    }
-                }
-            }
-        }
-        window.addEventListener("tabiji:collab-event", handleCollab)
-        return () => window.removeEventListener("tabiji:collab-event", handleCollab)
-    }, [_day, userId, editingNotes, addingNote, savingNotes, editingCosts, addingCost, savingCosts, processingCosts.size, editingTickets, addingTicket, savingTickets, processingTickets.size])
+    // 🛡️ True Opaque Realtime Signal：不直接信任公開廣播明文，遠端變更一律由 useTripRealtime 觸發鑑權 SWR 重拉並經上方 L4 prop 同步鎖安全更新
 
     // 🆕 Exchange rates for conversion display
     const [exchangeRates, setExchangeRates] = useState<Record<string, number>>({ JPY: 0.22 }) // Default JPY→TWD
@@ -511,24 +492,26 @@ export default function EditableDailyTips({
     // Fetch exchange rates on mount with unmount guard
     useEffect(() => {
         let isCancelled = false
-        const fetchRates = async () => {
-            try {
-                const res = await fetch(
-                    "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/twd.json"
-                )
-                const data = await res.json()
-                if (!isCancelled && data?.twd) {
-                    const rates: Record<string, number> = {}
-                    for (const [cur, rate] of Object.entries(data.twd)) {
-                        if (typeof rate === 'number' && rate > 0) {
-                            rates[cur.toUpperCase()] = 1 / rate // Invert: TWD per unit
+        const fetchRates = () =>
+            runAsyncTask(
+                async () => {
+                    const res = await fetch(
+                        "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/twd.json"
+                    )
+                    const data = await res.json()
+                    if (!isCancelled && data?.twd) {
+                        const rates: Record<string, number> = {}
+                        for (const [cur, rate] of Object.entries(data.twd)) {
+                            if (typeof rate === 'number' && rate > 0) {
+                                rates[cur.toUpperCase()] = 1 / rate // Invert: TWD per unit
+                            }
                         }
+                        setExchangeRates(rates)
                     }
-                    setExchangeRates(rates)
-                }
-            } catch { /* Use default rates */ }
-        }
-        fetchRates()
+                },
+                () => { /* Use default rates */ }
+            )
+        void fetchRates()
         return () => {
             isCancelled = true
         }
@@ -708,20 +691,25 @@ export default function EditableDailyTips({
         setAddingNote(false)
         haptic.tap()
         setSavingNotes(true)
-        try {
-            if (await onUpdate("notes", updated)) {
-                toast.success(zh ? "已新增提醒" : "Reminder added")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("notes", updated)) {
+                    setPrevNotesProp(latestNotesPropRef.current)
+                    toast.success(zh ? "已新增提醒" : "Reminder added")
+                } else {
+                    setLocalNotes(prevNotes)
+                    toast.error(zh ? "新增失敗" : "Failed to add")
+                }
+            },
+            () => {
                 setLocalNotes(prevNotes)
                 toast.error(zh ? "新增失敗" : "Failed to add")
+            },
+            () => {
+                setSavingNotes(false)
+                noteLockRef.current = false
             }
-        } catch {
-            setLocalNotes(prevNotes)
-            toast.error(zh ? "新增失敗" : "Failed to add")
-        } finally {
-            setSavingNotes(false)
-            noteLockRef.current = false
-        }
+        )
     }
 
     const handleRemoveNote = async (idx: number) => {
@@ -732,20 +720,25 @@ export default function EditableDailyTips({
         const updated = localNotes.filter((_, i) => i !== idx)
         setLocalNotes(updated)
         setSavingNotes(true)
-        try {
-            if (await onUpdate("notes", updated)) {
-                toast.success(zh ? "已移除" : "Removed")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("notes", updated)) {
+                    setPrevNotesProp(latestNotesPropRef.current)
+                    toast.success(zh ? "已移除" : "Removed")
+                } else {
+                    setLocalNotes(prevNotes)
+                    toast.error(zh ? "移除失敗" : "Failed to remove")
+                }
+            },
+            () => {
                 setLocalNotes(prevNotes)
                 toast.error(zh ? "移除失敗" : "Failed to remove")
+            },
+            () => {
+                setSavingNotes(false)
+                noteLockRef.current = false
             }
-        } catch {
-            setLocalNotes(prevNotes)
-            toast.error(zh ? "移除失敗" : "Failed to remove")
-        } finally {
-            setSavingNotes(false)
-            noteLockRef.current = false
-        }
+        )
     }
 
     const handleStartEditNotes = () => {
@@ -769,21 +762,26 @@ export default function EditableDailyTips({
         noteLockRef.current = true
         haptic.tap()
         setSavingNotes(true)
-        try {
-            if (await onUpdate("notes", normalizedNotes)) {
-                setLocalNotes(normalizedNotes)
-                setEditingNotes(false)
-                setEditNotesData([])
-                toast.success(zh ? "已儲存修改" : "Changes saved")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("notes", normalizedNotes)) {
+                    setPrevNotesProp(latestNotesPropRef.current)
+                    setLocalNotes(normalizedNotes)
+                    setEditingNotes(false)
+                    setEditNotesData([])
+                    toast.success(zh ? "已儲存修改" : "Changes saved")
+                } else {
+                    toast.error(zh ? "儲存失敗" : "Save failed")
+                }
+            },
+            () => {
                 toast.error(zh ? "儲存失敗" : "Save failed")
+            },
+            () => {
+                setSavingNotes(false)
+                noteLockRef.current = false
             }
-        } catch {
-            toast.error(zh ? "儲存失敗" : "Save failed")
-        } finally {
-            setSavingNotes(false)
-            noteLockRef.current = false
-        }
+        )
     }
 
     const handleUpdateEditNote = (idx: number, field: keyof NoteItem, value: string) => {
@@ -821,20 +819,25 @@ export default function EditableDailyTips({
         setAddingCost(false)
         haptic.tap()
         setSavingCosts(true)
-        try {
-            if (await onUpdate("costs", updated)) {
-                toast.success(zh ? "已新增花費" : "Cost added")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("costs", updated)) {
+                    setPrevCostsProp(latestCostsPropRef.current)
+                    toast.success(zh ? "已新增花費" : "Cost added")
+                } else {
+                    setLocalCosts(prevCosts)
+                    toast.error(zh ? "新增失敗" : "Failed to add")
+                }
+            },
+            () => {
                 setLocalCosts(prevCosts)
                 toast.error(zh ? "新增失敗" : "Failed to add")
+            },
+            () => {
+                setSavingCosts(false)
+                costLockRef.current = false
             }
-        } catch {
-            setLocalCosts(prevCosts)
-            toast.error(zh ? "新增失敗" : "Failed to add")
-        } finally {
-            setSavingCosts(false)
-            costLockRef.current = false
-        }
+        )
     }
 
     const handleRemoveCost = async (idx: number) => {
@@ -845,20 +848,25 @@ export default function EditableDailyTips({
         const updated = localCosts.filter((_, i) => i !== idx)
         setLocalCosts(updated)
         setSavingCosts(true)
-        try {
-            if (await onUpdate("costs", updated)) {
-                toast.success(zh ? "已移除" : "Removed")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("costs", updated)) {
+                    setPrevCostsProp(latestCostsPropRef.current)
+                    toast.success(zh ? "已移除" : "Removed")
+                } else {
+                    setLocalCosts(prevCosts)
+                    toast.error(zh ? "移除失敗" : "Failed to remove")
+                }
+            },
+            () => {
                 setLocalCosts(prevCosts)
                 toast.error(zh ? "移除失敗" : "Failed to remove")
+            },
+            () => {
+                setSavingCosts(false)
+                costLockRef.current = false
             }
-        } catch {
-            setLocalCosts(prevCosts)
-            toast.error(zh ? "移除失敗" : "Failed to remove")
-        } finally {
-            setSavingCosts(false)
-            costLockRef.current = false
-        }
+        )
     }
 
     const handleTogglePrivacyCost = async (idx: number) => {
@@ -877,25 +885,30 @@ export default function EditableDailyTips({
         )
         setLocalCosts(updated)
         setSavingCosts(true)
-        try {
-            if (await onUpdate("costs", updated)) {
-                toast.success(updated[idx].is_private ? (zh ? "已設為私人" : "Set to private") : (zh ? "已設為公開" : "Set to public"))
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("costs", updated)) {
+                    setPrevCostsProp(latestCostsPropRef.current)
+                    toast.success(updated[idx].is_private ? (zh ? "已設為私人" : "Set to private") : (zh ? "已設為公開" : "Set to public"))
+                } else {
+                    setLocalCosts(prevCosts)
+                    toast.error(zh ? "更新失敗" : "Update failed")
+                }
+            },
+            () => {
                 setLocalCosts(prevCosts)
                 toast.error(zh ? "更新失敗" : "Update failed")
+            },
+            () => {
+                setSavingCosts(false)
+                costLockRef.current = false
+                setProcessingCosts(prev => {
+                    const next = new Set(prev)
+                    next.delete(idx)
+                    return next
+                })
             }
-        } catch {
-            setLocalCosts(prevCosts)
-            toast.error(zh ? "更新失敗" : "Update failed")
-        } finally {
-            setSavingCosts(false)
-            costLockRef.current = false
-            setProcessingCosts(prev => {
-                const next = new Set(prev)
-                next.delete(idx)
-                return next
-            })
-        }
+        )
     }
 
     const handleStartEditCosts = () => {
@@ -938,21 +951,26 @@ export default function EditableDailyTips({
         costLockRef.current = true
         haptic.tap()
         setSavingCosts(true)
-        try {
-            if (await onUpdate("costs", normalizedCosts)) {
-                setLocalCosts(normalizedCosts)
-                setEditingCosts(false)
-                setEditCostsData([])
-                toast.success(zh ? "已儲存修改" : "Changes saved")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("costs", normalizedCosts)) {
+                    setPrevCostsProp(latestCostsPropRef.current)
+                    setLocalCosts(normalizedCosts)
+                    setEditingCosts(false)
+                    setEditCostsData([])
+                    toast.success(zh ? "已儲存修改" : "Changes saved")
+                } else {
+                    toast.error(zh ? "儲存失敗" : "Save failed")
+                }
+            },
+            () => {
                 toast.error(zh ? "儲存失敗" : "Save failed")
+            },
+            () => {
+                setSavingCosts(false)
+                costLockRef.current = false
             }
-        } catch {
-            toast.error(zh ? "儲存失敗" : "Save failed")
-        } finally {
-            setSavingCosts(false)
-            costLockRef.current = false
-        }
+        )
     }
 
     const handleUpdateEditCost = (idx: number, field: keyof CostItem, value: string) => {
@@ -1003,20 +1021,25 @@ export default function EditableDailyTips({
         setAddingTicket(false)
         haptic.tap()
         setSavingTickets(true)
-        try {
-            if (await onUpdate("tickets", updated)) {
-                toast.success(zh ? "已新增票券" : "Ticket added")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("tickets", updated)) {
+                    setPrevTicketsProp(latestTicketsPropRef.current)
+                    toast.success(zh ? "已新增票券" : "Ticket added")
+                } else {
+                    setLocalTickets(prevTickets)
+                    toast.error(zh ? "新增失敗" : "Failed to add")
+                }
+            },
+            () => {
                 setLocalTickets(prevTickets)
                 toast.error(zh ? "新增失敗" : "Failed to add")
+            },
+            () => {
+                setSavingTickets(false)
+                ticketLockRef.current = false
             }
-        } catch {
-            setLocalTickets(prevTickets)
-            toast.error(zh ? "新增失敗" : "Failed to add")
-        } finally {
-            setSavingTickets(false)
-            ticketLockRef.current = false
-        }
+        )
     }
 
     const handleRemoveTicket = async (idx: number) => {
@@ -1027,20 +1050,25 @@ export default function EditableDailyTips({
         const updated = localTickets.filter((_, i) => i !== idx)
         setLocalTickets(updated)
         setSavingTickets(true)
-        try {
-            if (await onUpdate("tickets", updated)) {
-                toast.success(zh ? "已移除" : "Removed")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("tickets", updated)) {
+                    setPrevTicketsProp(latestTicketsPropRef.current)
+                    toast.success(zh ? "已移除" : "Removed")
+                } else {
+                    setLocalTickets(prevTickets)
+                    toast.error(zh ? "移除失敗" : "Failed to remove")
+                }
+            },
+            () => {
                 setLocalTickets(prevTickets)
                 toast.error(zh ? "移除失敗" : "Failed to remove")
+            },
+            () => {
+                setSavingTickets(false)
+                ticketLockRef.current = false
             }
-        } catch {
-            setLocalTickets(prevTickets)
-            toast.error(zh ? "移除失敗" : "Failed to remove")
-        } finally {
-            setSavingTickets(false)
-            ticketLockRef.current = false
-        }
+        )
     }
 
     const handleTogglePrivacyTicket = async (idx: number) => {
@@ -1059,25 +1087,30 @@ export default function EditableDailyTips({
         )
         setLocalTickets(updated)
         setSavingTickets(true)
-        try {
-            if (await onUpdate("tickets", updated)) {
-                toast.success(updated[idx].is_private ? (zh ? "已設為私人" : "Set to private") : (zh ? "已設為公開" : "Set to public"))
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("tickets", updated)) {
+                    setPrevTicketsProp(latestTicketsPropRef.current)
+                    toast.success(updated[idx].is_private ? (zh ? "已設為私人" : "Set to private") : (zh ? "已設為公開" : "Set to public"))
+                } else {
+                    setLocalTickets(prevTickets)
+                    toast.error(zh ? "更新失敗" : "Update failed")
+                }
+            },
+            () => {
                 setLocalTickets(prevTickets)
                 toast.error(zh ? "更新失敗" : "Update failed")
+            },
+            () => {
+                setSavingTickets(false)
+                ticketLockRef.current = false
+                setProcessingTickets(prev => {
+                    const next = new Set(prev)
+                    next.delete(idx)
+                    return next
+                })
             }
-        } catch {
-            setLocalTickets(prevTickets)
-            toast.error(zh ? "更新失敗" : "Update failed")
-        } finally {
-            setSavingTickets(false)
-            ticketLockRef.current = false
-            setProcessingTickets(prev => {
-                const next = new Set(prev)
-                next.delete(idx)
-                return next
-            })
-        }
+        )
     }
 
     const handleStartEditTickets = () => {
@@ -1120,21 +1153,26 @@ export default function EditableDailyTips({
         ticketLockRef.current = true
         haptic.tap()
         setSavingTickets(true)
-        try {
-            if (await onUpdate("tickets", normalizedTickets)) {
-                setLocalTickets(normalizedTickets)
-                setEditingTickets(false)
-                setEditTicketsData([])
-                toast.success(zh ? "已儲存修改" : "Changes saved")
-            } else {
+        await runAsyncTask(
+            async () => {
+                if (await onUpdate("tickets", normalizedTickets)) {
+                    setPrevTicketsProp(latestTicketsPropRef.current)
+                    setLocalTickets(normalizedTickets)
+                    setEditingTickets(false)
+                    setEditTicketsData([])
+                    toast.success(zh ? "已儲存修改" : "Changes saved")
+                } else {
+                    toast.error(zh ? "儲存失敗" : "Save failed")
+                }
+            },
+            () => {
                 toast.error(zh ? "儲存失敗" : "Save failed")
+            },
+            () => {
+                setSavingTickets(false)
+                ticketLockRef.current = false
             }
-        } catch {
-            toast.error(zh ? "儲存失敗" : "Save failed")
-        } finally {
-            setSavingTickets(false)
-            ticketLockRef.current = false
-        }
+        )
     }
 
     const handleUpdateEditTicket = (idx: number, field: keyof TicketItem, value: string) => {

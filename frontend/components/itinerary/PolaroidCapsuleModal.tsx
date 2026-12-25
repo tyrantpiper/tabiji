@@ -136,10 +136,9 @@ export function PolaroidCapsuleModal({
 
             toast.success(zh ? "🔒 心得已成功封存入時光膠囊！" : "🔒 Capsule sealed into vault!")
 
-            // 🛡️ 零洩漏約束：絕不夾帶 content/photo_url/mood_emoji，僅傳遞進度元資料
+            // 🛡️ 零洩漏約束：絕不夾帶 content/photo_url/mood_emoji 或原始 author_id UUID，僅傳遞門鈴訊號
             await broadcastTripEvent(tripId, "capsule:update", {
                 day_number: day,
-                author_id: userId,
                 action: "sealed",
             })
 
