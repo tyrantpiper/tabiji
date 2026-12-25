@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-24T00:35:00Z",
+  "last_audit_date": "2026-12-25T06:25:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 630,
-    "audited_targets": 630,
+    "total_targets": 636,
+    "audited_targets": 636,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 308,
-    "dismissed_hypotheses": 269
+    "remediated_vulnerabilities": 312,
+    "dismissed_hypotheses": 271
   },
   "targets": [
     {
@@ -8367,6 +8367,86 @@
       "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-24_public_holidays.md",
       "validator_details": "Verified safe via local static & deterministic checks (post agy.exe CLI credit exhaustion): Local static + deterministic scan confirms 0 secrets/PII, 0 real network calls, and 0 stderr warnings (`act` / `layoutId` resolved); verifies `CalendarRangeSheet`, `TripMasterOverview`, and `ItineraryHeader` rendering, truncation, a11y, and en/zh switching (4/4 pass).",
       "audited_at": "2026-12-24T00:35:00Z"
+    },
+    {
+      "id": "frontend/lib/hooks/useTripRealtime.ts:track_a1_outbound_sanitizer",
+      "target_type": "frontend_hook",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "realtime_plaintext_leak_envelope_override_and_proto_pollution"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_track_a_hardening.md",
+      "validator_details": "Verified by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): Track A1 replaced plaintext Realtime broadcasts with strict per-event allowlist sanitizeOpaqueBroadcastPayload (integer day 0..365, ReadonlySet enums, safe short IDs <=64 blocking __proto__/constructor/prototype, orderedItemIds<=500, Object.prototype.hasOwnProperty via getOwn), stripping flight_info/PNR, hotel_info, checklist items, tip data, title, cover_image, and raw author_id UUIDs; broadcastTripEvent checks ALLOWED_REALTIME_EVENTS and spreads ...safeData before trusted tripId/senderSessionId/timestamp envelope fields.",
+      "audited_at": "2026-12-25T06:25:00Z",
+      "remediated_at": "2026-12-25T06:25:00Z",
+      "resolution": "Enforced True Opaque Realtime Signal allowlist in frontend/lib/hooks/useTripRealtime.ts; locked by frontend/__tests__/opaque-realtime-signal-sentinel.test.tsx and live 2-tab @mcp:chrome WS wire capture."
+    },
+    {
+      "id": "frontend/lib/hooks/useTripRealtime.ts:track_a1_inbound_receiver",
+      "target_type": "frontend_hook",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "cross_trip_spoofing_unknown_event_and_swr_poisoning"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_track_a_hardening.md",
+      "validator_details": "Verified by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): Track A1 eliminated untrusted broadcast SWR cache patching in useTripRealtime collab:event receiver; rejects null/non-object/array payloads, blocks unknown events via ALLOWED_REALTIME_EVENTS.has, rejects cross-trip tripId mismatch, re-sanitizes inbound payloads via sanitizeOpaqueBroadcastPayload before dispatching tabiji:collab-event, and triggers strictly authenticated SWR mutate(..., undefined, { revalidate: true }).",
+      "audited_at": "2026-12-25T06:25:00Z",
+      "remediated_at": "2026-12-25T06:25:00Z",
+      "resolution": "Removed direct broadcast-to-SWR cache writes in frontend/lib/hooks/useTripRealtime.ts and enforced inbound allowlist + tripId guard; locked by frontend/__tests__/opaque-realtime-signal-sentinel.test.tsx."
+    },
+    {
+      "id": "frontend/components/views/info-view.tsx:track_a1_info_scope_and_draft_guard",
+      "target_type": "frontend_info_view",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "pnr_hotel_plaintext_broadcast_and_draft_overwrite"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_track_a_hardening.md",
+      "validator_details": "Verified by physically isolated agy.exe -p --sandbox (Round 2 Re-Verify DISMISSED after Round 1 transient 400 tool-schema INCONCLUSIVE): Track A1 replaced plaintext flight_info/hotel_info broadcast with opaque { scope: 'flight_hotel' }, removed unauthenticated setFlights/setHotels writes from handleCollab, preserved editing draft protection (isEditing || innerEditing), and added detail.scope !== 'flight_hotel' filter preventing false draft-conflict toasts on cover_image/title updates.",
+      "audited_at": "2026-12-25T06:25:00Z",
+      "remediated_at": "2026-12-25T06:25:00Z",
+      "resolution": "Enforced opaque info:update scope signaling and removed direct collab state mutation in frontend/components/views/info-view.tsx; locked by frontend/__tests__/opaque-realtime-signal-sentinel.test.tsx."
+    },
+    {
+      "id": "backend/main.py:track_a2_gemini_usage_telemetry_and_salt_guard",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "telemetry_crash_pii_leak_and_prompt_salt_regression"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_track_a_hardening.md",
+      "validator_details": "Round 1 agy.exe -p --sandbox caught CONFIRMED unwrapped getattr(chunk, 'usage_metadata', None) at L3816 in stream_chat_generator; remediated by wrapping in try/except Exception defaulting to None (backend/main.py:3815-3818) and adding regression test test_stream_survives_chunk_raising_usage_metadata_property; Round 2 agy.exe -p --sandbox re-verified DISMISSED across all four invariants (crash resilience, zero PII/HTTP telemetry leak, Proto3 zero-omission normalization & per-fallback resets, and intact CSPRNG <user_input_{salt}> boundary).",
+      "audited_at": "2026-12-25T06:25:00Z",
+      "remediated_at": "2026-12-25T06:25:00Z",
+      "resolution": "Guarded getattr(chunk, 'usage_metadata', None) with try/except Exception at backend/main.py:3815-3818; locked by backend/tests/test_gemini_cache_telemetry.py::test_stream_survives_chunk_raising_usage_metadata_property."
+    },
+    {
+      "id": "backend/services/model_manager.py:track_a2_extract_response_usage",
+      "target_type": "backend_model_manager",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "response_contract_regression_and_sdk_crash"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_track_a_hardening.md",
+      "validator_details": "Verified safe by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): additive usage_metadata key via getattr(response, 'usage_metadata', None) safely returns None on missing/None/mock SDK responses while preserving existing text/raw_parts/model_used/grounding_metadata contract.",
+      "audited_at": "2026-12-25T06:25:00Z"
+    },
+    {
+      "id": "frontend/lib/async-utils.ts:track_a3_async_wrapper_error_handling",
+      "target_type": "frontend_utility",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "error_swallowing_and_finally_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-25_track_a_hardening.md",
+      "validator_details": "Verified safe by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): runAsyncTask awaits onError or rethrows (zero silent error swallowing), runAsyncResult uses return await fn() with explicit fallback semantics, and both execute onFinally?.() inside finally blocks guaranteeing cleanup without loading-state leaks.",
+      "audited_at": "2026-12-25T06:25:00Z"
     }
   ],
   "known_design_intents": {

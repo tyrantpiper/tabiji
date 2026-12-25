@@ -1606,6 +1606,57 @@ async def _build_price_context(itinerary: dict, locale: str = "zh") -> str:
         print(f"⚠️ [Price Context] Failed: {e}")
         return ""
 
+def _safe_nonneg_int(val: Any) -> Optional[int]:
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        return val
+    return None
+
+
+def _safe_usage_field(usage_meta: Any, field: str) -> Optional[int]:
+    try:
+        raw = usage_meta.get(field) if isinstance(usage_meta, dict) else getattr(usage_meta, field, None)
+    except Exception:
+        return None
+    return _safe_nonneg_int(raw)
+
+
+def _extract_usage_token_counts(usage_meta: Any) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    """安全擷取 Gemini usage_metadata 非負整數 token 數（支援 SDK 物件與 dict，嚴拒 bool/負數/Mock/異常物件）。"""
+    if usage_meta is None:
+        return None, None, None
+    return (
+        _safe_usage_field(usage_meta, "prompt_token_count"),
+        _safe_usage_field(usage_meta, "cached_content_token_count"),
+        _safe_usage_field(usage_meta, "candidates_token_count"),
+    )
+
+
+def _finalize_usage_telemetry(
+    prompt_tokens: Optional[int],
+    cached_tokens: Optional[int],
+    output_tokens: Optional[int],
+) -> Dict[str, Any]:
+    """正規化 Gemini Implicit Caching 遙測欄位（修正 Proto3 省零倖存者偏差，嚴保 allow_nan=False）。"""
+    p = _safe_nonneg_int(prompt_tokens)
+    c = _safe_nonneg_int(cached_tokens)
+    o = _safe_nonneg_int(output_tokens)
+    if p is None:
+        return {
+            "prompt_tokens": None,
+            "cached_tokens": None,
+            "output_tokens": o,
+            "cache_hit_ratio": None,
+        }
+    effective_cached = 0 if c is None else c
+    cache_hit_ratio = round(min(effective_cached, p) / p, 4) if p > 0 else None
+    return {
+        "prompt_tokens": p,
+        "cached_tokens": effective_cached,
+        "output_tokens": o,
+        "cache_hit_ratio": cache_hit_ratio,
+    }
+
+
 @app.post("/api/chat")
 @limiter.limit("20/minute")
 async def chat_with_ryan(
@@ -1622,6 +1673,9 @@ async def chat_with_ryan(
     sync_source: Optional[str] = None
     sync_decision_fallback = False
     sync_model_used: Optional[str] = None
+    sync_prompt_tokens: Optional[int] = None
+    sync_cached_tokens: Optional[int] = None
+    sync_output_tokens: Optional[int] = None
     sync_has_image = bool(body.image)
     sync_image_type: Optional[str] = None
     sync_tool_call_count = 0
@@ -2102,6 +2156,10 @@ Please answer the user's question based on the live data above."""
 
         result = await call_with_fallback(**call_kwargs)
 
+        sync_prompt_tokens, sync_cached_tokens, sync_output_tokens = _extract_usage_token_counts(
+            result.get("usage_metadata") if isinstance(result, dict) else None
+        )
+
         fc_parts = [
             p for p in (result.get("raw_parts") or [])
             if isinstance(p, dict) and (p.get("functionCall") or p.get("function_call"))
@@ -2181,6 +2239,7 @@ Please answer the user's question based on the live data above."""
                 "image_type": sync_image_type,
                 "model_used": sync_model_used,
                 "tool_call_count": sync_tool_call_count,
+                **_finalize_usage_telemetry(sync_prompt_tokens, sync_cached_tokens, sync_output_tokens),
                 "auth_failed": bool(sync_auth_failed),
                 "total_ms": int(round((time.monotonic() - sync_start_mono) * 1000)),
                 "api_key_present": bool(isinstance(api_key, str) and api_key.strip()),
@@ -2518,6 +2577,9 @@ async def stream_chat_generator(
     summary_first_chunk_ms: Optional[int] = None
     summary_final_first_chunk_ms: Optional[int] = None
     summary_model_used: Optional[str] = None
+    summary_prompt_tokens: Optional[int] = None
+    summary_cached_tokens: Optional[int] = None
+    summary_output_tokens: Optional[int] = None
     summary_decision_fallback = False
     summary_tool_call_count = 0
     summary_fallback_count = 0
@@ -3642,6 +3704,9 @@ Live geographic coordinates have been verified above. When recommending nearby r
 
                 while True:
                     summary_final_first_chunk_ms = None
+                    summary_prompt_tokens = None
+                    summary_cached_tokens = None
+                    summary_output_tokens = None
                     sanitizer = StreamLookaheadSanitizer(window_size=30)
                     stream_start_ts = asyncio.get_running_loop().time()
                     first_output_deadline = model_first_output_deadline
@@ -3747,6 +3812,19 @@ Live geographic coordinates have been verified above. When recommending nearby r
                             if summary_first_chunk_ms is None or summary_final_first_chunk_ms is None:
                                 _mark_first_chunk()
                             last_chunk = chunk  # 持續記錄最後 chunk（含 grounding_metadata）
+                            try:
+                                chunk_usage_meta = getattr(chunk, "usage_metadata", None)
+                            except Exception:
+                                chunk_usage_meta = None
+                            chunk_prompt, chunk_cached, chunk_output = _extract_usage_token_counts(
+                                chunk_usage_meta
+                            )
+                            if chunk_prompt is not None:
+                                summary_prompt_tokens = chunk_prompt
+                            if chunk_cached is not None:
+                                summary_cached_tokens = chunk_cached
+                            if chunk_output is not None:
+                                summary_output_tokens = chunk_output
 
                             # 心跳檢查
                             current_time = asyncio.get_running_loop().time()
@@ -3914,6 +3992,9 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     logger.warning(f"⚠️ [Stream] {candidate_model} 回傳空白內容 (thought-only/empty): {diag}")
                     record_model_error(candidate_model, api_key=api_key, is_rate_limit=False)
                     summary_final_first_chunk_ms = None
+                    summary_prompt_tokens = None
+                    summary_cached_tokens = None
+                    summary_output_tokens = None
                     if emitted_any_output:
                         summary_reset_count += 1
                         summary_final_first_token_ttft_ms = None
@@ -4002,6 +4083,9 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     return
 
                 summary_final_first_chunk_ms = None
+                summary_prompt_tokens = None
+                summary_cached_tokens = None
+                summary_output_tokens = None
                 if emitted_any_output:
                     summary_reset_count += 1
                     summary_final_first_token_ttft_ms = None
@@ -4192,6 +4276,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
                     "fallback_count": summary_fallback_count,
                     "reset_count": summary_reset_count,
                     "citations_final": summary_citations_final,
+                    **_finalize_usage_telemetry(summary_prompt_tokens, summary_cached_tokens, summary_output_tokens),
                     "api_key_present": api_key_present,
                 }
                 print(json.dumps(summary_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False), flush=True)

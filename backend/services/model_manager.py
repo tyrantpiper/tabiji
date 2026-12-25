@@ -3407,6 +3407,7 @@ def _extract_response(response, model_used: str) -> Dict[str, Any]:
         "raw_parts": raw_parts,
         "model_used": model_used,
         "grounding_metadata": _extract_grounding_metadata(response),
+        "usage_metadata": getattr(response, "usage_metadata", None),
     }
 
 

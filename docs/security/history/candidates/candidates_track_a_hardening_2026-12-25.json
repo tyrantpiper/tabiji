@@ -1,0 +1,58 @@
+[
+  {
+    "id": "frontend/lib/hooks/useTripRealtime.ts:track_a1_outbound_sanitizer",
+    "file_path": "frontend/lib/hooks/useTripRealtime.ts",
+    "start_line": 170,
+    "end_line": 385,
+    "severity": "high",
+    "attack_vector": "realtime_plaintext_leak_envelope_override_and_proto_pollution",
+    "hypothesis": "sanitizeOpaqueBroadcastPayload or broadcastTripEvent leaks sensitive plaintext (flight_info/PNR, hotel_info, checklist items, tip data, title, cover_image, raw author_id UUID), allows senderSessionId envelope override, or suffers prototype-chain / __proto__ ID injection."
+  },
+  {
+    "id": "frontend/lib/hooks/useTripRealtime.ts:track_a1_inbound_receiver",
+    "file_path": "frontend/lib/hooks/useTripRealtime.ts",
+    "start_line": 360,
+    "end_line": 502,
+    "severity": "high",
+    "attack_vector": "cross_trip_spoofing_unknown_event_and_swr_poisoning",
+    "hypothesis": "Inbound collab:event handler accepts forged unknown events, array payloads, or cross-trip tripId payloads, or patches untrusted broadcast plaintext directly into SWR cache."
+  },
+  {
+    "id": "frontend/components/views/info-view.tsx:track_a1_info_scope_and_draft_guard",
+    "file_path": "frontend/components/views/info-view.tsx",
+    "start_line": 198,
+    "end_line": 395,
+    "line_ranges": [[198, 260], [350, 395]],
+    "severity": "high",
+    "attack_vector": "pnr_hotel_plaintext_broadcast_and_draft_overwrite",
+    "hypothesis": "info-view.tsx still broadcasts plaintext flight_info/hotel_info, applies unauthenticated broadcast data directly to local state, or triggers false draft-protection toasts on cover_image/title updates."
+  },
+  {
+    "id": "backend/main.py:track_a2_gemini_usage_telemetry_and_salt_guard",
+    "file_path": "backend/main.py",
+    "start_line": 1500,
+    "end_line": 4288,
+    "line_ranges": [[1500, 1522], [1605, 1665], [2152, 2248], [3700, 3718], [3808, 3838], [3984, 4008], [4074, 4098], [4250, 4288]],
+    "severity": "high",
+    "attack_vector": "telemetry_crash_pii_leak_and_prompt_salt_regression",
+    "hypothesis": "Gemini usage_metadata telemetry crashes on malformed/bool/raising SDK attributes, leaks PII or exposes internal usage_metadata in HTTP JSON response, skews cache_hit_ratio on Proto3 zero-omission or retry fallback, or weakens CSPRNG salt prompt-injection boundary."
+  },
+  {
+    "id": "backend/services/model_manager.py:track_a2_extract_response_usage",
+    "file_path": "backend/services/model_manager.py",
+    "start_line": 3385,
+    "end_line": 3425,
+    "severity": "medium",
+    "attack_vector": "response_contract_regression_and_sdk_crash",
+    "hypothesis": "Adding usage_metadata to _extract_response breaks callers or crashes when response lacks usage_metadata."
+  },
+  {
+    "id": "frontend/lib/async-utils.ts:track_a3_async_wrapper_error_handling",
+    "file_path": "frontend/lib/async-utils.ts",
+    "start_line": 1,
+    "end_line": 31,
+    "severity": "medium",
+    "attack_vector": "error_swallowing_and_finally_leak",
+    "hypothesis": "runAsyncTask or runAsyncResult swallows errors without calling onError/onFinally, leaks loading flags when onError throws, or violates minimal safety guarantees."
+  }
+]
