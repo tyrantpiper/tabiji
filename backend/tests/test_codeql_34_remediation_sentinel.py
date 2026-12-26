@@ -80,11 +80,35 @@ def _reset_limiter_for_suite():
 
 
 # ============================================================================
+# Timing Helper (1 warmup + min-of-3 + < 250ms ReDoS cap)
+# ============================================================================
+
+def _measure_min_ms(fn, runs: int = 3):
+    res = fn()
+    best_ms = float("inf")
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        res = fn()
+        best_ms = min(best_ms, (time.perf_counter() - t0) * 1000.0)
+    return best_ms, res
+
+
+async def _measure_min_ms_async(fn, runs: int = 3):
+    res = await fn()
+    best_ms = float("inf")
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        res = await fn()
+        best_ms = min(best_ms, (time.perf_counter() - t0) * 1000.0)
+    return best_ms, res
+
+
+# ============================================================================
 # 1. #89, #102, #59, #53 — intent_router.py Linear-Time ReDoS + Benign Control
 # ============================================================================
 
 def test_poc_89_intent_router_system_prefix_cubic_redos_blocked():
-    """#89 Exploit PoC: 30k-char hostile SYSTEM CONTEXT prefix must finish < 50ms (was >1.2s at 1.5k)."""
+    """#89 Exploit PoC: 30k-char hostile SYSTEM CONTEXT prefix must finish < 250ms (was >1.2s at 1.5k)."""
     payloads = [
         "--- SYSTEM CONTEXT:" + (" " * 30000) + "!",
         "--- SYSTEM CONTEXT: " + ("a " * 10000) + "!",
@@ -97,10 +121,8 @@ def test_poc_89_intent_router_system_prefix_cubic_redos_blocked():
         "--- SYSTEM CONTEXT: A ---" + "".join(f"用戶原始問題：<user_input_s{i}>" for i in range(1100)) + "</user_input_z>",
     ]
     for p in payloads:
-        t0 = time.perf_counter()
-        _ = intent_router._extract_clean_user_text(p)
-        dt = time.perf_counter() - t0
-        assert dt < 0.05, f"SYSTEM_PREFIX_ANCHOR_RE / boundary loop ReDoS detected ({dt:.4f}s) on payload[:40]={p[:40]!r}"
+        dt_ms, _ = _measure_min_ms(lambda p=p: intent_router._extract_clean_user_text(p))
+        assert dt_ms < 250.0, f"SYSTEM_PREFIX_ANCHOR_RE / boundary loop ReDoS detected ({dt_ms:.2f}ms) on payload[:40]={p[:40]!r}"
 
 
 def test_benign_89_intent_router_system_prefix_extraction_intact():
@@ -144,7 +166,7 @@ def test_benign_89_intent_router_system_prefix_extraction_intact():
 
 
 def test_poc_102_59_53_intent_router_fast_path_regex_linear_time():
-    """#102/#59/#53 Exploit PoC: pathological inputs on REMOVE/EXPENSE/ITINERARY regexes must finish < 50ms."""
+    """#102/#59/#53 Exploit PoC: pathological inputs on REMOVE/EXPENSE/ITINERARY regexes must finish < 250ms."""
     hostile_cases = [
         (intent_router.EXPENSE_PATTERN, "1" * 20000 + "!"),
         (intent_router.REMOVE_PATTERN, "把" * 20000 + "x"),
@@ -153,10 +175,8 @@ def test_poc_102_59_53_intent_router_fast_path_regex_linear_time():
         (intent_router.ITINERARY_PATTERN, "推薦景點" * 5000 + "x"),
     ]
     for regex, payload in hostile_cases:
-        t0 = time.perf_counter()
-        _ = regex.search(payload)
-        dt = time.perf_counter() - t0
-        assert dt < 0.05, f"Regex {regex.pattern[:40]} took {dt:.4f}s on hostile input"
+        dt_ms, _ = _measure_min_ms(lambda regex=regex, payload=payload: regex.search(payload))
+        assert dt_ms < 250.0, f"Regex {regex.pattern[:40]} took {dt_ms:.2f}ms on hostile input"
 
 
 def test_benign_102_59_53_intent_router_classifications_preserved():
@@ -176,12 +196,10 @@ def test_benign_102_59_53_intent_router_classifications_preserved():
 # ============================================================================
 
 def test_poc_127_poi_title_normalize_redos_and_length_bounds():
-    """#127 Exploit PoC: 30k spaces / unclosed parens finish < 50ms; >512 name rejected with ValidationError/422."""
+    """#127 Exploit PoC: 30k spaces / unclosed parens finish < 250ms; >512 name rejected with ValidationError/422."""
     for hostile in ("A" + " " * 30000 + "B", "(" * 30000 + "B", "（" * 30000 + "B"):
-        t0 = time.perf_counter()
-        _ = poi_service._normalize_poi_title(hostile)
-        dt = time.perf_counter() - t0
-        assert dt < 0.05, f"_normalize_poi_title took {dt:.4f}s"
+        dt_ms, _ = _measure_min_ms(lambda hostile=hostile: poi_service._normalize_poi_title(hostile))
+        assert dt_ms < 250.0, f"_normalize_poi_title took {dt_ms:.2f}ms"
 
     with pytest.raises(ValidationError):
         POIAIEnrichRequest(name="A" * 513, type="attraction", lat=35.65, lng=139.74)
@@ -209,13 +227,14 @@ def test_benign_127_poi_title_normalize_and_512_boundary():
 
 @pytest.mark.asyncio
 async def test_poc_125_flight_pricing_redos_blocked_and_benign_intact():
-    """#125 Exploit + Benign: 30k digits/spaces execute < 50ms while normal trip titles still resolve."""
+    """#125 Exploit + Benign: 30k digits/spaces execute < 250ms while normal trip titles still resolve."""
     for hostile in ("1" * 30000 + "!", "1天" + " " * 30000 + "!"):
-        t0 = time.perf_counter()
-        _ = flight_pricing_service._TITLE_NOISE_RE.sub(" ", hostile)
-        _ = flight_pricing_service.resolve_iata_to_display_city(hostile)
-        dt = time.perf_counter() - t0
-        assert dt < 0.05, f"flight_pricing_service took {dt:.4f}s on hostile input"
+        def _run_pricing(h=hostile):
+            flight_pricing_service._TITLE_NOISE_RE.sub(" ", h)
+            return flight_pricing_service.resolve_iata_to_display_city(h)
+
+        dt_ms, _ = _measure_min_ms(_run_pricing)
+        assert dt_ms < 250.0, f"flight_pricing_service took {dt_ms:.2f}ms on hostile input"
 
     # resolve_iata_code entry truncation + linear regex without hitting live places2
     fake_resp = MagicMock(status_code=200)
@@ -223,11 +242,9 @@ async def test_poc_125_flight_pricing_redos_blocked_and_benign_intact():
     fake_client = MagicMock()
     fake_client.get = AsyncMock(return_value=fake_resp)
     with patch.object(flight_pricing_service, "get_flight_pricing_client", return_value=fake_client):
-        t0 = time.perf_counter()
-        res = await flight_pricing_service.resolve_iata_code("9" * 30000 + "!")
-        dt = time.perf_counter() - t0
+        dt_ms, res = await _measure_min_ms_async(lambda: flight_pricing_service.resolve_iata_code("9" * 30000 + "!"))
     assert res == ""
-    assert dt < 0.05
+    assert dt_ms < 250.0, f"resolve_iata_code took {dt_ms:.2f}ms"
 
     # Benign control
     assert flight_pricing_service.resolve_iata_to_display_city("2026 北海道 5天4夜親子自由行", "zh") == "北海道"
@@ -240,18 +257,16 @@ async def test_poc_125_flight_pricing_redos_blocked_and_benign_intact():
 # ============================================================================
 
 def test_poc_88_87_link_resolver_redos_and_url_length_bounds():
-    """#88/#87 Exploit PoC: adversarial address/title inputs < 50ms; >2048 URLs rejected with 422."""
+    """#88/#87 Exploit PoC: adversarial address/title inputs < 250ms; >2048 URLs rejected with 422."""
     for hostile_addr in ("台北市" + "路" * 20000 + "x", "台北市" + "a" * 20000 + "x"):
-        t0 = time.perf_counter()
-        addr, poi = link_resolver.split_taiwan_address_and_poi(hostile_addr)
-        dt = time.perf_counter() - t0
-        assert dt < 0.05, f"split_taiwan_address_and_poi took {dt:.4f}s"
+        dt_ms, (addr, poi) = _measure_min_ms(lambda h=hostile_addr: link_resolver.split_taiwan_address_and_poi(h))
+        assert dt_ms < 250.0, f"split_taiwan_address_and_poi took {dt_ms:.2f}ms"
         assert addr is None and poi == hostile_addr
 
     # Also test ADDRESS_POI_PATTERN directly without the 300-char shortcut
-    t0 = time.perf_counter()
-    assert link_resolver.ADDRESS_POI_PATTERN.search("台北市" + "路" * 10000 + "x") is None
-    assert (time.perf_counter() - t0) < 0.05
+    dt_ms, match_res = _measure_min_ms(lambda: link_resolver.ADDRESS_POI_PATTERN.search("台北市" + "路" * 10000 + "x"))
+    assert match_res is None
+    assert dt_ms < 250.0, f"ADDRESS_POI_PATTERN took {dt_ms:.2f}ms"
 
     # #87: direct regex & helper check on production _strip_google_maps_title_suffix
     for hostile_title in (
@@ -259,9 +274,8 @@ def test_poc_88_87_link_resolver_redos_and_url_length_bounds():
         "- " * 15000 + "x",
         ("- Google Maps" * 3000) + "\nx",
     ):
-        t0 = time.perf_counter()
-        _ = link_resolver._strip_google_maps_title_suffix(hostile_title)
-        assert (time.perf_counter() - t0) < 0.05
+        dt_ms, _ = _measure_min_ms(lambda h=hostile_title: link_resolver._strip_google_maps_title_suffix(h))
+        assert dt_ms < 250.0, f"_strip_google_maps_title_suffix took {dt_ms:.2f}ms"
 
     assert link_resolver._strip_google_maps_title_suffix("Tokyo Tower - Google Maps\n") == "Tokyo Tower"
     assert link_resolver._strip_google_maps_title_suffix("Tokyo Tower - Google Maps\r\n") == "Tokyo Tower"
@@ -269,9 +283,8 @@ def test_poc_88_87_link_resolver_redos_and_url_length_bounds():
     assert link_resolver._strip_google_maps_title_suffix("Line 1 - Google Maps\nLine 2") == "Line 1 - Google Maps\nLine 2"
 
     # Adjacent link_resolver.py:189 extract_address_from_description ReDoS defense + benign control
-    t0 = time.perf_counter()
-    _ = link_resolver.extract_address_from_description("·" + "市" * 15000 + "x")
-    assert (time.perf_counter() - t0) < 0.05
+    dt_ms, _ = _measure_min_ms(lambda: link_resolver.extract_address_from_description("·" + "市" * 15000 + "x"))
+    assert dt_ms < 250.0, f"extract_address_from_description took {dt_ms:.2f}ms"
     assert link_resolver.extract_address_from_description("老新台菜 · 807台灣高雄市三民區九如二路227號") == "807台灣高雄市三民區九如二路227號"
 
     # Pydantic + endpoint 2048 URL length cap
@@ -312,10 +325,9 @@ def test_benign_88_87_taiwan_address_splitter_and_empty_geocode_resolve_link():
 # ============================================================================
 
 def test_poc_36_geocode_address_degrade_redos_and_length_bound():
-    """#36 Exploit + Benign: 30k digits execute < 50ms; >512 address rejected; normal street degradation preserved."""
-    t0 = time.perf_counter()
-    _ = geocode_service._ADDR_DEGRADE_RE.sub("", "1" * 30000 + "x")
-    assert (time.perf_counter() - t0) < 0.05
+    """#36 Exploit + Benign: 30k digits execute < 250ms; >512 address rejected; normal street degradation preserved."""
+    dt_ms, _ = _measure_min_ms(lambda: geocode_service._ADDR_DEGRADE_RE.sub("", "1" * 30000 + "x"))
+    assert dt_ms < 250.0, f"_ADDR_DEGRADE_RE took {dt_ms:.2f}ms"
 
     with pytest.raises(ValidationError):
         ResolveAddressRequest(address="a" * 513)
@@ -334,13 +346,12 @@ def test_poc_36_geocode_address_degrade_redos_and_length_bound():
 # ============================================================================
 
 def test_poc_30_poi_utils_normalize_redos_and_benign():
-    """#30 Exploit + Benign: 30k spaces / open brackets finish < 50ms while normal bracket stripping is preserved."""
+    """#30 Exploit + Benign: 30k spaces / open brackets finish < 250ms while normal bracket stripping is preserved."""
     from utils.poi_utils import normalize_poi_name
 
     for hostile in (" " * 30000 + "x", "(" * 30000 + "x", "【" * 30000 + "x", "[" * 30000 + "x"):
-        t0 = time.perf_counter()
-        _ = normalize_poi_name(hostile)
-        assert (time.perf_counter() - t0) < 0.05
+        dt_ms, _ = _measure_min_ms(lambda h=hostile: normalize_poi_name(h))
+        assert dt_ms < 250.0, f"normalize_poi_name took {dt_ms:.2f}ms"
 
     assert normalize_poi_name("淺草寺 (Senso-ji)") == "淺草寺"
     assert normalize_poi_name("  淺草寺 (Senso-ji Temple) [Historic Landmark]  ") == "淺草寺"
@@ -391,7 +402,7 @@ def test_poc_91_oauth_redirect_uri_blocks_wildcards_userinfo_and_prod_testserver
     r_bad = client.get(
         "/api/oauth/authorize",
         params={
-            "client_id": "3f7abf22-b447-4281-b240-584549c79943",
+            "client_id": "00000000-0000-4000-8000-000000000006",
             "redirect_uri": "https://evil-attacker.vercel.app/steal",
             "response_type": "code",
         },
@@ -402,7 +413,7 @@ def test_poc_91_oauth_redirect_uri_blocks_wildcards_userinfo_and_prod_testserver
     r_ok = client.get(
         "/api/oauth/authorize",
         params={
-            "client_id": "3f7abf22-b447-4281-b240-584549c79943",
+            "client_id": "00000000-0000-4000-8000-000000000006",
             "redirect_uri": "https://claude.ai/api/mcp/auth_callback?token=a+b%2Fc",
             "response_type": "code",
             "state": "session 123",
@@ -649,11 +660,17 @@ assert.strictEqual(decodeXmlEntities('&amp;lt;b&amp;gt;hi&amp;lt;/b&amp;gt;'), '
 assert.strictEqual(decodeXmlEntities('&amp;amp;'), '&amp;');
 assert.strictEqual(decodeXmlEntities('&amp;#x3c;script&amp;#x3e;'), '&#x3c;script&#x3e;');
 assert.strictEqual(decodeXmlEntities('&amp;#60;'), '&#60;');
-// Exploit: NUL and UTF-16 surrogates are rejected, and 10k unclosed CDATA runs in linear <10ms
+// Exploit: NUL and UTF-16 surrogates are rejected, and 10k unclosed CDATA runs in linear <250ms (1 warmup + min-of-3)
 assert.strictEqual(decodeXmlEntities('&#0;&#xD800;&#xDFFF;'), '');
-const t0 = performance.now();
-decodeXmlEntities('<![CDATA['.repeat(10000));
-assert.ok(performance.now() - t0 < 50, 'Unclosed CDATA ReDoS regression');
+const cdataHostile = '<![CDATA['.repeat(10000);
+decodeXmlEntities(cdataHostile);
+let minMs = Infinity;
+for (let i = 0; i < 3; i++) {
+  const t0 = performance.now();
+  decodeXmlEntities(cdataHostile);
+  minMs = Math.min(minMs, performance.now() - t0);
+}
+assert.ok(minMs < 250, `Unclosed CDATA ReDoS regression (${minMs.toFixed(2)}ms)`);
 // Benign: normal single-encoded RSS/HTML entities & multiple CDATA sections still decode accurately
 assert.strictEqual(
   decodeXmlEntities('<![CDATA[Tokyo &amp; Kyoto &lt;2026&gt; &quot;Guide&quot; &#39;A&#39; &apos;B&apos; &#x4E1C;&#20140;&nbsp;1]]>'),

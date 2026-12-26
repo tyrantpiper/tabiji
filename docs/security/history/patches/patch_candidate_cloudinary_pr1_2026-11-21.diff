@@ -914,7 +914,7 @@ index 0000000..57e2928
 +def test_attack_uuid_case_variation_cannot_split_per_user_rate_limit():
 +    """Rate limit key must normalize UUID hex case so mixed-case sub cannot double quota."""
 +    client = TestClient(app)
-+    uid_lower = "3f7abf22-b447-4281-b240-584549c79943"
++    uid_lower = "<REDACTED_SYNTHETIC_UUID>"
 +    token_lower = _mint_session_jwt(uid_lower)
 +    token_upper = _mint_session_jwt(uid_lower.upper())
 +    now_ts = int(time.time())
@@ -1245,7 +1245,7 @@ index 0000000..fe78360
 +    return `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc(payload)}.mock_sig`
 +}
 +
-+const TEST_UID = '3f7abf22-b447-4281-b240-584549c79943'
++const TEST_UID = '<REDACTED_SYNTHETIC_UUID>'
 +
 +const SAMPLE_TRIP: Trip = {
 +    id: 'trip-upload-test',
@@ -1644,7 +1644,7 @@ index 935fa15..c40f2c8 100644
 +        __resetExchangeFailedForTesting()
 +        process.env.TEST_AUTH_EXCHANGE = 'true'
 +
-+        const uid = '3f7abf22-b447-4281-b240-584549c79943'
++        const uid = '<REDACTED_SYNTHETIC_UUID>'
 +        const futureExp = Math.floor(Date.now() / 1000) + 3600
 +        const staleJwt = createMockJwt({ sub: uid, exp: futureExp })
 +        const freshJwt = createMockJwt({ sub: uid, exp: futureExp + 7200 })
@@ -1849,7 +1849,7 @@ index 935fa15..c40f2c8 100644
 +                body: JSON.stringify({
 +                    paramsToSign: {
 +                        timestamp: Math.floor(Date.now() / 1000),
-+                        folder: 'ryan_travel/receipts/3f7abf22-b447-4281-b240-584549c79943',
++                        folder: 'ryan_travel/receipts/<REDACTED_SYNTHETIC_UUID>',
 +                    },
 +                }),
 +            }),
@@ -1876,11 +1876,11 @@ index 935fa15..c40f2c8 100644
 +        // Verify uploadMapillaryToCloudinary consumes atomic server-returned apiKey/cloudName over stale NEXT_PUBLIC_* env
 +        vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME', 'stale_cloud')
 +        vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_API_KEY', '999999999999999')
-+        const uid = '3f7abf22-b447-4281-b240-584549c79943'
++        const uid = '<REDACTED_SYNTHETIC_UUID>'
 +        mockStorage['tabiji_session_token'] = createMockJwt({ sub: uid, exp: Math.floor(Date.now() / 1000) + 3600 })
  
 -        const okReceipt = await postSign({
--            paramsToSign: { timestamp: 1700000000, folder: 'ryan_travel/receipts/3f7abf22-b447-4281-b240-584549c79943' },
+-            paramsToSign: { timestamp: 1700000000, folder: 'ryan_travel/receipts/<REDACTED_SYNTHETIC_UUID>' },
 -        })
 -        expect(okReceipt.status).toBe(200)
 -        expect((await okReceipt.json()).signature).toBeTruthy()
@@ -1936,7 +1936,7 @@ index 935fa15..c40f2c8 100644
 +        // End-to-end unit check for uploadCapsulePhotoToCloudinary with atomic rotated credentials
 +        vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME', 'stale_cloud')
 +        vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_API_KEY', '999999999999999')
-+        const uid = '3f7abf22-b447-4281-b240-584549c79943'
++        const uid = '<REDACTED_SYNTHETIC_UUID>'
 +        mockStorage['tabiji_session_token'] = createMockJwt({ sub: uid, exp: Math.floor(Date.now() / 1000) + 3600 })
 +
 +        let seenAuthHeader: string | null = null

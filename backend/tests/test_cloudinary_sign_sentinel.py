@@ -608,7 +608,8 @@ def test_attack_multi_header_xff_and_inflated_xff_cannot_bypass_preauth_limit(mo
 def test_attack_uuid_case_variation_cannot_split_per_user_rate_limit():
     """Rate limit key must normalize UUID hex case so mixed-case sub cannot double quota."""
     client = TestClient(app)
-    uid_lower = "3f7abf22-b447-4281-b240-584549c79943"
+    uid_lower = "00000000-0000-4000-8000-00000000a006"
+    assert uid_lower != uid_lower.upper()
     token_lower = _mint_session_jwt(uid_lower)
     token_upper = _mint_session_jwt(uid_lower.upper())
     now_ts = int(time.time())

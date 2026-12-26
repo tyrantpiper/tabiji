@@ -5,7 +5,6 @@ import React from 'react'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
-import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
@@ -205,7 +204,7 @@ import { MAP_STYLES } from '@/lib/constants'
 
 const FRONTEND_DIR = path.resolve(__dirname, '..')
 const REPO_ROOT = path.resolve(FRONTEND_DIR, '..')
-const VALID_USER_UUID = '3f7abf22-b447-4281-b240-584549c79943'
+const VALID_USER_UUID = '00000000-0000-4000-8000-000000000006'
 
 const require = createRequire(import.meta.url)
 const babel = require('@babel/core') as {
@@ -523,7 +522,7 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
       expect(fetchSpy).not.toHaveBeenCalled()
     })
 
-    it('layout.tsx retains <ServiceWorkerRegister />, all 6 frozen files are intact & untouched, and frontend/public has zero partner assets', () => {
+    it('layout.tsx retains <ServiceWorkerRegister />, all 6 core files remain intact & partner-isolated, and frontend/public has zero partner assets', () => {
       const layoutSource = fs.readFileSync(path.join(FRONTEND_DIR, 'app', 'layout.tsx'), 'utf8')
       expect(layoutSource).toContain('<ServiceWorkerRegister />')
       expect(layoutSource).toContain('<AppChromeRouteGate />')
@@ -537,16 +536,196 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
         'frontend/app/sw.ts',
       ]
 
+      const partnerIsolationRouteAndModuleRe =
+        /\/(?:(?:\((?:\?:)?)?api\\?\/(?:\)\?)?)?(?:\((?:\?:)?(?:[a-z0-9_\\/-]+\|)*)?(?:pt(?:\/|['"`?$#\\()[\]|]|$)|partners?(?:\/|-[a-z0-9]|['"`?$#\\()[\]|]|$))|[?&](?:partners?|pt)=|\??\.(?:get|getAll|has|set|append|delete)(?:\?\.)?\(\s*['"`](?:partners?|pt)['"`]|['"`](?:\.{1,2}\/|[@~]\/)[^'"`\n]*(?:partner|fumu|claim[-_]?handoff)|fumu|components\/partners?|lib\/partners?|lib\/i18n\/partner|claim[-_]?handoff|claim[-_]partners?|\b(?:x|data)-(?:partners?|pt(?!-br\b))\b|tabiji:(?:[a-z0-9-]*partners?|(?:[a-z0-9-]*-)?pt(?!-br\b))\b|partners?[-_](?:claim|lang|slug|portal|analytics|id|key|token|session|venue|auth|handoff|state|config|meta|route|walk|list|api)|partnerTranslations/i
+      const partnerIsolationSymbolRe =
+        /\b(?:_*Partners?[A-Z_]\w*|_*partners?[A-Z]\w*|_*usePartner\w*|_*isPartner\w*|[A-Za-z_][a-zA-Z0-9_]*Partner\w*|(?=[A-Z0-9_]+\b)(?:[A-Z0-9_]*PARTNERS?_[A-Z0-9_]*|[A-Z0-9_]*_PARTNERS?)|(?=[a-z0-9_]+\b)(?:[a-z0-9_]*partners?_[a-z0-9_]*|[a-z0-9_]*_partners?))\b|<\/?Partners?(?:\s|\/|>|\.)|\.[Pp]artners?\b|\b[Pp]artners?(?:(?:\r?\n[ \t]*)?\.[A-Za-z_$]\w*|\s*\?\.\s*(?:[A-Za-z_$]\w*|\[\s*['"`0-9A-Za-z_$])|\[\s*['"`0-9A-Za-z_$])/
+
       for (const rel of frozenFiles) {
-        expect(fs.existsSync(path.join(REPO_ROOT, rel))).toBe(true)
+        const fullPath = path.join(REPO_ROOT, rel)
+        expect(fs.existsSync(fullPath)).toBe(true)
+        const content = fs.readFileSync(fullPath, 'utf8')
+        expect(content, `${rel} must remain isolated from partner routes/brand/modules`).not.toMatch(
+          partnerIsolationRouteAndModuleRe
+        )
+        expect(content, `${rel} must not reference partner symbols or constants`).not.toMatch(
+          partnerIsolationSymbolRe
+        )
       }
 
-      if (fs.existsSync(path.join(REPO_ROOT, '.git'))) {
-        const diffOutput = execFileSync('git', ['diff', '--', ...frozenFiles], {
-          cwd: REPO_ROOT,
-          encoding: 'utf8',
-        })
-        expect(diffOutput.trim()).toBe('')
+      // Guardrail self-check: independently verify each regex without cross-regex masking, plus zero false positives on prose/locales
+      const routeAndModuleBypassSamples = [
+        "import { foo } from './partners/foo'",
+        "import { foo } from '../partners/bar'",
+        "import { foo } from '@/hooks/partner-state'",
+        "import { foo } from '~/hooks/partner-hooks'",
+        "import { foo } from './claim-handoff'",
+        "await fetch('/api/partners/venues')",
+        "await fetch('/partners')",
+        "await fetch('/api/partner-venues')",
+        "await fetch('/api/partners-v2')",
+        'if (/^\\/pt\\b/.test(url.pathname)) return',
+        'if (/^\\/pt$/.test(url.pathname)) return',
+        'if (/^\\/pt(?=$|\\/)/.test(url.pathname)) return',
+        'if (/^\\/pt[/?#]/.test(url.pathname)) return',
+        'if (/^\\/(pt|partners)(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(?:pt|partners)(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(share|pt)(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(?:share|pt)(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(share|partners)(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(?:api\\/)?pt(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(?:api\\/)?partners(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(api\\/)?(share|partners)(\\/|$)/.test(url.pathname)) return',
+        'matcher: /^https:\\/\\/www\\.tabijiapp\\.com\\/(share|pt)\\/.*/',
+        'if (/^\\/pt|\\/other/.test(url.pathname)) return',
+        'if (/^\\/api\\/partners\\b/.test(url.pathname)) return',
+        'if (/^\\/api\\/partners[/?#]/.test(url.pathname)) return',
+        'if (/^\\/api\\/pt[/?#]/.test(url.pathname)) return',
+        "const slug = searchParams.get('claim_partner')",
+        "const lang = searchParams.get('partner_lang')",
+        "const id = headers.get('x-partner-id')",
+        "const id = headers.get('x-partners-id')",
+        "const attr = 'data-partner-badge'",
+        "const attr = 'data-partners-list'",
+        "const id = searchParams.get('partner-id')",
+        "const id = searchParams.get('partners-id')",
+        "localStorage.getItem('tabiji:partner-session')",
+        "localStorage.getItem('tabiji:partners-session')",
+        "const layerId = 'partner-walk-route'",
+        'const handoff = readClaimHandoff()',
+        'const pendingHandoff: ClaimHandoff | null = null',
+        "window.addEventListener('tabiji:pending-partner-claim', handler)",
+        'const logo = <FumuLogo />',
+        'const envId = process.env.NEXT_PUBLIC_PARTNER_FUMU_PUBLIC_ID',
+        "await fetch('/api/trips?partner=tokyo')",
+        "await fetch('/share/abc?lang=en&partner=tokyo')",
+        "await fetch('/api/trips?partners=all')",
+        "await fetch('/api/trips?pt=tokyo')",
+        "const slug = searchParams.get('partner')",
+        "const hasPt = searchParams.has('pt')",
+        "const id = headers.get('x-partner')",
+        "const ids = headers.get('x-partners')",
+        'const el = <div data-partner={slug} />',
+        "localStorage.getItem('tabiji:partner')",
+        "window.addEventListener('tabiji:partner-updated', handler)",
+        "const slug = searchParams?.get('partner')",
+        "const slug = searchParams.get?.('partner')",
+        "const slug = params.get('partner')",
+        "const pt = new URLSearchParams(s).get('pt')",
+        "localStorage.getItem('tabiji:pt')",
+        "window.addEventListener('tabiji:pt-claim', handler)",
+        'const el = <div data-pt={slug} />',
+        "const id = headers.get('x-pt')",
+      ]
+      for (const sample of routeAndModuleBypassSamples) {
+        expect(
+          partnerIsolationRouteAndModuleRe.test(sample),
+          `Route/module regex must independently catch bypass sample: ${sample}`
+        ).toBe(true)
+      }
+
+      const symbolBypassSamples = [
+        'const el = <PartnerBanner />',
+        'const el = <Partner />',
+        'const el = <Partners />',
+        'const el = <PartnersList />',
+        'const el = <Partner.Header />',
+        'const el = <Partners.List />',
+        'const el = </Partner>',
+        'const api = partnersApi',
+        'const session = usePartnerSession()',
+        'const visible = isPartnerRoute(pathname)',
+        'const slug = partnerSlug',
+        'const slug = _partnerSlug',
+        'const cur = _partner',
+        'const list = _partners',
+        'const raw = _PARTNER',
+        'const all = _PARTNERS',
+        'const url = Partner_URL',
+        'const venue = getPartner()',
+        'const venue = _getPartner()',
+        'const res = api.partners.claim()',
+        'const slug = partner.slug',
+        'await claimPartner(slug)',
+        'const pending: PendingPartnerClaim | null = null',
+        'const key = PARTNER_PORTAL_LANG_KEY',
+        'const url = PARTNERS_API_URL',
+        'const meta = CLAIMABLE_PARTNER_META[slug]',
+        'const og = DEFAULT_PARTNER_OG_IMAGE',
+        'const cur = ACTIVE_PARTNER',
+        'const list = ACTIVE_PARTNERS',
+        "const q = 'claim_partner'",
+        "const l = 'partner_lang'",
+        "const k = 'partners_list'",
+        'const slug = partner?.slug',
+        'const items = partners?.map((p) => p.id)',
+        'const first = partners?.[0]',
+        "const slug = partner['slug']",
+        "const slug = partner[ 'slug' ]",
+        'const first = partners?.[ 0 ]',
+        'const slug = partner?.   slug',
+      ]
+      for (const sample of symbolBypassSamples) {
+        expect(
+          partnerIsolationSymbolRe.test(sample),
+          `Symbol regex must independently catch bypass sample: ${sample}`
+        ).toBe(true)
+      }
+
+      const safeSamples = [
+        'travel partner note',
+        'Add your travel partner to share expenses',
+        'Add your travel partner. Next sentence',
+        'Partner with Tabiji',
+        'BECOME A PARTNER',
+        'Co-Partner Program',
+        'partner-friendly layout',
+        "const locale = '/pt-br/guide'",
+        "const path = '/pts/list'",
+        'if (/^\\/(share|pt-br)(\\/|$)/.test(url.pathname)) return',
+        'if (/^\\/(share|pts)(\\/|$)/.test(url.pathname)) return',
+        'const x = flag | pt',
+        'const y = fn(pt)',
+        'matcher: /^https:\\/\\/tiles\\.openfreemap\\.org\\/(styles|fonts|sprites)\\/.*/',
+        'Add your travel partner [optional]',
+        "const key = 'tabiji:prompt'",
+        "const key = 'tabiji:pt-br'",
+        "const el = <div data-pt-br='1' />",
+      ]
+      for (const sample of safeSamples) {
+        expect(partnerIsolationRouteAndModuleRe.test(sample), `Route/module false positive: ${sample}`).toBe(false)
+        expect(partnerIsolationSymbolRe.test(sample), `Symbol false positive: ${sample}`).toBe(false)
+      }
+
+      // ReDoS regression guard: lookahead-guarded symbol branches and grouped route alternation must run in linear time
+      const measureMinMs = (fn: () => void, runs = 3) => {
+        let minMs = Number.POSITIVE_INFINITY
+        for (let i = 0; i < runs; i += 1) {
+          const t0 = performance.now()
+          fn()
+          minMs = Math.min(minMs, performance.now() - t0)
+        }
+        return minMs
+      }
+      for (const adversarialSymbol of [
+        'PARTNER_'.repeat(1000) + 'x',
+        'partner_'.repeat(1000) + 'X',
+      ]) {
+        expect(
+          measureMinMs(() => {
+            expect(partnerIsolationSymbolRe.test(adversarialSymbol)).toBe(false)
+          })
+        ).toBeLessThan(250)
+      }
+      for (const adversarialRoute of [
+        '/(' + 'a|'.repeat(1000) + 'x',
+        '/(api/)?(' + 'a|'.repeat(1000) + 'x',
+      ]) {
+        expect(
+          measureMinMs(() => {
+            expect(partnerIsolationRouteAndModuleRe.test(adversarialRoute)).toBe(false)
+          })
+        ).toBeLessThan(250)
       }
 
       const publicFiles: string[] = []

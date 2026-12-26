@@ -1,0 +1,52 @@
+[
+  {
+    "id": "backend/tests/test_capsules_security_sentinel.py:residual_protected_user_uuids_in_unit_test",
+    "file_path": "backend/tests/test_capsules_security_sentinel.py",
+    "start_line": 235,
+    "end_line": 276,
+    "line_ranges": [[235, 276]],
+    "severity": "medium",
+    "attack_vector": "residual_protected_user_uuid_exposure_in_unit_test",
+    "hypothesis": "Unit tests in test_capsules_security_sentinel.py still embed non-synthetic or protected production/friends user UUIDs, or broke RFC 4122 v4 validation or realname hydration fallback assertions when replacing them with synthetic placeholders."
+  },
+  {
+    "id": "backend/tests/test_test_user_pool_sentinel.py:forbidden_uuid_sentinel_coverage_and_blindspots",
+    "file_path": "backend/tests/test_test_user_pool_sentinel.py",
+    "start_line": 45,
+    "end_line": 250,
+    "line_ranges": [[45, 70], [160, 250]],
+    "severity": "medium",
+    "attack_vector": "forbidden_uuid_sentinel_scan_blindspot_or_overbroad_exclusion",
+    "hypothesis": "The forbidden protected-UUID sentinel scanner in test_test_user_pool_sentinel.py still misses leaks in docs/security, supabase/migrations, or cloudflare, over-excludes tracked non-findings_*.json files or findings/ subdirectories outside docs/security, fails to prune node_modules/.wrangler, or misses PIG_USER_SHA256 / AIMEE_USER_SHA256."
+  },
+  {
+    "id": "backend/Dockerfile.prod:dockerfile_prod_python314_hardening_parity",
+    "file_path": "backend/Dockerfile.prod",
+    "start_line": 1,
+    "end_line": 30,
+    "line_ranges": [[1, 30]],
+    "severity": "medium",
+    "attack_vector": "container_root_execution_port_hardcoding_signal_loss_or_query_log_leak",
+    "hypothesis": "backend/Dockerfile.prod still runs uvicorn as root, fails to grant /app ownership to appuser, hardcodes port 8000 instead of honoring ENV PORT, breaks PID 1 SIGTERM delivery via sh -c without exec, omits --timeout-graceful-shutdown 8, or leaves uvicorn HTTP access logs enabled."
+  },
+  {
+    "id": "backend/.dockerignore:dockerignore_build_context_secret_and_log_exclusion",
+    "file_path": "backend/.dockerignore",
+    "start_line": 1,
+    "end_line": 23,
+    "line_ranges": [[1, 23]],
+    "severity": "low",
+    "attack_vector": "docker_build_context_secret_or_key_leak",
+    "hypothesis": "backend/.dockerignore still permits .env.* variants (root or nested), *.pem, or *.key files into the Docker build context, or unintentionally blocks .env.example."
+  },
+  {
+    "id": "frontend/__tests__/partner-portal-sentinel.test.tsx:partner_isolation_post_r4_reverify",
+    "file_path": "frontend/__tests__/partner-portal-sentinel.test.tsx",
+    "start_line": 530,
+    "end_line": 735,
+    "line_ranges": [[530, 735]],
+    "severity": "low",
+    "attack_vector": "partner_isolation_regex_bypass_false_positive_redos_or_ci_timing_flake",
+    "hypothesis": "After the post-R4 remediation, partnerIsolationRouteAndModuleRe or partnerIsolationSymbolRe still suffers super-linear ReDoS backtracking, cross-regex masking, misses whitespace-padded bracket/optional-chain partner access or optional-chained/non-searchParams query reads or tabiji:pt/data-pt/x-pt keys, false-positives on pt-br/prose safe samples, or retains a flaky single-shot <10ms cold timing assertion."
+  }
+]

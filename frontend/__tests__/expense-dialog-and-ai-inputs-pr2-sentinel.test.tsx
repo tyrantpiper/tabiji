@@ -5,7 +5,7 @@ import fs from 'fs'
 import path from 'path'
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, fireEvent, waitFor, act, cleanup } from '@testing-library/react'
 import { toast } from 'sonner'
 
 vi.mock('sonner', () => ({
@@ -75,6 +75,7 @@ import { ExpenseDialog } from '@/components/expense-dialog'
 import { AiImportTripWizard } from '@/components/itinerary/AiImportTripWizard'
 import { uploadCapsulePhotoToCloudinary } from '@/lib/capsule-upload'
 import { aiApi, cloudinaryApi } from '@/lib/api'
+import { getExchangeRate, getAllSupportedCurrencies } from '@/lib/currency'
 import { compressImage } from '@/lib/image-utils'
 
 describe('🛡️ PR 2 ExpenseDialog Direct-Pass Receipt & Upload Hardening Sentinel', () => {
@@ -83,10 +84,11 @@ describe('🛡️ PR 2 ExpenseDialog Direct-Pass Receipt & Upload Hardening Sent
     beforeEach(() => {
         vi.clearAllMocks()
         localStorage.clear()
-        localStorage.setItem('user_uuid', '3f7abf22-b447-4281-b240-584549c79943')
+        localStorage.setItem('user_uuid', '00000000-0000-4000-8000-000000000006')
     })
 
     afterEach(() => {
+        cleanup()
         globalThis.XMLHttpRequest = origXhr
         vi.restoreAllMocks()
     })
@@ -484,5 +486,205 @@ describe('🛡️ PR 2 ExpenseDialog Direct-Pass Receipt & Upload Hardening Sent
         })
         expect(toast.error).toHaveBeenCalledTimes(1)
         expect(toast.success).not.toHaveBeenCalled()
+    })
+
+    it('ExpenseDialog catches rejections from getExchangeRate and getAllSupportedCurrencies without unhandledRejection and preserves unmount/race guards', async () => {
+        const unhandled: unknown[] = []
+        const onUnhandled = (reason: unknown) => {
+            unhandled.push(reason)
+        }
+        process.on('unhandledRejection', onUnhandled)
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+        try {
+            // 1. Both async currency helpers reject while dialog is open -> zero unhandledRejection & dialog stays mounted/usable
+            vi.mocked(getExchangeRate).mockRejectedValueOnce(new Error('rate fetch failed'))
+            vi.mocked(getAllSupportedCurrencies).mockRejectedValueOnce(new Error('currency list failed'))
+
+            const { baseElement, unmount } = render(
+                <ExpenseDialog
+                    open={true}
+                    onOpenChange={vi.fn()}
+                    editItem={null}
+                    activeTripId="trip-1"
+                    activeTrip={{ id: 'trip-1', title: 'Tokyo', start_date: '2026-11-10', end_date: '2026-11-15' }}
+                    selectedCurrency="JPY"
+                    onSaveSuccess={vi.fn()}
+                />
+            )
+
+            await act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+
+            expect(getExchangeRate).toHaveBeenCalledWith('JPY')
+            expect(getAllSupportedCurrencies).toHaveBeenCalledTimes(1)
+            expect(unhandled).toEqual([])
+            expect(consoleErrorSpy).toHaveBeenCalledWith('Failed to fetch exchange rate:', expect.any(Error))
+            expect(consoleErrorSpy).toHaveBeenCalledWith('Failed to fetch supported currencies:', expect.any(Error))
+
+            // Dialog remains mounted and interactive (real user input still updates controlled state)
+            const dialog = baseElement.querySelector('[role="dialog"]')
+            expect(dialog).toBeTruthy()
+            const textInputs = baseElement.querySelectorAll('input[type="text"], input:not([type])')
+            expect(textInputs.length).toBeGreaterThan(0)
+            const firstTextInput = textInputs[0] as HTMLInputElement
+            fireEvent.change(firstTextInput, { target: { value: 'Ichiran Ramen' } })
+            expect(firstTextInput.value).toBe('Ichiran Ramen')
+            unmount()
+
+            // 2. Unmount before pending rate/list promises reject -> clears 150ms deferred timer, zero unhandledRejection, no crash
+            const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+            let rejectDeferredRate!: (err: Error) => void
+            let rejectDeferredList!: (err: Error) => void
+            vi.mocked(getExchangeRate).mockImplementationOnce(
+                () =>
+                    new Promise<number>((_resolve, reject) => {
+                        rejectDeferredRate = reject
+                    })
+            )
+            vi.mocked(getAllSupportedCurrencies).mockImplementationOnce(
+                () =>
+                    new Promise((_resolve, reject) => {
+                        rejectDeferredList = reject
+                    })
+            )
+
+            const second = render(
+                <ExpenseDialog
+                    open={true}
+                    onOpenChange={vi.fn()}
+                    editItem={null}
+                    activeTripId="trip-1"
+                    activeTrip={{ id: 'trip-1', title: 'Tokyo', start_date: '2026-11-10', end_date: '2026-11-15' }}
+                    selectedCurrency="JPY"
+                    onSaveSuccess={vi.fn()}
+                />
+            )
+            second.unmount()
+            expect(clearTimeoutSpy).toHaveBeenCalled()
+            clearTimeoutSpy.mockRestore()
+
+            await act(async () => {
+                rejectDeferredRate(new Error('late rate failure'))
+                rejectDeferredList(new Error('late list failure'))
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            expect(unhandled).toEqual([])
+
+            // 3. skipRateFetchRef preservation for existing editItem exchange_rate
+            vi.mocked(getExchangeRate).mockClear()
+            const third = render(
+                <ExpenseDialog
+                    open={true}
+                    onOpenChange={vi.fn()}
+                    editItem={{
+                        id: 'exp-historical',
+                        title: 'Ramen',
+                        amount: 1000,
+                        currency: 'JPY',
+                        exchange_rate: 0.25,
+                        is_public: true,
+                    }}
+                    activeTripId="trip-1"
+                    activeTrip={{ id: 'trip-1', title: 'Tokyo', start_date: '2026-11-10', end_date: '2026-11-15' }}
+                    selectedCurrency="JPY"
+                    onSaveSuccess={vi.fn()}
+                />
+            )
+            await act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            expect(getExchangeRate).not.toHaveBeenCalled()
+            expect(third.baseElement.textContent).toContain('NT$ 250')
+            third.unmount()
+
+            // 4. Stale slower currency response (resolve or reject) must NOT overwrite newer currency rate or emit unhandledRejection
+            let resolveStaleJpy!: (rate: number) => void
+            let rejectStaleUsd!: (err: Error) => void
+            vi.mocked(getExchangeRate)
+                .mockImplementationOnce(
+                    () =>
+                        new Promise<number>((resolve) => {
+                            resolveStaleJpy = resolve
+                        })
+                )
+                .mockImplementationOnce(
+                    () =>
+                        new Promise<number>((_resolve, reject) => {
+                            rejectStaleUsd = reject
+                        })
+                )
+                .mockResolvedValueOnce(35.0)
+            const fourth = render(
+                <ExpenseDialog
+                    open={true}
+                    onOpenChange={vi.fn()}
+                    editItem={{
+                        id: 'exp-race-jpy',
+                        title: 'Coffee',
+                        amount: 100,
+                        currency: 'JPY',
+                        is_public: true,
+                    }}
+                    activeTripId="trip-1"
+                    activeTrip={{ id: 'trip-1', title: 'Tokyo', start_date: '2026-11-10', end_date: '2026-11-15' }}
+                    selectedCurrency="JPY"
+                    onSaveSuccess={vi.fn()}
+                />
+            )
+            fourth.rerender(
+                <ExpenseDialog
+                    open={true}
+                    onOpenChange={vi.fn()}
+                    editItem={{
+                        id: 'exp-race-usd',
+                        title: 'Burger',
+                        amount: 100,
+                        currency: 'USD',
+                        is_public: true,
+                    }}
+                    activeTripId="trip-1"
+                    activeTrip={{ id: 'trip-1', title: 'Tokyo', start_date: '2026-11-10', end_date: '2026-11-15' }}
+                    selectedCurrency="USD"
+                    onSaveSuccess={vi.fn()}
+                />
+            )
+            fourth.rerender(
+                <ExpenseDialog
+                    open={true}
+                    onOpenChange={vi.fn()}
+                    editItem={{
+                        id: 'exp-race-eur',
+                        title: 'Pasta',
+                        amount: 100,
+                        currency: 'EUR',
+                        is_public: true,
+                    }}
+                    activeTripId="trip-1"
+                    activeTrip={{ id: 'trip-1', title: 'Tokyo', start_date: '2026-11-10', end_date: '2026-11-15' }}
+                    selectedCurrency="EUR"
+                    onSaveSuccess={vi.fn()}
+                />
+            )
+            expect(getExchangeRate).toHaveBeenNthCalledWith(1, 'JPY')
+            expect(getExchangeRate).toHaveBeenNthCalledWith(2, 'USD')
+            expect(getExchangeRate).toHaveBeenNthCalledWith(3, 'EUR')
+            await waitFor(() => {
+                expect(fourth.baseElement.textContent).toContain('NT$ 3,500')
+            })
+            await act(async () => {
+                resolveStaleJpy(0.99)
+                rejectStaleUsd(new Error('stale usd fetch failed'))
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            expect(unhandled).toEqual([])
+            expect(fourth.baseElement.textContent).toContain('NT$ 3,500')
+            expect(fourth.baseElement.textContent).not.toContain('NT$ 99')
+            fourth.unmount()
+        } finally {
+            process.off('unhandledRejection', onUnhandled)
+            consoleErrorSpy.mockRestore()
+        }
     })
 })

@@ -75,7 +75,7 @@ function createMockJwt(payload: Record<string, unknown>): string {
     return `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc(payload)}.mock_sig`
 }
 
-const TEST_UID = '3f7abf22-b447-4281-b240-584549c79943'
+const TEST_UID = '00000000-0000-4000-8000-000000000006'
 
 const SAMPLE_TRIP: Trip = {
     id: 'trip-upload-test',

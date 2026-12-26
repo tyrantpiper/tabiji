@@ -208,7 +208,7 @@ def test_sentinel_poc_legacy_and_modern_token_verification():
     from utils.deps import get_session_secret
 
     secret = get_session_secret()
-    test_uid = "3f7abf22-b447-4281-b240-584549c79943"
+    test_uid = "00000000-0000-4000-8000-000000000006"
 
     # 1. Token format Gemini is holding right now (type='session', no iss)
     legacy_token = jwt.encode(

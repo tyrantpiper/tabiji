@@ -21,7 +21,7 @@ from utils.deps import get_session_secret
 
 client = TestClient(app)
 
-ALICE_UUID = "3f7abf22-b447-4281-b240-584549c79943"
+ALICE_UUID = "00000000-0000-4000-8000-000000000006"
 
 
 def _make_pkce_pair(verifier: str = "sentinel_perplexity_pkce_verifier_2026_secure"):

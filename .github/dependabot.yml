@@ -9,6 +9,8 @@ updates:
       npm-dependencies:
         patterns:
           - "*"
+        exclude-patterns:
+          - "maplibre-gl"
         update-types:
           - "minor"
           - "patch"

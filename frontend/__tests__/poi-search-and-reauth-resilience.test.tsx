@@ -81,7 +81,7 @@ describe('Cross-Origin Reauth Restoration, SWR 401 Guards & Resilient POISearch'
         __resetTripDetailMutateMapForTesting()
         __resetSyncProcessingForTesting()
         mockIsUserLoggedIn.mockReturnValue(true)
-        localStorage.setItem('user_uuid', '3f7abf22-b447-4281-b240-584549c79943')
+        localStorage.setItem('user_uuid', '00000000-0000-4000-8000-000000000006')
         localStorage.setItem('user_nickname', 'Ryan')
         localStorage.setItem('tabidachi_lang', 'zh')
         Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
@@ -108,7 +108,7 @@ describe('Cross-Origin Reauth Restoration, SWR 401 Guards & Resilient POISearch'
 
         let expensesFetchCount = 0
         const TestHarness = () => {
-            useExpenses('trip-123', '3f7abf22-b447-4281-b240-584549c79943')
+            useExpenses('trip-123', '00000000-0000-4000-8000-000000000006')
             return <SessionReauthModal />
         }
 
@@ -259,12 +259,12 @@ describe('Cross-Origin Reauth Restoration, SWR 401 Guards & Resilient POISearch'
         }) as unknown as typeof fetch
 
         const MultiSubscriber = () => {
-            useExpenses('trip-dup', '3f7abf22-b447-4281-b240-584549c79943')
-            useTripCapsules('trip-dup', '3f7abf22-b447-4281-b240-584549c79943')
-            useTripDetail('trip-dup', '3f7abf22-b447-4281-b240-584549c79943')
-            useTripDetail('trip-dup', '3f7abf22-b447-4281-b240-584549c79943')
-            useTripDetail('trip-dup', '3f7abf22-b447-4281-b240-584549c79943')
-            useTripDetail('trip-dup', '3f7abf22-b447-4281-b240-584549c79943')
+            useExpenses('trip-dup', '00000000-0000-4000-8000-000000000006')
+            useTripCapsules('trip-dup', '00000000-0000-4000-8000-000000000006')
+            useTripDetail('trip-dup', '00000000-0000-4000-8000-000000000006')
+            useTripDetail('trip-dup', '00000000-0000-4000-8000-000000000006')
+            useTripDetail('trip-dup', '00000000-0000-4000-8000-000000000006')
+            useTripDetail('trip-dup', '00000000-0000-4000-8000-000000000006')
             return <div>mounted</div>
         }
 

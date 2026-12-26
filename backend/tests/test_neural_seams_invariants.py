@@ -34,14 +34,14 @@ def test_seam_09_container_keepalive_hierarchy_invariant():
     dockerfile = REPO_ROOT / "backend" / "Dockerfile"
     assert dockerfile.exists()
     content = dockerfile.read_text(encoding="utf-8")
-    assert "--keep-alive 65" in content or re.search(r"--keep-alive\s+65", content), \
-        "backend/Dockerfile must declare --keep-alive 65 for Gunicorn"
+    assert re.search(r"(?:--timeout-keep-alive|--keep-alive)\s+65\b", content), \
+        "backend/Dockerfile must declare --timeout-keep-alive 65 or --keep-alive 65"
 
     # 2. Prod Dockerfile
     dockerfile_prod = REPO_ROOT / "backend" / "Dockerfile.prod"
     if dockerfile_prod.exists():
         prod_content = dockerfile_prod.read_text(encoding="utf-8")
-        assert "--timeout-keep-alive" in prod_content and "65" in prod_content, \
+        assert re.search(r"--timeout-keep-alive(?:[\"'],\s*[\"']|\s+)65\b", prod_content), \
             "backend/Dockerfile.prod must declare --timeout-keep-alive 65 for Uvicorn"
 
     # 3. Local main.py

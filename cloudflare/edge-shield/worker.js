@@ -50,18 +50,89 @@ function abortedResponse() {
   return new Response(null, { status: 499 });
 }
 
-// Web Crypto API helper to verify HS256 JWT in Cloudflare Worker
-async function verifyJwtSub(authHeader, secret) {
-  if (!authHeader || !authHeader.startsWith("Bearer ") || !secret) {
+const MAX_JWT_LEN = 16384;
+const MAX_JWT_JSON_DEPTH = 32;
+const BASE64URL_SEGMENT_REGEX = /^[A-Za-z0-9_-]+$/;
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+function decodeBase64UrlSegment(seg) {
+  if (!seg || !BASE64URL_SEGMENT_REGEX.test(seg)) {
     return null;
   }
-  const token = authHeader.substring(7).trim();
+  const rem = seg.length % 4;
+  if (rem === 1) {
+    return null;
+  }
+  if (rem === 2 && (BASE64URL_ALPHABET.indexOf(seg.charAt(seg.length - 1)) & 0x0f) !== 0) {
+    return null;
+  }
+  if (rem === 3 && (BASE64URL_ALPHABET.indexOf(seg.charAt(seg.length - 1)) & 0x03) !== 0) {
+    return null;
+  }
+  const padLen = (4 - rem) % 4;
+  return atob(seg.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen));
+}
+
+function jsonNestingExceeds(raw, maxDepth = MAX_JWT_JSON_DEPTH) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw.charCodeAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (c === 0x5c) {
+        escaped = true;
+      } else if (c === 0x22) {
+        inString = false;
+      }
+    } else if (c === 0x22) {
+      inString = true;
+    } else if (c === 0x7b || c === 0x5b) {
+      depth += 1;
+      if (depth > maxDepth) {
+        return true;
+      }
+    } else if (c === 0x7d || c === 0x5d) {
+      if (depth > 0) {
+        depth -= 1;
+      }
+    }
+  }
+  return false;
+}
+
+// Web Crypto API helper to verify HS256 JWT in Cloudflare Worker
+async function verifyJwtSub(authHeader, secret) {
+  if (
+    !authHeader ||
+    typeof authHeader !== "string" ||
+    authHeader.length > MAX_JWT_LEN + 64 ||
+    !authHeader.startsWith("Bearer ") ||
+    !secret ||
+    typeof secret !== "string"
+  ) {
+    return null;
+  }
+  const token = authHeader.substring(7).replace(/[ \t]+$/, "");
+  if (!token || token.length > MAX_JWT_LEN) return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
 
   const [headerB64, payloadB64, signatureB64] = parts;
   try {
-    const signatureBin = Uint8Array.from(atob(signatureB64.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const headerRaw = decodeBase64UrlSegment(headerB64);
+    const payloadRaw = decodeBase64UrlSegment(payloadB64);
+    const signatureRaw = decodeBase64UrlSegment(signatureB64);
+    if (!headerRaw || !payloadRaw || !signatureRaw || signatureRaw.length !== 32) {
+      return null;
+    }
+    if (jsonNestingExceeds(headerRaw) || jsonNestingExceeds(payloadRaw)) {
+      return null;
+    }
+
+    const signatureBin = Uint8Array.from(signatureRaw, c => c.charCodeAt(0));
     const enc = new TextEncoder();
     const cryptoKey = await crypto.subtle.importKey(
       "raw",
@@ -74,13 +145,40 @@ async function verifyJwtSub(authHeader, secret) {
     const isValid = await crypto.subtle.verify("HMAC", cryptoKey, signatureBin, data);
     if (!isValid) return null;
 
-    const payload = JSON.parse(atob(payloadB64.replace(/-/g, "+").replace(/_/g, "/")));
-    const now = Math.floor(Date.now() / 1000);
-    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp < now) {
+    const header = JSON.parse(headerRaw);
+    if (
+      !header ||
+      typeof header !== "object" ||
+      Array.isArray(header) ||
+      Object.getPrototypeOf(header) !== Object.prototype ||
+      header.alg !== "HS256"
+    ) {
       return null;
     }
-    const sub = payload?.sub ? String(payload.sub).trim() : "";
-    return UUID_V4_REGEX.test(sub) ? sub : null;
+
+    const payload = JSON.parse(payloadRaw);
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      Array.isArray(payload) ||
+      Object.getPrototypeOf(payload) !== Object.prototype
+    ) {
+      return null;
+    }
+    if (payload.iss !== "tabiji-core" || payload.type !== "device_session") {
+      return null;
+    }
+    const now = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= now) {
+      return null;
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, "nbf")) {
+      if (typeof payload.nbf !== "number" || !Number.isFinite(payload.nbf) || payload.nbf > now) {
+        return null;
+      }
+    }
+    const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
+    return UUID_V4_REGEX.test(sub) ? sub.toLowerCase() : null;
   } catch (err) {
     return null;
   }
@@ -134,6 +232,7 @@ export default {
             headers: {
               ...CORS_HEADERS,
               "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
             },
           });
         }
@@ -167,6 +266,7 @@ export default {
         headers: {
           ...CORS_HEADERS,
           "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
         },
       });
     }

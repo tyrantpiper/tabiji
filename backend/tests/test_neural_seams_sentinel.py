@@ -24,16 +24,16 @@ def test_dockerfile_keepalive_configuration():
     
     content = dockerfile_path.read_text(encoding="utf-8")
     
-    # 檢查 Gunicorn 啟動參數是否含有 --keep-alive 65
-    has_keepalive = bool(re.search(r"--keep-alive\s+65", content) or "--keep-alive" in content)
+    # 檢查容器啟動參數是否含有 --timeout-keep-alive 65 或 --keep-alive 65
+    has_keepalive = bool(re.search(r"(?:--timeout-keep-alive|--keep-alive)\s+65\b", content))
     
-    # 目前 Dockerfile 尚未配置 --keep-alive 65，此處實證其脆弱性或宣告期望防線
-    # 若未包含，此測試將指出該 Seam 存在靜默斷連風險
+    # 目前 Dockerfile 須配置 keep-alive 65s，防止與上游代理 60s 視窗倒掛造成靜默斷連
     dockerfile_prod_path = REPO_ROOT / "backend" / "Dockerfile.prod"
     prod_content = dockerfile_prod_path.read_text(encoding="utf-8") if dockerfile_prod_path.exists() else ""
     
-    assert has_keepalive, "backend/Dockerfile must contain --keep-alive 65"
-    assert "--timeout-keep-alive" in prod_content or "--keep-alive" in prod_content, "backend/Dockerfile.prod must contain --timeout-keep-alive 65"
+    assert has_keepalive, "backend/Dockerfile must contain --timeout-keep-alive 65 or --keep-alive 65"
+    assert re.search(r"--timeout-keep-alive(?:[\"'],\s*[\"']|\s+)65\b", prod_content), \
+        "backend/Dockerfile.prod must contain --timeout-keep-alive 65"
 
 
 def test_main_py_local_keepalive_invariance():

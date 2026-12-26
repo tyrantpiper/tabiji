@@ -9,12 +9,16 @@ function createMockJwt(payload: Record<string, unknown>): string {
     return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url(payload)}.sig`
 }
 
-async function signRealHs256Jwt(payload: Record<string, unknown>, secret: string): Promise<string> {
+async function signRealHs256Jwt(
+    payload: unknown,
+    secret: string,
+    headerObj: unknown = { alg: 'HS256', typ: 'JWT' }
+): Promise<string> {
     const b64url = (input: Uint8Array | string) => {
         const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : Buffer.from(input)
         return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
     }
-    const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+    const header = b64url(JSON.stringify(headerObj))
     const body = b64url(JSON.stringify(payload))
     const enc = new TextEncoder()
     const key = await crypto.subtle.importKey(
@@ -40,6 +44,7 @@ function loadWorkerModule(relPath: string): { fetch: (req: Request, env: Record<
         Response,
         Headers,
         URL,
+        Date,
         crypto,
         TextEncoder,
         Uint8Array,
@@ -88,7 +93,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         mockStorage['user_uuid'] = uid
         mockStorage['user_nickname'] = 'Ryan'
 
@@ -125,7 +130,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         } = await import('@/lib/auth-session')
         __resetExchangeFailedForTesting()
 
-        mockStorage['user_uuid'] = '3f7abf22-b447-4281-b240-584549c79943'
+        mockStorage['user_uuid'] = '00000000-0000-4000-8000-000000000006'
         mockStorage['user_nickname'] = 'Ryan'
 
         const received: Array<string | undefined> = []
@@ -166,7 +171,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         const serverDetail = 'Credential has been rotated. This session is revoked.'
         const staleJwt = createMockJwt({ sub: uid, exp: Math.floor(Date.now() / 1000) + 3600 })
         mockStorage['user_uuid'] = uid
@@ -202,7 +207,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         const futureExp = Math.floor(Date.now() / 1000) + 3600
         const staleJwt = createMockJwt({ sub: uid, exp: futureExp })
         const freshJwt = createMockJwt({ sub: uid, exp: futureExp + 3600 })
@@ -303,7 +308,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         // 1. Direct workers.dev ingress to poi-service MUST return 403
         const directRes = await poiService.fetch(
             new Request('https://tabijiapp-poi-service.ryanpig228.workers.dev/api/poi/all', {
-                headers: { 'X-User-ID': '3f7abf22-b447-4281-b240-584549c79943' },
+                headers: { 'X-User-ID': '00000000-0000-4000-8000-000000000006' },
             }),
             { DB: { prepare: () => ({ bind: () => ({ all: async () => ({ results: [{ id: 'secret' }] }) }) }) } },
             {}
@@ -311,7 +316,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         expect(directRes.status).toBe(403)
 
         // 2. Unverified base64 JWT without X-User-ID or SESSION_SECRET MUST fail 401
-        const spoofedJwt = createMockJwt({ sub: '3f7abf22-b447-4281-b240-584549c79943' })
+        const spoofedJwt = createMockJwt({ sub: '00000000-0000-4000-8000-000000000006' })
         const unverifiedJwtRes = await poiService.fetch(
             new Request('https://www.tabijiapp.com/api/poi/all', {
                 headers: { Authorization: `Bearer ${spoofedJwt}` },
@@ -326,7 +331,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         await edgeShield.fetch(
             new Request('https://www.tabijiapp.com/api/poi/all', {
                 headers: {
-                    'X-User-ID': '3f7abf22-b447-4281-b240-584549c79943',
+                    'X-User-ID': '00000000-0000-4000-8000-000000000006',
                     Authorization: `Bearer ${spoofedJwt}`,
                 },
             }),
@@ -350,9 +355,9 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
 
         // 4. Signed HS256 JWT through Edge Shield + Service Binding POI Service -> 200 for legitimate user
         const secret = 'cloudflare-edge-shield-prod-secret-2026'
-        const validUid = '3f7abf22-b447-4281-b240-584549c79943'
+        const validUid = '00000000-0000-4000-8000-000000000006'
         const signedJwt = await signRealHs256Jwt(
-            { sub: validUid, iss: 'tabiji-core', exp: Math.floor(Date.now() / 1000) + 3600 },
+            { sub: validUid, iss: 'tabiji-core', type: 'device_session', exp: Math.floor(Date.now() / 1000) + 3600 },
             secret
         )
         const okRes = await edgeShield.fetch(
@@ -387,10 +392,11 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
             {}
         )
         expect(okRes.status).toBe(200)
+        expect(okRes.headers.get('Cache-Control')).toBe('no-store')
         expect(await okRes.json()).toEqual([{ id: 'poi_1', user_id: validUid }])
 
-        // 5. exp: 0 or missing exp MUST be rejected with 401 by both Edge Shield & POI Service
-        const zeroExpJwt = await signRealHs256Jwt({ sub: validUid, iss: 'tabiji-core', exp: 0 }, secret)
+        // 5. exp: 0 or missing exp MUST be rejected with 401 + no-store by both Edge Shield & POI Service
+        const zeroExpJwt = await signRealHs256Jwt({ sub: validUid, iss: 'tabiji-core', type: 'device_session', exp: 0 }, secret)
         const zeroExpShieldRes = await edgeShield.fetch(
             new Request('https://www.tabijiapp.com/api/poi/all', {
                 headers: { Authorization: `Bearer ${zeroExpJwt}` },
@@ -402,6 +408,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
             {}
         )
         expect(zeroExpShieldRes.status).toBe(401)
+        expect(zeroExpShieldRes.headers.get('Cache-Control')).toBe('no-store')
 
         const zeroExpPoiRes = await poiService.fetch(
             new Request('https://www.tabijiapp.com/api/poi/all', {
@@ -414,6 +421,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
             {}
         )
         expect(zeroExpPoiRes.status).toBe(401)
+        expect(zeroExpPoiRes.headers.get('Cache-Control')).toBe('no-store')
     })
 
     it('F7: Transient 503/offline during ensureValidSession(true) preserves backedUpValidToken across fetcherWithUserId, apiFetch, and streamChat without false modal', async () => {
@@ -424,7 +432,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         const validJwt = createMockJwt({ sub: uid, exp: Math.floor(Date.now() / 1000) + 3600 })
         mockStorage['user_uuid'] = uid
         mockStorage['user_nickname'] = 'Ryan'
@@ -490,7 +498,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         const futureExp = Math.floor(Date.now() / 1000) + 3600
         const staleJwt = createMockJwt({ sub: uid, exp: futureExp })
         const freshJwt = createMockJwt({ sub: uid, exp: futureExp + 7200 })
@@ -626,7 +634,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         mockStorage['user_uuid'] = uid
         mockStorage['user_nickname'] = 'Ryan'
 
@@ -670,7 +678,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         const oldKey = 'tbj_rec_11111111_0123456789abcdef0123456789abcdef'
         const newKey = 'tbj_rec_22222222_fedcba9876543210fedcba9876543210'
         const futureExp = Math.floor(Date.now() / 1000) + 3600
@@ -805,8 +813,8 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         expect(backendUrls).toHaveLength(3)
 
         // 2. D1 POI pool PATCH / DELETE routes still route to POI_SERVICE with valid HS256 JWT
-        const validUid = '3f7abf22-b447-4281-b240-584549c79943'
-        const validJwt = await signRealHs256Jwt({ sub: validUid, iss: 'tabiji-core', exp: Math.floor(Date.now() / 1000) + 3600 }, secret)
+        const validUid = '00000000-0000-4000-8000-000000000006'
+        const validJwt = await signRealHs256Jwt({ sub: validUid, iss: 'tabiji-core', type: 'device_session', exp: Math.floor(Date.now() / 1000) + 3600 }, secret)
         const patchRes = await edgeShield.fetch(
             new Request('https://www.tabijiapp.com/api/poi/poi_123/category', {
                 method: 'PATCH',
@@ -820,7 +828,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         expect(poiServiceCalls).toBe(1)
 
         // 3. Signed JWT with non-UUID sub is rejected 401 by Edge Shield
-        const nonUuidJwt = await signRealHs256Jwt({ sub: 'not-a-uuid', iss: 'tabiji-core', exp: Math.floor(Date.now() / 1000) + 3600 }, secret)
+        const nonUuidJwt = await signRealHs256Jwt({ sub: 'not-a-uuid', iss: 'tabiji-core', type: 'device_session', exp: Math.floor(Date.now() / 1000) + 3600 }, secret)
         const badSubRes = await edgeShield.fetch(
             new Request('https://www.tabijiapp.com/api/poi/all', {
                 headers: { Authorization: `Bearer ${nonUuidJwt}` },
@@ -829,6 +837,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
             {}
         )
         expect(badSubRes.status).toBe(401)
+        expect(badSubRes.headers.get('Cache-Control')).toBe('no-store')
     })
 
     it('F13: Concurrent stale ensureValidSession(false) + credential rotation/reanchor + ensureValidSession(true) does not wipe new token or skip new exchange', async () => {
@@ -842,7 +851,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         __resetExchangeFailedForTesting()
         process.env.TEST_AUTH_EXCHANGE = 'true'
 
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         const newKey = 'tbj_rec_44444444_0123456789abcdef0123456789abcdef'
         const futureExp = Math.floor(Date.now() / 1000) + 3600
         const reanchoredJwt = createMockJwt({ sub: uid, exp: futureExp })
@@ -995,7 +1004,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
                 body: JSON.stringify({
                     paramsToSign: {
                         timestamp: Math.floor(Date.now() / 1000),
-                        folder: 'ryan_travel/receipts/3f7abf22-b447-4281-b240-584549c79943',
+                        folder: 'ryan_travel/receipts/00000000-0000-4000-8000-000000000006',
                     },
                 }),
             }),
@@ -1018,7 +1027,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         // Verify uploadMapillaryToCloudinary consumes atomic server-returned apiKey/cloudName over stale NEXT_PUBLIC_* env
         vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME', 'stale_cloud')
         vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_API_KEY', '999999999999999')
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         mockStorage['tabiji_session_token'] = createMockJwt({ sub: uid, exp: Math.floor(Date.now() / 1000) + 3600 })
 
         let uploadUrlSeen = ''
@@ -1073,7 +1082,7 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
         // End-to-end unit check for uploadCapsulePhotoToCloudinary with atomic rotated credentials
         vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME', 'stale_cloud')
         vi.stubEnv('NEXT_PUBLIC_CLOUDINARY_API_KEY', '999999999999999')
-        const uid = '3f7abf22-b447-4281-b240-584549c79943'
+        const uid = '00000000-0000-4000-8000-000000000006'
         mockStorage['tabiji_session_token'] = createMockJwt({ sub: uid, exp: Math.floor(Date.now() / 1000) + 3600 })
 
         let seenAuthHeader: string | null = null
@@ -1135,6 +1144,237 @@ describe('🛡️ Production Auth Storm, POI Isolation, Cloudinary Gate & Edge W
             expect(xhrUrl).toBe('')
         } finally {
             globalThis.XMLHttpRequest = origXhr
+        }
+    })
+
+    it('F16: Both edge-shield & poi-service strictly enforce HS256/iss/type/exp/nbf/base64url/16KB/depth/whitespace JWT hardening and Cache-Control: no-store', async () => {
+        const edgeShield = loadWorkerModule('cloudflare/edge-shield/worker.js')
+        const poiService = loadWorkerModule('cloudflare/poi-service/worker.js')
+        const secret = 'cloudflare-hardened-jwt-secret-2026'
+        const validUid = '00000000-0000-4000-8000-00000000a006'
+        const fixedNowSec = 1_770_000_000
+        const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(fixedNowSec * 1000)
+
+        try {
+            const callBoth = async (authHeader: string) => {
+                const shieldRes = await edgeShield.fetch(
+                    new Request('https://www.tabijiapp.com/api/poi/all', {
+                        headers: { Authorization: authHeader },
+                    }),
+                    {
+                        SESSION_SECRET: secret,
+                        POI_SERVICE: {
+                            fetch: async (req: Request) =>
+                                new Response(JSON.stringify({ xUser: req.headers.get('X-User-ID') }), {
+                                    status: 200,
+                                    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+                                }),
+                        },
+                    },
+                    {}
+                )
+                let queriedUid = ''
+                const poiRes = await poiService.fetch(
+                    new Request('https://www.tabijiapp.com/api/poi/all', {
+                        headers: { Authorization: authHeader },
+                    }),
+                    {
+                        SESSION_SECRET: secret,
+                        DB: {
+                            prepare: () => ({
+                                bind: (u: string) => {
+                                    queriedUid = u
+                                    return { all: async () => ({ results: [{ id: 'poi_ok', user_id: u }] }) }
+                                },
+                            }),
+                        },
+                    },
+                    {}
+                )
+                return { shieldRes, poiRes, queriedUid }
+            }
+
+            // 1. Positive: direct poiService & edgeShield WITH SESSION_SECRET (uppercase UUID normalized + exact nbf === now & exp === now + 1) -> 200 + no-store
+            const validUpperJwt = await signRealHs256Jwt(
+                {
+                    sub: validUid.toUpperCase(),
+                    iss: 'tabiji-core',
+                    type: 'device_session',
+                    nbf: fixedNowSec,
+                    exp: fixedNowSec + 1,
+                },
+                secret
+            )
+            const okBoth = await callBoth(`Bearer ${validUpperJwt}`)
+            expect(okBoth.shieldRes.status).toBe(200)
+            expect(await okBoth.shieldRes.json()).toEqual({ xUser: validUid })
+            expect(okBoth.poiRes.status).toBe(200)
+            expect(okBoth.poiRes.headers.get('Cache-Control')).toBe('no-store')
+            expect(okBoth.queriedUid).toBe(validUid)
+            expect(await okBoth.poiRes.json()).toEqual([{ id: 'poi_ok', user_id: validUid }])
+
+            // 1b. poi-service X-User-ID fallback (when SESSION_SECRET unset) also normalizes uppercase UUID to lowercase
+            let fallbackQueriedUid = ''
+            const poiFallbackRes = await poiService.fetch(
+                new Request('https://www.tabijiapp.com/api/poi/all', {
+                    headers: { 'X-User-ID': validUid.toUpperCase() },
+                }),
+                {
+                    DB: {
+                        prepare: () => ({
+                            bind: (u: string) => {
+                                fallbackQueriedUid = u
+                                return { all: async () => ({ results: [{ id: 'poi_fb', user_id: u }] }) }
+                            },
+                        }),
+                    },
+                },
+                {}
+            )
+            expect(poiFallbackRes.status).toBe(200)
+            expect(poiFallbackRes.headers.get('Cache-Control')).toBe('no-store')
+            expect(fallbackQueriedUid).toBe(validUid)
+
+            // 2. Edge Shield 503 failover response carries Cache-Control: no-store
+            const failRes = await edgeShield.fetch(
+                new Request('https://www.tabijiapp.com/api/poi/all', {
+                    headers: { Authorization: `Bearer ${validUpperJwt}` },
+                }),
+                {
+                    SESSION_SECRET: secret,
+                    POI_SERVICE: { fetch: async () => new Response('down', { status: 500 }) },
+                },
+                {}
+            )
+            expect(failRes.status).toBe(503)
+            expect(failRes.headers.get('Cache-Control')).toBe('no-store')
+
+            // Helper to mutate unused trailing 2 bits of 43-char base64url HS256 signature (malleability attack)
+            const b64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+            const validParts = validUpperJwt.split('.')
+            const sigLastIdx = b64Alphabet.indexOf(validParts[2].charAt(validParts[2].length - 1))
+            const malleableSig = validParts[2].slice(0, -1) + b64Alphabet.charAt(sigLastIdx ^ 1)
+            const malleableJwt = `${validParts[0]}.${validParts[1]}.${malleableSig}`
+
+            const deepNestedHeaderB64 = Buffer.from('['.repeat(64) + ']'.repeat(64), 'utf8')
+                .toString('base64')
+                .replace(/\+/g, '-')
+                .replace(/\//g, '_')
+                .replace(/=+$/g, '')
+
+            // 3. Comprehensive negative matrix on BOTH workers -> 401 + Cache-Control: no-store
+            const negativeAuthHeaders: Array<[string, string]> = [
+                [
+                    'mcp_refresh token',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', type: 'mcp_refresh', exp: fixedNowSec + 3600 },
+                        secret
+                    )}`,
+                ],
+                [
+                    'missing type',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', exp: fixedNowSec + 3600 },
+                        secret
+                    )}`,
+                ],
+                [
+                    'wrong iss',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-oauth-code', type: 'device_session', exp: fixedNowSec + 3600 },
+                        secret
+                    )}`,
+                ],
+                [
+                    'alg none header',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', type: 'device_session', exp: fixedNowSec + 3600 },
+                        secret,
+                        { alg: 'none', typ: 'JWT' }
+                    )}`,
+                ],
+                [
+                    'exp === now exact boundary',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', type: 'device_session', exp: fixedNowSec },
+                        secret
+                    )}`,
+                ],
+                [
+                    'future nbf (now + 1)',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', type: 'device_session', nbf: fixedNowSec + 1, exp: fixedNowSec + 3600 },
+                        secret
+                    )}`,
+                ],
+                [
+                    'nbf null',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', type: 'device_session', nbf: null, exp: fixedNowSec + 3600 },
+                        secret
+                    )}`,
+                ],
+                [
+                    'array header',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', type: 'device_session', exp: fixedNowSec + 3600 },
+                        secret,
+                        ['HS256']
+                    )}`,
+                ],
+                [
+                    'array payload',
+                    `Bearer ${await signRealHs256Jwt(
+                        [validUid, 'tabiji-core', 'device_session'],
+                        secret
+                    )}`,
+                ],
+                [
+                    'oversized >16KB token',
+                    `Bearer ${await signRealHs256Jwt(
+                        { sub: validUid, iss: 'tabiji-core', type: 'device_session', exp: fixedNowSec + 3600, pad: 'a'.repeat(17000) },
+                        secret
+                    )}`,
+                ],
+                [
+                    'rem === 1 base64url segment',
+                    'Bearer eyJhbGciOiJIUzI1NiJ9.a.c2ln',
+                ],
+                [
+                    'non-base64url padding/chars',
+                    'Bearer eyJhbGciOiJIUzI1NiJ9=.eyJzdWIiOiJ4In0=.c2ln',
+                ],
+                [
+                    'double space after Bearer',
+                    `Bearer  ${validUpperJwt}`,
+                ],
+                [
+                    'tab after Bearer',
+                    `Bearer \t${validUpperJwt}`,
+                ],
+                [
+                    '50KB whitespace-padded Authorization header',
+                    `Bearer ${' '.repeat(50000)}${validUpperJwt}`,
+                ],
+                [
+                    'non-canonical malleable base64url signature bits',
+                    `Bearer ${malleableJwt}`,
+                ],
+                [
+                    'deeply nested JSON header (>32 depth)',
+                    `Bearer ${deepNestedHeaderB64}.${validParts[1]}.${validParts[2]}`,
+                ],
+            ]
+
+            for (const [label, badAuthHeader] of negativeAuthHeaders) {
+                const { shieldRes, poiRes } = await callBoth(badAuthHeader)
+                expect(shieldRes.status, `edge-shield must reject ${label}`).toBe(401)
+                expect(shieldRes.headers.get('Cache-Control'), `edge-shield 401 no-store for ${label}`).toBe('no-store')
+                expect(poiRes.status, `poi-service must reject ${label}`).toBe(401)
+                expect(poiRes.headers.get('Cache-Control'), `poi-service 401 no-store for ${label}`).toBe('no-store')
+            }
+        } finally {
+            dateNowSpy.mockRestore()
         }
     })
 })

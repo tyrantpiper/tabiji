@@ -4,6 +4,7 @@ Verifies role definitions, RFC 4122 v4 Edge Shield compatibility, cross-stack ba
 fixture alignment, boundary defenses, stranger 403 access control, and zero live pollution.
 """
 import hashlib
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -48,8 +49,13 @@ FIXTURE_CORE_USER_3 = "11111111-2222-3333-4444-555555555553"
 # (NEVER embed plaintext production UUIDs in public source, tests, or docs)
 MAIN_USER_SHA256 = "1b9110f155d92fc3cee7dba9833489dd1e29c5ee57b54fafb7d7ed6b5e100d2d"
 PERSONAL_QA_SHA256 = "df53a6abe0fa38b52ecf55f21d794ac5d47e6d370af2c6ac7d6f6d3c829e0c29"
+PIG_USER_SHA256 = "1477bce74d9646ce1f156aff3b39d79b6575748a03769b5c2983b40c97c25417"
+AIMEE_USER_SHA256 = "1ff9e04628b0234bb8dcf84efcd68017971f3067291046c0cdc3d062ba787aae"
 FORBIDDEN_PUBLIC_UUID_SHA256S = frozenset({
+    MAIN_USER_SHA256,
     PERSONAL_QA_SHA256,
+    PIG_USER_SHA256,
+    AIMEE_USER_SHA256,
     # Protected external production Legacy user UUIDs (must NEVER appear in tracked public files)
     "9ab6e258e5b70848f5ceab1d236c86fb69455464e80049d181a03a04edfc1700",
     "98faa948601211050c9d5954044c094d054ced7fa0ad41b3a543f9139e0369c3",
@@ -186,24 +192,48 @@ def test_sentinel_ryan_test_env_injection_and_zero_plaintext_leak(monkeypatch):
         REPO_ROOT / "scripts",
         REPO_ROOT / ".agents" / "domains",
         REPO_ROOT / "docs" / "journals",
+        REPO_ROOT / "docs" / "security",
+        REPO_ROOT / "supabase" / "migrations",
+        REPO_ROOT / "cloudflare",
     )
-    allowed_suffixes = {".py", ".ts", ".tsx", ".js", ".mjs", ".md"}
+    allowed_suffixes = {
+        ".py", ".ts", ".tsx", ".js", ".mjs", ".md",
+        ".sql", ".diff", ".json", ".toml", ".yml", ".yaml",
+    }
+    excluded_parts = {"__pycache__", "node_modules", ".wrangler", ".next", "dist", ".git"}
+    # Already-applied historical migration is immutable in Supabase history; all future migrations remain strictly enforced.
+    immutable_historical_allowlist = frozenset({
+        "supabase/migrations/20261014_standardize_test_users.sql",
+    })
     for root in scan_roots:
         if not root.exists():
             continue
-        for file_path in root.rglob("*"):
-            if (
-                not file_path.is_file()
-                or file_path.suffix.lower() not in allowed_suffixes
-                or "__pycache__" in file_path.parts
-            ):
-                continue
-            src = file_path.read_text(encoding="utf-8", errors="ignore")
-            rel_label = file_path.relative_to(REPO_ROOT).as_posix()
-            for found_uuid in uuid_re.findall(src):
-                assert _sha256(found_uuid) not in FORBIDDEN_PUBLIC_UUID_SHA256S, (
-                    f"Plaintext protected production/QA UUID leaked into public file {rel_label}!"
-                )
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in excluded_parts]
+            dir_path = Path(dirpath)
+            for filename in filenames:
+                file_path = dir_path / filename
+                if file_path.suffix.lower() not in allowed_suffixes or not file_path.is_file():
+                    continue
+                rel_path = file_path.relative_to(REPO_ROOT)
+                if any(part in excluded_parts for part in rel_path.parts[:-1]):
+                    continue
+                rel_label = rel_path.as_posix()
+                # Mirror .gitignore (`docs/security/**/findings_*.json`): skip only gitignored local Sentinel findings
+                # caches, while enforcing tracked non-findings_* files and any `findings/` directory elsewhere.
+                if (
+                    rel_label.startswith("docs/security/")
+                    and file_path.name.startswith("findings_")
+                    and file_path.suffix.lower() == ".json"
+                ):
+                    continue
+                if rel_label in immutable_historical_allowlist:
+                    continue
+                src = file_path.read_text(encoding="utf-8", errors="ignore")
+                for found_uuid in uuid_re.findall(src):
+                    assert _sha256(found_uuid) not in FORBIDDEN_PUBLIC_UUID_SHA256S, (
+                        f"Plaintext protected production/QA UUID leaked into public file {rel_label}!"
+                    )
 
     for role in ("OWNER", "EDITOR", "VIEWER", "CAPSULE", "STRANGER", "RYAN_TEST"):
         assert role in frontend_src

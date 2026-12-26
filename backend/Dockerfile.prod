@@ -1,7 +1,7 @@
 # Production Dockerfile for Oracle Cloud / Generic Docker
 
 # 1. Base Image - Lightweight Python
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 # 2. Set Workdir
 WORKDIR /app
@@ -13,8 +13,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 4. App Code
-COPY . .
+# 4. App Code & Non-Root User
+RUN groupadd --system appuser && useradd --system --gid appuser --create-home appuser \
+    && chown appuser:appuser /app
+COPY --chown=appuser:appuser . .
+USER appuser
 
 # 5. Build arguments & Env Vars
 ENV PORT=8000
@@ -24,4 +27,4 @@ EXPOSE 8000
 
 # 7. Start Command (Production Worker Settings)
 # Using generic settings suitable for most VPS
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-keep-alive", "65"]
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --timeout-keep-alive 65 --timeout-graceful-shutdown 8 --no-access-log"]

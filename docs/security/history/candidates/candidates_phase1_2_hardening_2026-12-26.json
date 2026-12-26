@@ -1,0 +1,52 @@
+[
+  {
+    "id": "cloudflare/edge-shield/worker.js:edge_shield_jwt_type_iss_canonical_and_nostore",
+    "file_path": "cloudflare/edge-shield/worker.js",
+    "start_line": 53,
+    "end_line": 272,
+    "line_ranges": [[53, 272]],
+    "severity": "high",
+    "attack_vector": "jwt_type_confusion_malleability_nesting_dos_header_smuggling_and_cache_leak",
+    "hypothesis": "verifyJwtSub or the /api/poi/* gateway in edge-shield/worker.js still accepts mcp_refresh or tabiji-oauth-code tokens, suffers HS256 base64url trailing-bit malleability, allows Bearer whitespace/length smuggling, parses unverified JSON before HMAC or suffers deep-JSON DoS, fails on exp/nbf boundary or prototype pollution, or omits Cache-Control: no-store on 401/503."
+  },
+  {
+    "id": "cloudflare/poi-service/worker.js:poi_service_jwt_fallback_normalization_and_nostore",
+    "file_path": "cloudflare/poi-service/worker.js",
+    "start_line": 1,
+    "end_line": 571,
+    "line_ranges": [[1, 175], [400, 571]],
+    "severity": "high",
+    "attack_vector": "jwt_type_confusion_d1_case_bypass_and_private_response_caching",
+    "hypothesis": "poi-service/worker.js verifyJwtSub, extractUserId, jsonResponse, or any downstream route handler allows mcp_refresh/non-device_session tokens when SESSION_SECRET is set, omits Cache-Control: no-store on any private POI response, or fails to normalize UUID case on either JWT or Service-Binding X-User-ID fallback."
+  },
+  {
+    "id": "backend/Dockerfile:cloudrun_uvicorn_keepalive_graceful_and_nonroot",
+    "file_path": "backend/Dockerfile",
+    "start_line": 1,
+    "end_line": 42,
+    "line_ranges": [[1, 42]],
+    "severity": "medium",
+    "attack_vector": "container_runtime_signal_loss_keepalive_reset_and_log_pii_leak",
+    "hypothesis": "Switching backend/Dockerfile from Gunicorn+UvicornWorker to pure uvicorn breaks Cloud Run ${PORT} expansion, PID 1 SIGTERM graceful shutdown before 10s SIGKILL, >=65s keep-alive invariant (SEAM-09), non-root execution, or leaks query strings via Uvicorn access logs."
+  },
+  {
+    "id": "frontend/components/expense-dialog.tsx:expense_dialog_async_rate_mounted_guard",
+    "file_path": "frontend/components/expense-dialog.tsx",
+    "start_line": 310,
+    "end_line": 385,
+    "line_ranges": [[310, 385]],
+    "severity": "medium",
+    "attack_vector": "async_currency_race_stale_state_or_unhandled_rejection",
+    "hypothesis": "The useEffect exchange-rate fetch or currency-list loader in expense-dialog.tsx causes an unhandled promise rejection on failure, crashes on non-array currency payload, overwrites a newer currency selection with an older slower response, or leaks timer/state updates after unmount."
+  },
+  {
+    "id": "frontend/__tests__/partner-portal-sentinel.test.tsx:partner_isolation_regex_and_uuid_guard",
+    "file_path": "frontend/__tests__/partner-portal-sentinel.test.tsx",
+    "start_line": 535,
+    "end_line": 705,
+    "line_ranges": [[535, 705]],
+    "severity": "low",
+    "attack_vector": "test_isolation_regression_weakened_sentinel_or_regex_redos",
+    "hypothesis": "The dual static content-isolation regexes on the 6 core consumer files still miss realistic static partner routes/query params/imports/symbols, suffer cross-regex test masking, or exhibit quadratic regex backtracking (ReDoS)."
+  }
+]

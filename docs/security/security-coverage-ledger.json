@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-26T01:15:00Z",
+  "last_audit_date": "2026-12-26T06:10:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 659,
-    "audited_targets": 659,
+    "total_targets": 671,
+    "audited_targets": 671,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 332,
-    "dismissed_hypotheses": 274
+    "remediated_vulnerabilities": 341,
+    "dismissed_hypotheses": 277
   },
   "targets": [
     {
@@ -8795,6 +8795,168 @@
       "audited_at": "2026-12-26T01:15:00Z",
       "remediated_at": "2026-12-26T01:15:00Z",
       "resolution": "Verified live across Cloud Run, Cloudflare edge-shield, Vercel Production, and GitHub CodeQL (commits 2943e49, 1a8e5c5, 3a3a8a7)."
+    },
+    {
+      "id": "cloudflare/edge-shield/worker.js:edge_shield_jwt_type_iss_canonical_and_nostore",
+      "target_type": "cloudflare_edge_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "jwt_type_confusion_malleability_nesting_dos_header_smuggling_and_cache_leak"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Verified by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): verifyJwtSub enforces strict Bearer prefix + length cap + trailing OWS-only trim, RFC 4648 §3.5 canonical base64url + exact 32-byte sig, O(n) jsonNestingExceeds(32), HMAC-SHA256 before JSON.parse, header.alg==='HS256', payload.iss==='tabiji-core', payload.type==='device_session' (blocking 180d mcp_refresh), finite exp > now and optional nbf <= now via hasOwnProperty, prototype check, lowercase UUID v4 sub, and Cache-Control: no-store on 401/503 without TextDecoder or named exports.",
+      "audited_at": "2026-12-26T03:10:00Z",
+      "remediated_at": "2026-12-26T03:10:00Z",
+      "resolution": "Hardened verifyJwtSub and added Cache-Control: no-store on 401/503 in cloudflare/edge-shield/worker.js; locked by frontend/__tests__/prod-auth-and-edge-resilience.test.ts (F6/F12/F16, 17 negative vectors)."
+    },
+    {
+      "id": "cloudflare/poi-service/worker.js:poi_service_jwt_fallback_normalization_and_nostore",
+      "target_type": "cloudflare_edge_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "jwt_type_confusion_d1_case_bypass_and_private_response_caching"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Verified by physically isolated agy.exe -p --sandbox (Round 2 full-range DISMISSED): when SESSION_SECRET is configured, extractUserId calls hardened verifyJwtSub directly with zero X-User-ID fallback; Service-Binding X-User-ID fallback enforces UUIDv4 + .toLowerCase(); jsonResponse sets Cache-Control: no-store across all private POI routes.",
+      "audited_at": "2026-12-26T03:10:00Z",
+      "remediated_at": "2026-12-26T03:10:00Z",
+      "resolution": "Hardened verifyJwtSub, lowercased X-User-ID fallback, and added Cache-Control: no-store to jsonResponse in cloudflare/poi-service/worker.js; locked by frontend/__tests__/prod-auth-and-edge-resilience.test.ts."
+    },
+    {
+      "id": "backend/Dockerfile:cloudrun_uvicorn_keepalive_graceful_and_nonroot",
+      "target_type": "container_dockerfile",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "container_runtime_signal_loss_keepalive_reset_and_log_pii_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Verified safe by physically isolated agy.exe -p --sandbox (Round 1 DISMISSED): shell-form CMD exec uvicorn expands Cloud Run ${PORT}, ensures PID 1 SIGTERM delivery with --timeout-graceful-shutdown 8 (<10s SIGKILL), enforces --timeout-keep-alive 65 (SEAM-09), disables access-log query-string leakage via --no-access-log, and runs as non-root appuser.",
+      "audited_at": "2026-12-26T03:10:00Z"
+    },
+    {
+      "id": "frontend/components/expense-dialog.tsx:expense_dialog_async_rate_mounted_guard",
+      "target_type": "frontend_component",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "async_currency_race_stale_state_or_unhandled_rejection"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Round 1 agy.exe -p --sandbox caught CONFIRMED unhandled promise rejection in getExchangeRate/getAllSupportedCurrencies effects; remediated using runAsyncTask with explicit error callbacks, Array.isArray(list) check, per-effect closure isMounted cancellation, and clearTimeout(timer) with 0 extra React Compiler bailouts; Round 2 agy.exe -p --sandbox re-verified DISMISSED.",
+      "audited_at": "2026-12-26T03:10:00Z",
+      "remediated_at": "2026-12-26T03:10:00Z",
+      "resolution": "Wrapped exchange-rate and currency-catalog effects in runAsyncTask + isMounted + Array.isArray guard in frontend/components/expense-dialog.tsx; locked by frontend/__tests__/expense-dialog-and-ai-inputs-pr2-sentinel.test.tsx."
+    },
+    {
+      "id": "frontend/__tests__/partner-portal-sentinel.test.tsx:partner_isolation_regex_and_uuid_guard",
+      "target_type": "ci_security_gate",
+      "trust_boundary": "ci_security_gate",
+      "vectors_checked": [
+        "test_isolation_regression_weakened_sentinel_or_regex_redos"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Rounds 1, 3, 4, and 5 (pre-push gap) agy.exe -p --sandbox identified bypass patterns, quadratic backtracking on PARTNER_*k+x, whitespace-padded bracket/optional-chain gaps, optional-chained/non-searchParams query reads, tabiji:pt/data-pt/x-pt keys, and a cold single-shot <10ms CI timing flake; remediated with lookahead-guarded O(n) dual static regexes, expanded independent non-masked self-checks + 18 prose/pt-br safe samples, and min-of-3 <250ms measureMinMs guard; Round 6 agy.exe -p --sandbox re-verified DISMISSED.",
+      "audited_at": "2026-12-26T06:10:00Z",
+      "remediated_at": "2026-12-26T06:10:00Z",
+      "resolution": "Upgraded dual O(n) partner-isolation regexes, independent bypass/safe-sample matrices, and min-of-3 <250ms ReDoS guard in frontend/__tests__/partner-portal-sentinel.test.tsx."
+    },
+    {
+      "id": "frontend/app/sw.ts:sw_serwist_turbopack_worker_api_and_fallback_isolation",
+      "target_type": "pwa_service_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "sw_route_precedence_api_cache_leak_ios_redirect_and_push_open_redirect"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Verified safe by physically isolated agy.exe -p --sandbox (Pre-Push Gap DISMISSED): switching defaultCache from @serwist/next/worker to @serwist/turbopack/worker preserves isSensitiveOrDynamicApiRequest -> NetworkOnly ahead of ...defaultCache, purgeLegacyApiCaches on activate, isDocumentFallbackAllowed guards, cleanResponse iOS redirect stripping, and sanitizePushLink + same-origin client checks.",
+      "audited_at": "2026-12-26T05:38:00Z"
+    },
+    {
+      "id": ".github/dependabot.yml:dependabot_maplibre_exclude_and_group_scope",
+      "target_type": "ci_supply_chain_config",
+      "trust_boundary": "ci_security_gate",
+      "vectors_checked": [
+        "dependabot_schema_validity_and_security_update_suppression"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Verified safe by physically isolated agy.exe -p --sandbox (Pre-Push Gap DISMISSED): groups.npm-dependencies.exclude-patterns ['maplibre-gl'] is valid Dependabot v2 schema and only separates maplibre-gl into its own PR without suppressing version or security updates.",
+      "audited_at": "2026-12-26T05:38:00Z"
+    },
+    {
+      "id": "frontend/package.json:frontend_deps_nextjs_1653_overrides_and_maplibre_pin",
+      "target_type": "frontend_supply_chain",
+      "trust_boundary": "ci_security_gate",
+      "vectors_checked": [
+        "nextjs_cve_remediation_override_integrity_and_peer_dependency_drift"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Static agy.exe -p --sandbox returned INCONCLUSIVE solely due to single-file sandbox lacking lockfile/CLI; all 4 validation_plan steps empirically closed: package-lock.json official registry + sha512 integrity, 0 install scripts, npm audit --omit=dev == 0, npm ls semver --all (7.x->7.8.6, 6.x->6.3.1), maplibre-gl pinned 6.22.0 with CSP worker verified 200, tsc=0, eslint=0, 161/161 vitest, Next.js 16.5.3 build exit 0, and Chrome DevTools E2E 0 errors.",
+      "audited_at": "2026-12-26T05:38:00Z",
+      "remediated_at": "2026-12-26T05:38:00Z",
+      "resolution": "Upgraded next/eslint-config-next 16.5.1->16.5.3 (5 HIGH + 3 MOD patches) + 20 safe direct deps + tw-animate-css 1.5.0, removed @serwist/next, preserved all 8 security overrides and maplibre-gl 6.22.0 pin."
+    },
+    {
+      "id": "backend/tests/test_capsules_security_sentinel.py:residual_protected_user_uuids_in_unit_test",
+      "target_type": "ci_security_gate",
+      "trust_boundary": "ci_security_gate",
+      "vectors_checked": [
+        "residual_protected_user_uuid_exposure_in_unit_test"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Pre-Push Gap agy.exe -p --sandbox caught CONFIRMED residual non-synthetic protected user UUIDs (Pig/Aimee) in unit tests; replaced all 4 occurrences with synthetic RFC 4122 v4 placeholders (00000000-0000-4000-8000-000000000007 / 00000000-0000-4000-8000-000000000008); Re-Verify agy.exe -p --sandbox confirmed DISMISSED.",
+      "audited_at": "2026-12-26T06:10:00Z",
+      "remediated_at": "2026-12-26T06:10:00Z",
+      "resolution": "Replaced residual protected user UUIDs with synthetic RFC 4122 v4 placeholders in backend/tests/test_capsules_security_sentinel.py and locked their SHA-256 digests in FORBIDDEN_PUBLIC_UUID_SHA256S."
+    },
+    {
+      "id": "backend/tests/test_test_user_pool_sentinel.py:forbidden_uuid_sentinel_coverage_and_blindspots",
+      "target_type": "ci_security_gate",
+      "trust_boundary": "ci_security_gate",
+      "vectors_checked": [
+        "forbidden_uuid_sentinel_scan_blindspot_or_overbroad_exclusion"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Pre-Push Gap agy.exe -p --sandbox caught CONFIRMED scan blindspots omitting docs/security, supabase/migrations, and cloudflare; added PIG_USER_SHA256 and AIMEE_USER_SHA256 to FORBIDDEN_PUBLIC_UUID_SHA256S, expanded scan_roots and allowed_suffixes, replaced rglob with pruned os.walk, narrowed findings skip strictly to gitignored docs/security/**/findings_*.json, and allowlisted only the single immutable historical migration; verified by 13/13 negative/positive mutation tests and Re-Verify agy.exe -p --sandbox DISMISSED.",
+      "audited_at": "2026-12-26T06:10:00Z",
+      "remediated_at": "2026-12-26T06:10:00Z",
+      "resolution": "Expanded protected-UUID sentinel coverage and SHA-256 lockset in backend/tests/test_test_user_pool_sentinel.py."
+    },
+    {
+      "id": "backend/Dockerfile.prod:dockerfile_prod_python314_hardening_parity",
+      "target_type": "container_dockerfile",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "container_root_execution_port_hardcoding_signal_loss_or_query_log_leak"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Pre-Push Gap agy.exe -p --sandbox caught CONFIRMED root execution, hardcoded port 8000, missing --timeout-graceful-shutdown 8, and enabled access log in backend/Dockerfile.prod; added non-root appuser + COPY --chown=appuser:appuser + USER appuser + exec uvicorn --port ${PORT:-8000} --timeout-keep-alive 65 --timeout-graceful-shutdown 8 --no-access-log; Re-Verify agy.exe -p --sandbox confirmed DISMISSED.",
+      "audited_at": "2026-12-26T06:10:00Z",
+      "remediated_at": "2026-12-26T06:10:00Z",
+      "resolution": "Aligned backend/Dockerfile.prod with main backend/Dockerfile non-root, signal-forwarding, graceful-shutdown, dynamic PORT, and --no-access-log hardening."
+    },
+    {
+      "id": "backend/.dockerignore:dockerignore_build_context_secret_and_log_exclusion",
+      "target_type": "container_build_config",
+      "trust_boundary": "ci_security_gate",
+      "vectors_checked": [
+        "docker_build_context_secret_or_key_leak"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-26_phase1_2_hardening.md",
+      "validator_details": "Pre-Push Gap agy.exe -p --sandbox caught CONFIRMED omission of .env.* variants, nested **/.env*, *.pem, and *.key in backend/.dockerignore; expanded rules with trailing !.env.example negation verified across 20/20 Moby patternmatcher simulation cases; Re-Verify agy.exe -p --sandbox confirmed DISMISSED.",
+      "audited_at": "2026-12-26T06:10:00Z",
+      "remediated_at": "2026-12-26T06:10:00Z",
+      "resolution": "Expanded secret and private-key exclusions in backend/.dockerignore while preserving root !.env.example."
     }
   ],
   "known_design_intents": {

@@ -38,11 +38,5 @@ USER appuser
 
 EXPOSE 8080
 
-# 啟動指令 (維持原有 Gunicorn + Uvicorn 配置，保證穩定性)
-CMD exec gunicorn main:app \
-    --workers 1 \
-    --worker-class uvicorn.workers.UvicornWorker \
-    --threads 8 \
-    --timeout 0 \
-    --keep-alive 65 \
-    --bind 0.0.0.0:${PORT}
+# 啟動指令 (純 Uvicorn 單進程配置，保留 exec 確保 ${PORT} 展開與 SIGTERM 傳遞至 PID 1)
+CMD exec uvicorn main:app --host 0.0.0.0 --port ${PORT} --timeout-keep-alive 65 --timeout-graceful-shutdown 8 --no-access-log

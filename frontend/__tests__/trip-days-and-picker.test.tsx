@@ -1,6 +1,6 @@
 import React from "react"
-import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react"
 import "@testing-library/jest-dom"
 
 import {
@@ -38,6 +38,11 @@ vi.mock("@/lib/LanguageContext", () => ({
 
 vi.mock("@/lib/hooks", () => ({
     useHaptic: () => ({ tap: vi.fn(), selection: vi.fn(), success: vi.fn() }),
+}))
+
+vi.mock("@/lib/currency", () => ({
+    getExchangeRate: vi.fn(async () => 0.22),
+    getAllSupportedCurrencies: vi.fn(async () => []),
 }))
 
 vi.mock("@/lib/trip-context", () => ({
@@ -369,6 +374,10 @@ describe("SingleDateCalendarPopover strict day locking", () => {
 })
 
 describe("POIPreviewCard & BatchPOIPreviewCard clamping against real API activeTrip", () => {
+    afterEach(() => {
+        cleanup()
+    })
+
     beforeEach(() => {
         mockLang = "zh"
         mockCreateItem.mockReset().mockResolvedValue({ status: "success" })

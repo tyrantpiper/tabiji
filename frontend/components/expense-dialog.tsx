@@ -27,6 +27,7 @@ import { expensesApi, aiApi } from "@/lib/api"
 import { broadcastTripEvent } from "@/lib/hooks/useTripRealtime"
 import { debugLog } from "@/lib/debug"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { runAsyncTask } from "@/lib/async-utils"
 import { addDaysLocal, formatLocalYmd, parseLocalYmd, resolveTripTotalDays } from "@/lib/trip-days"
 
 function normalizeDateYmd(raw?: string | null): string {
@@ -319,11 +320,21 @@ export function ExpenseDialog({
             skipRateFetchRef.current = false
             return
         }
-        const updateRate = async () => {
-            const r = await getExchangeRate(inputCurrency)
-            setInputRate(r)
+        let isMounted = true
+        const updateRate = () =>
+            runAsyncTask(
+                async () => {
+                    const r = await getExchangeRate(inputCurrency)
+                    if (isMounted) setInputRate(r)
+                },
+                (error) => {
+                    console.error("Failed to fetch exchange rate:", error)
+                }
+            )
+        void updateRate()
+        return () => {
+            isMounted = false
         }
-        updateRate()
     }, [inputCurrency])
 
     const filteredCurrencies = useMemo(() => {
@@ -340,13 +351,19 @@ export function ExpenseDialog({
         let timer: NodeJS.Timeout;
         let isMounted = true;
 
-        const loadAll = async () => {
-            const list = await getAllSupportedCurrencies()
-            if (isMounted && list.length > 0) setAllCurrencies(list)
-        }
+        const loadAll = () =>
+            runAsyncTask(
+                async () => {
+                    const list = await getAllSupportedCurrencies()
+                    if (isMounted && Array.isArray(list) && list.length > 0) setAllCurrencies(list)
+                },
+                (error) => {
+                    console.error("Failed to fetch supported currencies:", error)
+                }
+            )
         
         if (open) {
-            loadAll()
+            void loadAll()
             // 🆕 Phase 24: 延遲 150ms 再顯示重型組件，確保 Popover 彈出動畫流暢 (60fps)
             timer = setTimeout(() => {
                 if (isMounted) setDeferredShow(true)

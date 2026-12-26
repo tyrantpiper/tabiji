@@ -246,7 +246,7 @@ def test_sentinel_poc_author_id_must_be_valid_uuid():
     assert validate_uuid_string("' OR '1'='1") is False
 
     # 3. Standard RFC 4122 UUID accepted
-    assert validate_uuid_string("66234892-200e-4a3f-98b4-dbb58dc6e3fa") is True
+    assert validate_uuid_string("00000000-0000-4000-8000-000000000007") is True
 
 
 def test_sentinel_poc_realname_hydration_isolation():
@@ -255,17 +255,17 @@ def test_sentinel_poc_realname_hydration_isolation():
     without leaking unauthenticated or foreign user profiles.
     """
     profile_map = {
-        "3f7abf22-b447-4281-b240-584549c79943": {"name": "Ryan", "avatar_url": "https://avatar.url/ryan.jpg"},
-        "66234892-200e-4a3f-98b4-dbb58dc6e3fa": {"name": "Pig", "avatar_url": "https://avatar.url/pig.jpg"},
-        "c14d3bc6-0540-44ec-98f8-ad649c9ee261": {"name": "Aimee", "avatar_url": "https://avatar.url/aimee.jpg"}
+        "00000000-0000-4000-8000-000000000006": {"name": "Ryan", "avatar_url": "https://avatar.url/ryan.jpg"},
+        "00000000-0000-4000-8000-000000000007": {"name": "Pig", "avatar_url": "https://avatar.url/pig.jpg"},
+        "00000000-0000-4000-8000-000000000008": {"name": "Aimee", "avatar_url": "https://avatar.url/aimee.jpg"}
     }
 
     # Author present in profile map
-    ryan_id = "3f7abf22-b447-4281-b240-584549c79943"
+    ryan_id = "00000000-0000-4000-8000-000000000006"
     ryan_name = profile_map.get(ryan_id, {}).get("name") or "Traveler"
     assert ryan_name == "Ryan"
 
-    pig_id = "66234892-200e-4a3f-98b4-dbb58dc6e3fa"
+    pig_id = "00000000-0000-4000-8000-000000000007"
     pig_name = profile_map.get(pig_id, {}).get("name") or "Traveler"
     assert pig_name == "Pig"
 
