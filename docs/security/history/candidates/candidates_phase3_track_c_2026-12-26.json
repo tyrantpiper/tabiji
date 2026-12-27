@@ -1,0 +1,162 @@
+[
+  {
+    "id": "backend/routers/mcp.py:oauth_token_rate_limit_and_basic_tab_guard",
+    "file_path": "backend/routers/mcp.py",
+    "start_line": 690,
+    "end_line": 790,
+    "line_ranges": [[35, 50], [690, 790]],
+    "severity": "medium",
+    "attack_vector": "oauth_token_rate_limit_bypass_basic_smuggling_or_tuple_unpack_500",
+    "hypothesis": "Adding SlowAPI rate limiting or whitespace rejection in _parse_basic_auth_client_id on /api/oauth/token breaks 2-tuple unpacking (causing HTTP 500), allows Basic header whitespace/tab smuggling or X-Forwarded-For spoofing, or breaks RFC 6749 section 2.3.1 URL-encoded credentials."
+  },
+  {
+    "id": "backend/services/web_search_engine.py:c3_edge_200_dedup_schema_and_fallback",
+    "file_path": "backend/services/web_search_engine.py",
+    "start_line": 193,
+    "end_line": 502,
+    "line_ranges": [[193, 290], [435, 502]],
+    "severity": "medium",
+    "attack_vector": "search_fallback_suppression_on_malformed_200_or_monkeypatch_breakage",
+    "hypothesis": "Edge HTTP 200 deduplication in _search_cloudflare_edge_with_status / execute_web_search suppresses Tier 4 Wikipedia fallback on non-JSON 200 pages, root-path status JSON without results/source, non-dict result items, or breaks callers monkeypatching _search_cloudflare_edge."
+  },
+  {
+    "id": "backend/services/temporal_service.py:c1_world_time_resolver_redos_and_bypass",
+    "file_path": "backend/services/temporal_service.py",
+    "start_line": 608,
+    "end_line": 1152,
+    "line_ranges": [[608, 692], [872, 972], [1120, 1152]],
+    "severity": "medium",
+    "attack_vector": "regex_redos_timezone_injection_or_world_time_hijack",
+    "hypothesis": "resolve_world_time_context and world-time regexes suffer quadratic ReDoS, accept invalid IANA timezones, leak unsanitized user strings into [CURRENT TIME], hijack venue/flight schedule hours, or leak unknown cities/dangling conjunctions into trip_dest fallback or skip_web_search."
+  },
+  {
+    "id": "backend/services/holiday_service.py:c4_prompt_holidays_redos_priority_and_sanitization",
+    "file_path": "backend/services/holiday_service.py",
+    "start_line": 1395,
+    "end_line": 1752,
+    "line_ranges": [[1395, 1615]],
+    "severity": "medium",
+    "attack_vector": "regex_redos_xml_spoofing_prompt_injection_or_cache_poisoning",
+    "hypothesis": "extract_date_range_from_text or build_prompt_holidays_context suffers ReDoS on 16KB adversarial inputs, accepts unbounded date spans or invalid calendar dates, leaks raw XML/system-context delimiters into [HOLIDAYS], or allows untrusted prompt text to poison the bounded holiday LRU cache."
+  },
+  {
+    "id": "backend/services/weather_service.py:c2_open_meteo_ssrf_client_lru_and_archive",
+    "file_path": "backend/services/weather_service.py",
+    "start_line": 29,
+    "end_line": 1138,
+    "line_ranges": [[29, 134], [790, 882], [1020, 1138]],
+    "severity": "high",
+    "attack_vector": "ssrf_redirect_unbounded_body_bigint_overflow_or_date_injection",
+    "hypothesis": "weather_service.py allows SSRF/redirects, unbounded response reads, cross-loop AsyncClient crashes, O(year) archive loops, huge-integer OverflowError/ValueError DoS, or unsanitized non-ISO date/delimiter smuggling into [WEATHER]."
+  },
+  {
+    "id": "backend/services/weather_service.py:c2_weather_query_detection_and_city_parser",
+    "file_path": "backend/services/weather_service.py",
+    "start_line": 370,
+    "end_line": 778,
+    "line_ranges": [[370, 395], [440, 505], [548, 778]],
+    "severity": "medium",
+    "attack_vector": "weather_query_unknown_city_hijack_overflow_or_md_rollover",
+    "hypothesis": "detect_weather_query and city/date parsing suffer quadratic ReDoS, hijack unknown-city or multi-city weather comparisons with active trip coordinates and skip_web_search, crash on bool/inf/extreme focused_day OverflowError, or mis-roll M/D dates."
+  },
+  {
+    "id": "backend/main.py:c1_c2_sync_chat_auth_image_tool_guards",
+    "file_path": "backend/main.py",
+    "start_line": 1860,
+    "end_line": 2245,
+    "line_ranges": [[588, 608], [1860, 1905], [2042, 2128], [2218, 2242]],
+    "severity": "high",
+    "attack_vector": "sync_chat_pre_auth_io_image_tool_stripping_or_context_smuggling",
+    "hypothesis": "In /api/chat (chat_with_ryan), C1/C2 wiring triggers external Open-Meteo network calls before sync_auth_failed check, strips mandatory tools when validated_image_data is present, bypasses delimiter neutralization when injecting [CURRENT TIME]/[WEATHER], or fails to close weather client on lifespan shutdown."
+  },
+  {
+    "id": "backend/main.py:c1_c2_stream_chat_shortcut_and_tool_unload_guards",
+    "file_path": "backend/main.py",
+    "start_line": 2798,
+    "end_line": 3850,
+    "line_ranges": [[2798, 2845], [3002, 3095], [3626, 3650], [3822, 3850]],
+    "severity": "high",
+    "attack_vector": "stream_chat_pre_auth_io_landmark_branch_leak_or_context_smuggling",
+    "hypothesis": "In stream_chat_generator, C1/C2 wiring triggers external I/O when auth_failed is true, leaves the CHAT landmark enrichment branch unguarded against pre_skip_web_search, fails to unload safe_config.tools on shortcut, or bypasses delimiter neutralization on [CURRENT TIME]/[WEATHER]."
+  },
+  {
+    "id": "backend/routers/ai.py:c4_generate_trip_holiday_injection_and_failopen",
+    "file_path": "backend/routers/ai.py",
+    "start_line": 748,
+    "end_line": 1135,
+    "line_ranges": [[748, 855], [1065, 1135]],
+    "severity": "low",
+    "attack_vector": "unhandled_holiday_exception_or_system_instruction_prompt_injection",
+    "hypothesis": "Injecting build_prompt_holidays_context into generate_trip_core crashes trip generation on malformed inputs instead of failing open, drops start_date/end_date on one of the two routes, or injects unsanitized user input into sys_inst_with_anchor."
+  },
+  {
+    "id": "backend/routers/agents.py:c4_deep_research_holiday_injection_and_failopen",
+    "file_path": "backend/routers/agents.py",
+    "start_line": 400,
+    "end_line": 1675,
+    "line_ranges": [[400, 425], [1480, 1520], [1635, 1675]],
+    "severity": "low",
+    "attack_vector": "unhandled_holiday_exception_or_context_injection_in_deep_research",
+    "hypothesis": "Deep research holiday injection in routers/agents.py fails to isolate exceptions across both start_deep_research and stream_deep_research, accepts unbounded start_date/end_date strings, or injects unsanitized prompt text into context_blocks."
+  },
+  {
+    "id": "frontend/lib/weather-api.ts:c2_global_adaptive_aqi_ttl_midnight_and_coord_guard",
+    "file_path": "frontend/lib/weather-api.ts",
+    "start_line": 11,
+    "end_line": 560,
+    "line_ranges": [[11, 82], [270, 560]],
+    "severity": "medium",
+    "attack_vector": "storage_security_error_poisoned_aqi_invalid_calendar_date_or_uv_crash",
+    "hypothesis": "weather-api.ts crashes on localStorage SecurityError/QuotaExceededError or short/NaN uv_index arrays, allows invalid calendar dates like 2026-02-31 into Open-Meteo queries, leaves corrupted AQI/elevation cache entries un-evicted, leaks non-numeric/all-null AQI as NaN/0, or mishandles cross-midnight AQI or 0-degree Greenwich/Quito coordinates."
+  },
+  {
+    "id": "frontend/lib/weather-location.ts:c2_weather_location_coord_tz_and_fallback_guard",
+    "file_path": "frontend/lib/weather-location.ts",
+    "start_line": 275,
+    "end_line": 499,
+    "line_ranges": [[275, 499]],
+    "severity": "low",
+    "attack_vector": "invalid_timezone_throw_coord_bypass_or_title_overwrite",
+    "hypothesis": "weather-location.ts throws RangeError on malformed IANA timezone names in formatDateInTimeZone, allows invalid or (0,0) coordinates, lets Priority 3 tripTitle overwrite Priority 1 dailyLocs timezone, or suffers regex ReDoS on adversarial trip titles."
+  },
+  {
+    "id": "frontend/components/views/itinerary-view.tsx:c2_itinerary_weather_tz_and_cache_write_guard",
+    "file_path": "frontend/components/views/itinerary-view.tsx",
+    "start_line": 738,
+    "end_line": 1075,
+    "line_ranges": [[738, 815], [872, 926], [982, 1075]],
+    "severity": "medium",
+    "attack_vector": "empty_forecast_cache_poisoning_http_error_swallow_or_timezone_date_drift",
+    "hypothesis": "itinerary-view.tsx fetchWeather writes empty or HTTP-error JSON fallback weather payloads into weatherStore (poisoning 24h/7d cache), uses UTC Date parsing causing off-by-one month/day drift in negative timezones, or introduces try/finally breaking React Compiler."
+  },
+  {
+    "id": "frontend/components/views/itinerary-view.tsx:c2_itinerary_weather_warmup_coord_guard",
+    "file_path": "frontend/components/views/itinerary-view.tsx",
+    "start_line": 1085,
+    "end_line": 1150,
+    "line_ranges": [[1085, 1150]],
+    "severity": "low",
+    "attack_vector": "warmup_invalid_coord_or_timezone_drift",
+    "hypothesis": "warmUpWeatherCache in itinerary-view.tsx skips coordinate validation on dailyLocs[dayNum] or computes daysFromNow using UTC midnight instead of destination timezone."
+  },
+  {
+    "id": "frontend/components/chat-widget.tsx:c2_chat_weather_cache_and_thought_render",
+    "file_path": "frontend/components/chat-widget.tsx",
+    "start_line": 128,
+    "end_line": 2145,
+    "line_ranges": [[128, 255], [375, 495], [1372, 1392], [2122, 2145]],
+    "severity": "medium",
+    "attack_vector": "empty_weather_cache_fake_tokyo_fallback_mock_crash_or_unsafe_thought_render",
+    "hypothesis": "chat-widget.tsx injects empty cached weather arrays or fake Tokyo coordinates for unknown trips, marks seasonal/trend caches stale after 3h, crashes when getFiveDayData is absent on store mocks, or unsafely renders SSE thought strings."
+  },
+  {
+    "id": "frontend/components/chat-widget.tsx:c4_deep_research_matched_trip_and_default_flights",
+    "file_path": "frontend/components/chat-widget.tsx",
+    "start_line": 985,
+    "end_line": 1200,
+    "line_ranges": [[985, 1095], [1175, 1200]],
+    "severity": "medium",
+    "attack_vector": "cross_trip_detail_leak_or_default_flight_destination_poisoning",
+    "hypothesis": "Deep research dispatch in chat-widget.tsx leaks stale tripDetail across trips instead of matchedTripDetail, sends placeholder DEFAULT_FLIGHTS (TPE->NRT) as destination/booking_context, or omits start_date/end_date on either SSE or JSON fallback path."
+  }
+]

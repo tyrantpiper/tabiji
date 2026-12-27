@@ -6,6 +6,77 @@
  */
 
 import { fetchWeatherApi } from 'openmeteo'
+import { isValidWeatherCoord } from './weather-location'
+
+const AQI_CACHE_TTL_MS = 60 * 60 * 1000 // 1h TTL for air quality cache
+
+function safeGetStorageItem(key: string): string | null {
+    try {
+        if (typeof localStorage === 'undefined') return null
+        return localStorage.getItem(key)
+    } catch {
+        return null
+    }
+}
+
+function safeSetStorageItem(key: string, value: string): void {
+    try {
+        if (typeof localStorage === 'undefined') return
+        localStorage.setItem(key, value)
+    } catch { /* ignore SecurityError / QuotaExceededError */ }
+}
+
+function safeRemoveStorageItem(key: string): void {
+    try {
+        if (typeof localStorage === 'undefined') return
+        localStorage.removeItem(key)
+    } catch { /* ignore */ }
+}
+
+function parseIsoYmdStrict(value: unknown): string | null {
+    if (typeof value !== 'string') return null
+    const trimmed = value.trim()
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+    if (!match) return null
+    const year = Number(match[1])
+    const month = Number(match[2])
+    const day = Number(match[3])
+    const dt = new Date(Date.UTC(year, month - 1, day))
+    if (
+        dt.getUTCFullYear() !== year ||
+        dt.getUTCMonth() + 1 !== month ||
+        dt.getUTCDate() !== day
+    ) {
+        return null
+    }
+    return trimmed
+}
+
+function sanitizeAqiArray(raw: unknown): (number | null)[] | null {
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > 240) return null
+    const sanitized: (number | null)[] = []
+    let hasValidNumber = false
+    for (let i = 0; i < raw.length; i++) {
+        const item = raw[i]
+        if (item === null) {
+            sanitized.push(null)
+        } else if (typeof item === 'number' && Number.isFinite(item) && item >= 0 && item <= 5000) {
+            sanitized.push(item)
+            hasValidNumber = true
+        } else {
+            return null
+        }
+    }
+    return hasValidNumber ? sanitized : null
+}
+
+function buildTimeRange(start: number, stop: number, step: number): number[] {
+    if (!Number.isFinite(start) || !Number.isFinite(stop) || !Number.isFinite(step) || step <= 0 || stop <= start) {
+        return []
+    }
+    const len = Math.min(Math.floor((stop - start) / step), 240)
+    return Array.from({ length: len }, (_, i) => start + i * step)
+}
 
 export interface HourlyForecast {
     time: string
@@ -204,8 +275,8 @@ export const fetchWeatherWithSDK = async (
     targetDate: string | null,
     daysFromNow: number
 ): Promise<WeatherResult | null> => {
-    // 🛡️ Phase 25 Safety: Defensive coordinate validation
-    if (!lat || !lng || isNaN(lat) || isNaN(lng)) {
+    // 🛡️ Phase 25 Safety: Defensive coordinate validation (preserves Greenwich lng=0 & Quito lat=0, rejects Null Island & NaN)
+    if (!isValidWeatherCoord(lat, lng)) {
         console.warn("[Weather SDK] 🛡️ Invalid coordinates detected, aborting fetch.", { lat, lng });
         return null;
     }
@@ -221,55 +292,98 @@ export const fetchWeatherWithSDK = async (
 
         // Forecast API (0-16 天) - live 和 forecast 都用這個
         if (mode === 'forecast' || mode === 'live') {
+            const safeTargetDate = parseIsoYmdStrict(targetDate)
+
             // 🆕 Phase 6: 並行請求海拔與天氣數據
             // P6-1: 請求 Elevation API (需手動 fetch 因為 SDK 只支援 weather)
             // 🔧 Fix: Unify cache precision to toFixed(2) (~1.1km) to match Weather. 
             const elevCacheKey = `elev_${lat.toFixed(3)}_${lng.toFixed(3)}`
-            const cachedElev = typeof localStorage !== 'undefined' ? localStorage.getItem(elevCacheKey) : null
+            const cachedElev = safeGetStorageItem(elevCacheKey)
 
             const elevationPromise = (async () => {
-                if (cachedElev) return parseFloat(cachedElev)
-                try {
-                    const res = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${lat}&longitude=${lng}`)
-                    const data = await res.json()
-                    const val = data.elevation?.[0] as number | undefined
-                    if (val !== undefined && typeof localStorage !== 'undefined') {
-                        localStorage.setItem(elevCacheKey, val.toString())
+                if (cachedElev !== null) {
+                    if (cachedElev.trim().length > 0) {
+                        const parsedElev = Number(cachedElev)
+                        if (Number.isFinite(parsedElev)) return parsedElev
                     }
-                    return val
-                } catch { return undefined }
-            })()
-
-            // 🆕 Phase 9: Air Quality API (並行請求 + Cache)
-            // 🛡️ Fix 400 Error: CAMS AQI only supports ~4-5 days forecast.
-            const canFetchAQI = daysFromNow <= 4
-            const aqiCacheKey = `aqi_${lat.toFixed(2)}_${lng.toFixed(2)}_${targetDate || 'today'}`
-            const cachedAQI = typeof localStorage !== 'undefined' ? localStorage.getItem(aqiCacheKey) : null
-
-            const aqiPromise = (async () => {
-                if (!canFetchAQI) return undefined
-                if (cachedAQI) {
-                    try { return JSON.parse(cachedAQI).data as number[] } catch { /* ignore */ }
+                    safeRemoveStorageItem(elevCacheKey)
                 }
                 try {
-                    const res = await fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&hourly=us_aqi&domain=cams_global&timezone=auto&start_date=${targetDate || new Date().toISOString().split('T')[0]}&end_date=${targetDate || new Date().toISOString().split('T')[0]}`)
-                    if (!res.ok) throw new Error(res.statusText)
+                    const res = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${lat}&longitude=${lng}`)
+                    if (!res.ok) return undefined
                     const data = await res.json()
-                    const vals = data.hourly?.us_aqi as number[] | undefined
-                    if (vals && typeof localStorage !== 'undefined') {
-                        localStorage.setItem(aqiCacheKey, JSON.stringify({ data: vals, ts: Date.now() }))
+                    const val = data.elevation?.[0]
+                    if (typeof val === 'number' && Number.isFinite(val)) {
+                        safeSetStorageItem(elevCacheKey, val.toString())
+                        return val
                     }
-                    return vals
+                    return undefined
                 } catch { return undefined }
             })()
 
-            // 🆕 2026: Ensemble Confidence API
+            // 🆕 Phase 9: Air Quality API (全球自適應：無 targetDate 時採 forecast_days=1&timezone=auto，避免 UTC/瀏覽器時區漂移)
+            // 🛡️ Fix 400 Error: CAMS AQI only supports 0..4 days forecast.
+            const canFetchAQI = daysFromNow >= 0 && daysFromNow <= 4
+            const aqiCacheKey = `aqi_${lat.toFixed(2)}_${lng.toFixed(2)}_${safeTargetDate || 'today'}`
+            const cachedAQI = safeGetStorageItem(aqiCacheKey)
+
+            const aqiPromise = (async (): Promise<{ data: (number | null)[]; date?: string } | undefined> => {
+                if (!canFetchAQI) return undefined
+                if (cachedAQI) {
+                    let cacheHit: { data: (number | null)[]; date: string } | null = null
+                    try {
+                        const parsed = JSON.parse(cachedAQI) as { data?: unknown; ts?: unknown; date?: unknown }
+                        const cacheAgeMs = typeof parsed?.ts === 'number' ? (Date.now() - parsed.ts) : Number.NaN
+                        const cachedDate = parseIsoYmdStrict(parsed?.date)
+                        const cachedValues = sanitizeAqiArray(parsed?.data)
+                        if (
+                            cachedValues &&
+                            cachedDate &&
+                            Number.isFinite(cacheAgeMs) &&
+                            cacheAgeMs >= -60_000 &&
+                            cacheAgeMs < AQI_CACHE_TTL_MS
+                        ) {
+                            cacheHit = { data: cachedValues, date: cachedDate }
+                        }
+                    } catch { /* ignore */ }
+                    if (cacheHit) return cacheHit
+                    safeRemoveStorageItem(aqiCacheKey)
+                }
+                try {
+                    const aqiDateParams = safeTargetDate
+                        ? `start_date=${safeTargetDate}&end_date=${safeTargetDate}`
+                        : 'forecast_days=1'
+                    const res = await fetch(
+                        `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lng}&hourly=us_aqi&domain=cams_global&timezone=auto&${aqiDateParams}`
+                    )
+                    if (!res.ok) throw new Error(res.statusText)
+                    const data = await res.json()
+                    const vals = sanitizeAqiArray(data.hourly?.us_aqi)
+                    const rawFirstTime = data.hourly?.time?.[0]
+                    const parsedApiDate = typeof rawFirstTime === 'string'
+                        ? parseIsoYmdStrict(rawFirstTime.split('T')[0])
+                        : null
+                    const aqiDate = parsedApiDate || safeTargetDate || undefined
+                    if (vals) {
+                        if (aqiDate) {
+                            safeSetStorageItem(
+                                aqiCacheKey,
+                                JSON.stringify({ data: vals, ts: Date.now(), date: aqiDate })
+                            )
+                        }
+                        return { data: vals, date: aqiDate }
+                    }
+                    return undefined
+                } catch { return undefined }
+            })()
+
+            // 🆕 2026: Ensemble Confidence API (無 targetDate 時補 forecast_days=1 節省 85% 頻寬並全球對齊 24h)
             const ensemblePromise = (async () => {
                 // 系集預報通常支援 10-15 天
                 if (daysFromNow < 0 || daysFromNow > 14) return undefined
                 try {
                     // 僅抓取溫度系集成員來計算信心度
-                    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lng}&hourly=temperature_2m&models=icon_seamless&timezone=auto${targetDate ? `&start_date=${targetDate}&end_date=${targetDate}` : ''}`
+                    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lng}&hourly=temperature_2m&models=icon_seamless&timezone=auto${safeTargetDate ? `&start_date=${safeTargetDate}&end_date=${safeTargetDate}` : '&forecast_days=1'}`
                     const res = await fetch(url)
                     if (!res.ok) return undefined
                     const data = await res.json()
@@ -287,7 +401,7 @@ export const fetchWeatherWithSDK = async (
                 hourly: ['temperature_2m', 'weather_code', 'relative_humidity_2m', 'precipitation_probability', 'apparent_temperature', 'uv_index', 'wind_speed_10m', 'visibility'],
                 timezone: 'auto',
                 // 🛡️ Fix 400 Error: Ensure start/end date logic is valid.
-                ...(targetDate ? { start_date: targetDate, end_date: targetDate } : { forecast_days: 1 })
+                ...(safeTargetDate ? { start_date: safeTargetDate, end_date: safeTargetDate } : { forecast_days: 1 })
             }
 
             console.log("[Weather SDK] Requesting:", params) // 🔍 Debug Log
@@ -329,15 +443,12 @@ export const fetchWeatherWithSDK = async (
             const ensembleData = ensembleResult.status === 'fulfilled' ? ensembleResult.value : undefined // 🆕 2026: Ensemble
 
             const utcOffsetSeconds = response.utcOffsetSeconds()
-            const hourly = response.hourly()!
-
-            // Helper function to generate a range of numbers
-            const range = (start: number, stop: number, step: number) =>
-                Array.from({ length: (stop - start) / step }, (_, i) => start + i * step);
+            const hourly = response.hourly()
+            if (!hourly) return null
 
             const weatherData = {
                 hourly: {
-                    time: range(Number(hourly.time()), Number(hourly.timeEnd()), hourly.interval()).map(
+                    time: buildTimeRange(Number(hourly.time()), Number(hourly.timeEnd()), hourly.interval()).map(
                         (t) => new Date((t + utcOffsetSeconds) * 1000).toISOString()
                     ),
                     temperature_2m: hourly.variables(0)?.valuesArray(),
@@ -354,10 +465,22 @@ export const fetchWeatherWithSDK = async (
             // 🆕 偵錯日誌：追蹤變數映射狀態
             console.log(`[Weather SDK] Mapped ${weatherData.hourly.time.length} hours. Cores: T:${!!weatherData.hourly.temperature_2m}, UV:${!!weatherData.hourly.uv_index}, Vis:${!!weatherData.hourly.visibility}`)
 
+            const forecastFirstDate = weatherData.hourly.time[0]?.split('T')[0]
+            const isAqiDateMismatch = Boolean(
+                aqiData && forecastFirstDate && (!aqiData.date || aqiData.date !== forecastFirstDate)
+            )
+            if (isAqiDateMismatch) {
+                // Evict stale cross-midnight cache entry so the next load refreshes immediately instead of waiting 1h
+                safeRemoveStorageItem(aqiCacheKey)
+            }
+            const alignedAqiValues = aqiData && !isAqiDateMismatch ? aqiData.data : undefined
+
             const forecast: HourlyForecast[] = []
             for (let i = 0; i < weatherData.hourly.time.length; i++) {
                 // 取得小時 (0-23)
                 const hour = new Date(weatherData.hourly.time[i]).getUTCHours()
+                const rawUv = weatherData.hourly.uv_index?.[i]
+                const rawAqi = alignedAqiValues?.[i]
 
                 forecast.push({
                     time: `${hour}:00`,
@@ -366,10 +489,10 @@ export const fetchWeatherWithSDK = async (
                     humidity: weatherData.hourly.relative_humidity_2m ? Math.round(weatherData.hourly.relative_humidity_2m[i]) : undefined,
                     precipitation_probability: weatherData.hourly.precipitation_probability ? Math.round(weatherData.hourly.precipitation_probability[i]) : undefined,
                     apparent_temperature: weatherData.hourly.apparent_temperature ? Math.round(weatherData.hourly.apparent_temperature[i]) : undefined,
-                    uvIndex: weatherData.hourly.uv_index ? Number(weatherData.hourly.uv_index[i].toFixed(1)) : 0,
+                    uvIndex: typeof rawUv === 'number' && Number.isFinite(rawUv) ? Number(rawUv.toFixed(1)) : 0,
                     windSpeed: weatherData.hourly.wind_speed ? Math.round(weatherData.hourly.wind_speed[i]) : 0,
                     visibility: (weatherData.hourly.visibility && weatherData.hourly.visibility[i] !== undefined) ? weatherData.hourly.visibility[i] : 10000,
-                    airQuality: aqiData ? aqiData[i] : undefined, // 🆕 Phase 9: AQI
+                    airQuality: typeof rawAqi === 'number' && Number.isFinite(rawAqi) ? rawAqi : undefined, // 🆕 Phase 9: AQI (cross-midnight & finite verified)
                     confidence: (() => {
                         if (!ensembleData) return undefined
                         // 提取該小時的所有系集成員數值
@@ -395,7 +518,7 @@ export const fetchWeatherWithSDK = async (
                 forecast,
                 mode,
                 source: 'sdk',
-                elevation: elevation ?? 0,
+                elevation: typeof elevation === 'number' && Number.isFinite(elevation) ? elevation : 0,
                 confidenceScore: avgConfidence
             }
         }
@@ -418,7 +541,7 @@ export const fetchFiveDayForecast = async (
     lat: number,
     lng: number
 ): Promise<DailyForecastItem[] | null> => {
-    if (!lat || !lng || isNaN(lat) || isNaN(lng)) {
+    if (!isValidWeatherCoord(lat, lng)) {
         return null
     }
 
@@ -448,10 +571,7 @@ export const fetchFiveDayForecast = async (
         const daily = response.daily()
         if (!daily) return null
 
-        const range = (start: number, stop: number, step: number) =>
-            Array.from({ length: (stop - start) / step }, (_, i) => start + i * step)
-
-        const timeRange = range(Number(daily.time()), Number(daily.timeEnd()), daily.interval())
+        const timeRange = buildTimeRange(Number(daily.time()), Number(daily.timeEnd()), daily.interval())
         const weatherCodes = daily.variables(0)?.valuesArray()
         const tempMaxs = daily.variables(1)?.valuesArray()
         const tempMins = daily.variables(2)?.valuesArray()
@@ -475,6 +595,7 @@ export const fetchFiveDayForecast = async (
                 dayLabel = weekdayNames[dateObj.getUTCDay()] || `D+${i}`
             }
 
+            const rawDailyUv = uvIndexes?.[i]
             items.push({
                 date: dateStr,
                 dayLabel,
@@ -484,7 +605,7 @@ export const fetchFiveDayForecast = async (
                 apparentMax: apparentMaxs ? Math.round(apparentMaxs[i]) : undefined,
                 apparentMin: apparentMins ? Math.round(apparentMins[i]) : undefined,
                 precipProb: precipProbs ? Math.round(precipProbs[i]) : 0,
-                uvIndex: uvIndexes ? Number(uvIndexes[i].toFixed(1)) : undefined,
+                uvIndex: typeof rawDailyUv === 'number' && Number.isFinite(rawDailyUv) ? Number(rawDailyUv.toFixed(1)) : undefined,
                 windSpeed: windSpeeds ? Math.round(windSpeeds[i]) : undefined
             })
         }

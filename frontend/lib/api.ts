@@ -242,6 +242,8 @@ export interface AiGenerateParams {
     prompt: string
     user_id?: string
     locale?: string
+    start_date?: string
+    end_date?: string
     signal?: AbortSignal
 }
 
@@ -934,7 +936,12 @@ export const aiApi = {
         const res = await fetch(API.GENERATE_TRIP, {
             method: "POST",
             headers,
-            body: JSON.stringify({ prompt: params.prompt, locale: params.locale || "zh" }),
+            body: JSON.stringify({
+                prompt: params.prompt,
+                locale: params.locale || "zh",
+                ...(params.start_date ? { start_date: params.start_date } : {}),
+                ...(params.end_date ? { end_date: params.end_date } : {}),
+            }),
             signal: params.signal
         })
         if (!res.ok) {
@@ -963,7 +970,12 @@ export const aiApi = {
         const res = await fetch(API.GENERATE_TRIP_STREAM, {
             method: "POST",
             headers,
-            body: JSON.stringify({ prompt: params.prompt, locale: params.locale || "zh" }),
+            body: JSON.stringify({
+                prompt: params.prompt,
+                locale: params.locale || "zh",
+                ...(params.start_date ? { start_date: params.start_date } : {}),
+                ...(params.end_date ? { end_date: params.end_date } : {}),
+            }),
             signal: params.signal
         })
         if (!res.ok) {

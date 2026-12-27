@@ -202,3 +202,157 @@ async def test_execute_web_search_wikipedia_fallback_success():
                     assert results == mock_wiki_results
                     mock_wiki.assert_called_once()
 
+
+@pytest.mark.asyncio
+async def test_c3_prod_edge_http_200_empty_skips_duplicate_tier4_wiki(monkeypatch, capsys):
+    """C3: Production + CF Edge HTTP 200 structured empty {results:[], source:'none'} skips duplicate Tier 4 Wiki."""
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("CF_WORKER_SEARCH_URL", "https://edge-search.example.workers.dev")
+    monkeypatch.setenv("CF_PROXY_SECRET", "test-secret")
+
+    mock_resp = MagicMock(spec=httpx.Response)
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"results": [], "source": "none"}
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_resp
+
+    with patch("services.web_search_engine.get_search_client", return_value=mock_client):
+        with patch("services.web_search_engine._search_wikipedia_fallback", new_callable=AsyncMock) as mock_wiki:
+            mock_wiki.return_value = [{"title": "Should Not Run", "url": "https://zh.wikipedia.org/wiki/X", "snippet": "x"}]
+            results = await execute_web_search("金閣寺")
+            assert results == []
+            mock_wiki.assert_not_called()
+
+    captured = capsys.readouterr().out
+    assert "Tier2 status=200 source=none count=0" in captured
+    assert "Tier4 Wikipedia skipped" in captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case_name,status_code,json_payload,raise_exc",
+    [
+        ("http_503", 503, None, None),
+        ("timeout", None, None, httpx.TimeoutException("edge timeout")),
+        ("root_path_health_json", 200, {"status": "Tabidachi Search Proxy Ready"}, None),
+        ("blank_source", 200, {"results": [], "source": "   "}, None),
+        ("non_json_200", 200, ValueError("not json"), None),
+        ("non_list_results", 200, {"results": "invalid", "source": "none"}, None),
+    ],
+)
+async def test_c3_prod_edge_failure_or_malformed_200_retains_tier4_wiki(
+    monkeypatch, case_name, status_code, json_payload, raise_exc
+):
+    """C3: 503, timeout, root-path JSON, blank source, or non-JSON 200 MUST retain Tier 4 Wikipedia fallback."""
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("CF_WORKER_SEARCH_URL", "https://edge-search.example.workers.dev")
+    monkeypatch.setenv("CF_PROXY_SECRET", "test-secret")
+
+    mock_client = AsyncMock()
+    if raise_exc is not None:
+        mock_client.get.side_effect = raise_exc
+    else:
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.status_code = status_code
+        if isinstance(json_payload, Exception):
+            mock_resp.json.side_effect = json_payload
+        else:
+            mock_resp.json.return_value = json_payload
+        mock_client.get.return_value = mock_resp
+
+    expected_wiki = [{"title": f"Wiki {case_name}", "url": "https://zh.wikipedia.org/wiki/Kyoto", "snippet": "ok"}]
+    with patch("services.web_search_engine.get_search_client", return_value=mock_client):
+        with patch("services.web_search_engine._search_wikipedia_fallback", new_callable=AsyncMock) as mock_wiki:
+            mock_wiki.return_value = expected_wiki
+            results = await execute_web_search(f"清水寺 {case_name}")
+            assert results == expected_wiki
+            mock_wiki.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_c3_edge_skips_non_dict_result_elements_safely(monkeypatch):
+    """C3: Non-dict items inside results list are skipped without raising AttributeError."""
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("CF_WORKER_SEARCH_URL", "https://edge-search.example.workers.dev")
+    monkeypatch.setenv("CF_PROXY_SECRET", "test-secret")
+
+    mock_resp = MagicMock(spec=httpx.Response)
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "source": "tavily",
+        "results": [
+            "bad-string-item",
+            None,
+            123,
+            {"title": "Good", "snippet": "Valid", "url": "https://example.com/good"},
+        ],
+    }
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_resp
+
+    with patch("services.web_search_engine.get_search_client", return_value=mock_client):
+        with patch("services.web_search_engine.is_safe_url_async", new_callable=AsyncMock, return_value=True):
+            results = await execute_web_search("嵐山")
+            assert len(results) == 1
+            assert results[0]["url"] == "https://example.com/good"
+
+
+@pytest.mark.asyncio
+async def test_c3_monkeypatched_search_cloudflare_edge_preserves_tier4_compat(monkeypatch):
+    """C3: Legacy tests monkeypatching _search_cloudflare_edge directly remain backward-compatible."""
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("CF_WORKER_SEARCH_URL", "https://edge-search.example.workers.dev")
+    monkeypatch.setenv("CF_PROXY_SECRET", "test-secret")
+
+    expected_wiki = [{"title": "淺草寺 (維基百科)", "url": "https://zh.wikipedia.org/wiki/淺草寺", "snippet": "ok"}]
+    with patch("services.web_search_engine._search_cloudflare_edge", new_callable=AsyncMock) as mock_cf:
+        mock_cf.return_value = []
+        with patch("services.web_search_engine._search_wikipedia_fallback", new_callable=AsyncMock) as mock_wiki:
+            mock_wiki.return_value = expected_wiki
+            results = await execute_web_search("淺草寺")
+            assert results == expected_wiki
+            mock_cf.assert_called_once()
+            mock_wiki.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_c3_all_non_dict_edge_results_retains_tier4_wiki_fallback(monkeypatch, capsys):
+    """Stage 3 Sentinel: Non-empty edge results with zero valid dict items must return ([], False) and allow Tier 4 Wiki fallback."""
+    from services import web_search_engine as wse
+
+    wse._WEB_SEARCH_CACHE.clear()
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("CF_WORKER_SEARCH_URL", "https://edge-search.example.workers.dev")
+    monkeypatch.setenv("CF_PROXY_SECRET", "test-secret")
+
+    mock_resp = MagicMock(spec=httpx.Response)
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "source": "cf_edge",
+        "results": ["not-a-dict", 123, None],
+    }
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_resp
+
+    expected_wiki = [
+        {
+            "title": "清水寺 (維基百科)",
+            "snippet": "京都著名古剎",
+            "url": "https://zh.wikipedia.org/wiki/清水寺",
+        }
+    ]
+    with patch("services.web_search_engine.get_search_client", return_value=mock_client):
+        edge_results, edge_ok = await wse._search_cloudflare_edge_with_status("清水寺", max_results=3)
+        assert edge_results == []
+        assert edge_ok is False
+        out = capsys.readouterr().out
+        assert "Tier2 status=200 source=unexpected_result_items count=0" in out
+
+        with patch("services.web_search_engine._search_wikipedia_fallback", new_callable=AsyncMock) as mock_wiki:
+            mock_wiki.return_value = expected_wiki
+            final_results = await execute_web_search("清水寺", max_results=3)
+            assert final_results == expected_wiki
+            mock_wiki.assert_awaited_once()
+
+

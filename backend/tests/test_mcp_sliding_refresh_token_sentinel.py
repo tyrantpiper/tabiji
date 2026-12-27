@@ -1529,3 +1529,56 @@ def test_oauth_json_hpp_basic_header_smuggling_and_canonical_jws_all_segments():
             },
         )
         assert res_ok.status_code == 200
+
+
+def test_oauth_token_rate_limit_and_basic_mixed_whitespace_hardening():
+    """Step 0 (3.3): /api/oauth/token enforces 60/minute trusted-IP limit with no-store + Retry-After, and rejects Basic + tab."""
+    good_basic = base64.b64encode(f"{ALICE_UUID}:secret".encode("ascii")).decode("ascii")
+
+    # 1. Mixed whitespace after 'Basic ' (e.g. Basic \t<b64> or double space) -> 400 invalid_client, returns 2-tuple (True, None)
+    assert mcp_router._parse_basic_auth_client_id(
+        SimpleNamespace(headers={"authorization": f"Basic \t{good_basic}"})
+    ) == (True, None)
+    assert mcp_router._parse_basic_auth_client_id(
+        SimpleNamespace(headers={"authorization": f"Basic  {good_basic}"})
+    ) == (True, None)
+
+    res_tab = client.post(
+        "/api/oauth/token",
+        headers={
+            "Authorization": f"Basic \t{good_basic}",
+            "X-Forwarded-For": "198.51.100.71",
+        },
+        json={"grant_type": "refresh_token", "refresh_token": "not_a_token"},
+    )
+    assert res_tab.status_code == 400
+    assert res_tab.json()["error"] == "invalid_client"
+
+    # 2. Trusted public IP rate limit: 60 requests allowed within 1 minute, 61st returns 429 + Cache-Control: no-store + Retry-After
+    burst_ip = "198.51.100.72"
+    for i in range(60):
+        res = client.post(
+            "/api/oauth/token",
+            headers={"X-Forwarded-For": burst_ip},
+            json={"grant_type": "unsupported_grant"},
+        )
+        assert res.status_code == 400, f"Request #{i + 1} unexpectedly returned {res.status_code}"
+
+    res_61 = client.post(
+        "/api/oauth/token",
+        headers={"X-Forwarded-For": burst_ip},
+        json={"grant_type": "unsupported_grant"},
+    )
+    assert res_61.status_code == 429
+    assert "no-store" in res_61.headers.get("cache-control", "").lower()
+    retry_after = res_61.headers.get("retry-after", "")
+    assert retry_after.isdigit() and int(retry_after) >= 1
+
+    # 3. [Benign Control] Distinct trusted IP is not affected by burst_ip's bucket
+    res_other_ip = client.post(
+        "/api/oauth/token",
+        headers={"X-Forwarded-For": "198.51.100.73"},
+        json={"grant_type": "unsupported_grant"},
+    )
+    assert res_other_ip.status_code == 400
+

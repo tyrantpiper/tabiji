@@ -132,6 +132,8 @@ class SimplePromptRequest(BaseModel):
     """簡化版 AI 生成請求"""
     prompt: str
     locale: Optional[str] = "zh"
+    start_date: Optional[str] = Field(default=None, max_length=32)
+    end_date: Optional[str] = Field(default=None, max_length=32)
 
 
 # === 記帳與財務模型 (V23.1 Standard) ===

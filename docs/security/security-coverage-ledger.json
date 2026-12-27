@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-26T06:10:00Z",
+  "last_audit_date": "2026-12-27T07:50:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 671,
-    "audited_targets": 671,
+    "total_targets": 687,
+    "audited_targets": 687,
     "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 341,
-    "dismissed_hypotheses": 277
+    "remediated_vulnerabilities": 353,
+    "dismissed_hypotheses": 281
   },
   "targets": [
     {
@@ -8957,6 +8957,222 @@
       "audited_at": "2026-12-26T06:10:00Z",
       "remediated_at": "2026-12-26T06:10:00Z",
       "resolution": "Expanded secret and private-key exclusions in backend/.dockerignore while preserving root !.env.example."
+    },
+    {
+      "id": "backend/routers/mcp.py:oauth_token_rate_limit_and_basic_tab_guard",
+      "target_type": "backend_oauth_endpoint",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "oauth_token_rate_limit_bypass_basic_smuggling_or_tuple_unpack_500"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified by isolated agy.exe -p --sandbox (R1 DISMISSED): @limiter.limit('60/minute', key_func=get_public_ip_rate_limit_key) on POST /api/oauth/token (429 + no-store + Retry-After), strict 2-tuple (True, None) fail-closed on Basic tab/whitespace smuggling, RFC 6749 §2.3.1 preserved.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Added SlowAPI IP rate limit and Basic whitespace guard to /api/oauth/token in backend/routers/mcp.py."
+    },
+    {
+      "id": "backend/services/web_search_engine.py:c3_edge_200_dedup_schema_and_fallback",
+      "target_type": "backend_search_engine",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "search_fallback_suppression_on_malformed_200_or_monkeypatch_breakage"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "R1 agy.exe -p --sandbox caught CONFIRMED suppression when Edge 200 returned non-dict result items; added valid_dict_items tracking and strict schema validation; R2 agy.exe -p --sandbox verified DISMISSED while preserving _search_cloudflare_edge monkeypatch compatibility.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Added _search_cloudflare_edge_with_status schema validation and Tier 4 Wikipedia dedup in backend/services/web_search_engine.py."
+    },
+    {
+      "id": "backend/services/temporal_service.py:c1_world_time_resolver_redos_and_bypass",
+      "target_type": "backend_temporal_resolver",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "regex_redos_timezone_injection_or_world_time_hijack"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Audited across 5 isolated agy.exe -p --sandbox rounds: verified 0 ReDoS (<=0.021ms on 713-char adversarial URLs), safe ZoneInfo wrapping, no user-text delimiter smuggling, flight/venue hours exclusion, Google Maps /@lat,lng,15z preservation, and all 27 verbatim R5 PoCs + 110/110 pipeline tests passing.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Implemented O(n) resolve_world_time_context() and hardened schedule/URL/unknown-city guards in backend/services/temporal_service.py."
+    },
+    {
+      "id": "backend/services/holiday_service.py:c4_prompt_holidays_redos_priority_and_sanitization",
+      "target_type": "backend_holiday_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "regex_redos_xml_spoofing_prompt_injection_or_cache_poisoning"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "R1 agy.exe -p --sandbox caught CONFIRMED polynomial ReDoS in _XML_DEST_TAG_RE; replaced with disjoint linear O(n) pattern (<=0.14ms on 16KB unclosed XML); R2 agy.exe -p --sandbox verified DISMISSED with 1..30d span clamp, 2020..2035 bounds, and GB-SCT priority intact.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Added linear-time extract_date_range_from_text() and build_prompt_holidays_context() in backend/services/holiday_service.py."
+    },
+    {
+      "id": "backend/services/weather_service.py:c2_open_meteo_ssrf_client_lru_and_archive",
+      "target_type": "backend_weather_service",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "ssrf_redirect_unbounded_body_bigint_overflow_or_date_injection"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "R2/R3 agy.exe -p --sandbox caught CONFIRMED BigInt OverflowError/ValueError DoS, O(year) archive loop, and date delimiter smuggling; remediated with OverflowError/isinstance guards, O(1) leap-safe archive calculation, ASCII Content-Length + 256KB streaming cap, hardcoded Open-Meteo HTTPS allowlist, and strict ISO date sanitization; R4 agy.exe -p --sandbox verified DISMISSED.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Created SSRF-hardened, bounded-LRU backend/services/weather_service.py with conftest.py offline test isolation."
+    },
+    {
+      "id": "backend/services/weather_service.py:c2_weather_query_detection_and_city_parser",
+      "target_type": "backend_weather_service",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "weather_query_unknown_city_hijack_overflow_or_md_rollover"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "R1 agy.exe -p --sandbox caught CONFIRMED comma/conjunction unknown-city hijack, focused_day OverflowError, and Feb-29/cross-city M/D rollover; remediated with span-masked city extraction, bool/OverflowError guards, and cross-city/leap-day rollover; R2 agy.exe -p --sandbox verified DISMISSED.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Hardened detect_weather_query() and city/date parsers in backend/services/weather_service.py."
+    },
+    {
+      "id": "backend/main.py:c1_c2_sync_chat_auth_image_tool_guards",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "sync_chat_pre_auth_io_image_tool_stripping_or_context_smuggling"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified by isolated agy.exe -p --sandbox (R2 DISMISSED): /api/chat guards Open-Meteo behind not sync_auth_failed, preserves mandatory tools when validated_image_data is present, neutralizes context delimiters, and closes weather client in lifespan shutdown.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Wired C1 World Time and C2 Open-Meteo guards into /api/chat and lifespan shutdown in backend/main.py."
+    },
+    {
+      "id": "backend/main.py:c1_c2_stream_chat_shortcut_and_tool_unload_guards",
+      "target_type": "backend_chat_endpoint",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "stream_chat_pre_auth_io_landmark_branch_leak_or_context_smuggling"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified by isolated agy.exe -p --sandbox (R2 DISMISSED): stream_chat_generator guards external I/O behind not auth_failed, gates both SEARCH and CHAT landmark enrichment with not pre_skip_web_search, unloads safe_config.tools on shortcut, and neutralizes [CURRENT TIME]/[WEATHER] delimiters.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Wired C1 World Time and C2 Open-Meteo shortcutting and tool unloading into stream_chat_generator in backend/main.py."
+    },
+    {
+      "id": "backend/routers/ai.py:c4_generate_trip_holiday_injection_and_failopen",
+      "target_type": "backend_ai_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "unhandled_holiday_exception_or_system_instruction_prompt_injection"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified safe by isolated agy.exe -p --sandbox (R1 DISMISSED): fail-open try/except around build_prompt_holidays_context, start_date/end_date forwarded across both generate_trip and generate_trip_stream, no raw user input interpolation.",
+      "audited_at": "2026-12-27T07:50:00Z"
+    },
+    {
+      "id": "backend/routers/agents.py:c4_deep_research_holiday_injection_and_failopen",
+      "target_type": "backend_agents_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "unhandled_holiday_exception_or_context_injection_in_deep_research"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified safe by isolated agy.exe -p --sandbox (R2 DISMISSED): max_length=32 bounds on start_date/end_date, fail-open holiday injection across both start_deep_research and stream_deep_research (Tier 1 & Tier 2).",
+      "audited_at": "2026-12-27T07:50:00Z"
+    },
+    {
+      "id": "frontend/lib/weather-api.ts:c2_global_adaptive_aqi_ttl_midnight_and_coord_guard",
+      "target_type": "frontend_weather_client",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "storage_security_error_poisoned_aqi_invalid_calendar_date_or_uv_crash"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "R2 agy.exe -p --sandbox caught CONFIRMED corrupted AQI cache NaN/0 leakage, invalid calendar dates (2026-02-31), and short/NaN uv_index crash; remediated with parseIsoYmdStrict, sanitizeAqiArray, buildTimeRange, safe*StorageItem, cross-midnight eviction, and global-adaptive timezone=auto&forecast_days=1; R3 agy.exe -p --sandbox verified DISMISSED and Chrome E2E verified 17/17 HTTP 200.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Hardened global-adaptive AQI/Ensemble/coordinate/storage handling in frontend/lib/weather-api.ts."
+    },
+    {
+      "id": "frontend/lib/weather-location.ts:c2_weather_location_coord_tz_and_fallback_guard",
+      "target_type": "frontend_weather_resolver",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "invalid_timezone_throw_coord_bypass_or_title_overwrite"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified safe by isolated agy.exe -p --sandbox (R1 DISMISSED): Intl.DateTimeFormat try/catch fallback, finite non-(0,0) coord guard preserving Greenwich/Quito, Priority 1 dailyLocs timezone protected against Priority 3 title overwrite.",
+      "audited_at": "2026-12-27T07:50:00Z"
+    },
+    {
+      "id": "frontend/components/views/itinerary-view.tsx:c2_itinerary_weather_tz_and_cache_write_guard",
+      "target_type": "frontend_component",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "empty_forecast_cache_poisoning_http_error_swallow_or_timezone_date_drift"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified by isolated agy.exe -p --sandbox (R2 DISMISSED): fetchWeather checks res.ok, writes to weatherStore only when forecast.length > 0, computes destination-timezone daysFromNow and parseLocalYmd month, and maintains 0 React Compiler bailouts.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Migrated weather location/timezone resolution and added empty-forecast cache guard in frontend/components/views/itinerary-view.tsx."
+    },
+    {
+      "id": "frontend/components/views/itinerary-view.tsx:c2_itinerary_weather_warmup_coord_guard",
+      "target_type": "frontend_component",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "warmup_invalid_coord_or_timezone_drift"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified safe by isolated agy.exe -p --sandbox (R2 DISMISSED): warmUpWeatherCache validates dailyLocs[dayNum] with isValidWeatherCoord and computes daysFromNow in destination timezone via formatDateInTimeZone + trip-days.ts.",
+      "audited_at": "2026-12-27T07:50:00Z"
+    },
+    {
+      "id": "frontend/components/chat-widget.tsx:c2_chat_weather_cache_and_thought_render",
+      "target_type": "frontend_component",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "empty_weather_cache_fake_tokyo_fallback_mock_crash_or_unsafe_thought_render"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified by isolated agy.exe -p --sandbox (R2 DISMISSED): requires non-empty forecast array, omits fake Tokyo fallback for unknown trips, limits 3h staleness to live/forecast, uses optional chaining getFiveDayData?.(), renders SSE thought as React-escaped text node with 0 React Compiler bailouts.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Connected unified weatherStore/fiveDayCache lookup and neutral SSE thinking badge in frontend/components/chat-widget.tsx."
+    },
+    {
+      "id": "frontend/components/chat-widget.tsx:c4_deep_research_matched_trip_and_default_flights",
+      "target_type": "frontend_component",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "cross_trip_detail_leak_or_default_flight_destination_poisoning"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase3_track_c.md",
+      "validator_details": "Verified by isolated agy.exe -p --sandbox (R1 DISMISSED): deep research exclusively reads matchedTripDetail, filters placeholder DEFAULT_FLIGHTS via isDefaultPlaceholderFlight, and forwards start_date/end_date on both SSE and JSON fallback paths.",
+      "audited_at": "2026-12-27T07:50:00Z",
+      "remediated_at": "2026-12-27T07:50:00Z",
+      "resolution": "Hardened deep research trip context binding and DEFAULT_FLIGHTS filtering in frontend/components/chat-widget.tsx."
     }
   ],
   "known_design_intents": {

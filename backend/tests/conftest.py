@@ -140,6 +140,26 @@ def _isolate_agents_live_research_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_live_weather_network(monkeypatch):
+    """
+    Prevent accidental live Open-Meteo HTTP calls in offline test suites.
+    Passes through ONLY when a test explicitly monkeypatches `weather_service.get_weather_client`
+    or replaces `weather_service.fetch_open_meteo_weather` directly.
+    """
+    from services import weather_service
+
+    orig_fetch = weather_service.fetch_open_meteo_weather
+    orig_get_client = weather_service.get_weather_client
+
+    async def _guarded_fetch(*args, **kwargs):
+        if weather_service.get_weather_client is not orig_get_client:
+            return await orig_fetch(*args, **kwargs)
+        return None
+
+    monkeypatch.setattr(weather_service, "fetch_open_meteo_weather", _guarded_fetch)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_web_search_and_gas_caches():
     """Reset module-level caches, route state, flight pricing, Overpass cooldown, and GAS dead caches between tests."""
     from services.web_search_engine import __reset_web_search_cache_for_testing
@@ -152,6 +172,7 @@ def _isolate_web_search_and_gas_caches():
     from services.model_manager import __reset_circuit_state_for_testing
     from services.memory_service import __reset_memory_cache_for_testing
     from services.holiday_service import __reset_holiday_service_for_testing
+    from services.weather_service import __reset_weather_service_for_testing
     from routers.mcp import __reset_mcp_oauth_caches_for_testing
     from services import geocode_service
     from utils.limiter import limiter
@@ -172,6 +193,7 @@ def _isolate_web_search_and_gas_caches():
     __reset_circuit_state_for_testing()
     __reset_memory_cache_for_testing()
     __reset_holiday_service_for_testing()
+    __reset_weather_service_for_testing()
     __reset_mcp_oauth_caches_for_testing()
     geocode_service.__reset_geocode_runtime_state_for_testing()
     _reset_limiter_buckets()
@@ -186,6 +208,7 @@ def _isolate_web_search_and_gas_caches():
     __reset_circuit_state_for_testing()
     __reset_memory_cache_for_testing()
     __reset_holiday_service_for_testing()
+    __reset_weather_service_for_testing()
     __reset_mcp_oauth_caches_for_testing()
     geocode_service.__reset_geocode_runtime_state_for_testing()
     _reset_limiter_buckets()

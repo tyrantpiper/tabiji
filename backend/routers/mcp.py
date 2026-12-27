@@ -38,6 +38,7 @@ from utils.deps import (
     _b64url_decode_segment,
     _json_nesting_exceeds,
 )
+from utils.limiter import limiter, get_public_ip_rate_limit_key
 
 router = APIRouter(tags=["mcp"])
 logger = logging.getLogger("tabiji-mcp")
@@ -719,10 +720,10 @@ def _parse_basic_auth_client_id(request: Request) -> tuple[bool, Optional[str]]:
     lower_auth = stripped_auth.lower()
     if lower_auth == "basic" or lower_auth[5] != " ":
         return True, None
+    b64_token = stripped_auth[6:]
+    if not b64_token or any(ch.isspace() for ch in b64_token) or len(b64_token) > _MAX_BASIC_AUTH_B64_LENGTH:
+        return True, None
     try:
-        b64_token = stripped_auth[6:].strip()
-        if not b64_token or len(b64_token) > _MAX_BASIC_AUTH_B64_LENGTH:
-            return True, None
         decoded = base64.b64decode(b64_token, validate=True).decode("utf-8")
         if ":" not in decoded:
             return True, None
@@ -739,6 +740,7 @@ def _extract_basic_auth_client_id(request: Request) -> Optional[str]:
     return cid
 
 @router.post("/api/oauth/token")
+@limiter.limit("60/minute", key_func=get_public_ip_rate_limit_key)
 async def oauth_token(request: Request):
     """OAuth 2.1 授權碼交換與憑證刷新端點 (支援 form-urlencoded / JSON / Basic Auth / 跨實例無狀態換票)"""
     try:

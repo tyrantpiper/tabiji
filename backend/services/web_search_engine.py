@@ -190,15 +190,19 @@ def _web_search_cache_set(cache_key: str, results: List[Dict[str, str]]) -> None
         _WEB_SEARCH_CACHE.popitem(last=False)
 
 
-async def _search_cloudflare_edge(query: str, max_results: int = 3) -> List[Dict[str, str]]:
+async def _search_cloudflare_edge_with_status(
+    query: str, max_results: int = 3
+) -> Tuple[List[Dict[str, str]], bool]:
     """
-    第 2 層保險：Cloudflare 邊緣檢索器 (Anycast IP 洗白)
-    由全球 300+ 邊緣節點直接抓取並回傳結構化 JSON，零機房 IP 封鎖風險。
+    第 2 層保險（內部狀態版）：Cloudflare 邊緣檢索器 (Anycast IP 洗白)
+    回傳 (results, edge_completed_http_200)。
+    僅當 HTTP 200 且回傳結構化 JSON（dict 含 results: list 與非空字串 source）時，
+    才認定邊緣搜尋鏈已完整執行完畢（避免根路徑健康檢查或非預期 HTML/JSON 200 誤殺 Tier 4 兜底）。
     """
     cf_url = (os.environ.get("CF_WORKER_SEARCH_URL") or CF_WORKER_SEARCH_URL or "").strip()
     cf_secret = (os.environ.get("CF_PROXY_SECRET") or CF_PROXY_SECRET or "").strip()
     if not cf_url or "REDACTED" in cf_url:
-        return []
+        return [], False
     client = get_search_client()
     headers = {"x-tabidachi-key": cf_secret} if cf_secret else {}
     t0 = time.monotonic()
@@ -212,10 +216,28 @@ async def _search_cloudflare_edge(query: str, max_results: int = 3) -> List[Dict
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         if resp.status_code == 200:
             data = resp.json()
-            source = str(data.get("source") or "unknown")
-            raw_list = data.get("results", [])
+            raw_source = data.get("source") if isinstance(data, dict) else None
+            raw_list = data.get("results") if isinstance(data, dict) else None
+            is_structured_edge_ok = (
+                isinstance(data, dict)
+                and isinstance(raw_list, list)
+                and isinstance(raw_source, str)
+                and bool(raw_source.strip())
+            )
+            if not is_structured_edge_ok:
+                print(
+                    f"🔎 [SearchEngine] Tier2 status={resp.status_code} "
+                    f"source=unexpected_payload count=0 elapsed_ms={elapsed_ms}"
+                )
+                return [], False
+
+            source = raw_source.strip()
             results = []
+            valid_dict_items = 0
             for r in raw_list:
+                if not isinstance(r, dict):
+                    continue
+                valid_dict_items += 1
                 u = r.get("url")
                 if u and await is_safe_url_async(u):
                     results.append({
@@ -223,12 +245,17 @@ async def _search_cloudflare_edge(query: str, max_results: int = 3) -> List[Dict
                         "snippet": r.get("snippet", ""),
                         "url": u
                     })
+            if raw_list and valid_dict_items == 0:
+                print(
+                    f"🔎 [SearchEngine] Tier2 status={resp.status_code} "
+                    f"source=unexpected_result_items count=0 elapsed_ms={elapsed_ms}"
+                )
+                return [], False
             print(
                 f"🔎 [SearchEngine] Tier2 status={resp.status_code} "
                 f"source={source} count={len(results)} elapsed_ms={elapsed_ms}"
             )
-            if results:
-                return results
+            return results, True
         else:
             print(
                 f"🔎 [SearchEngine] Tier2 status={resp.status_code} "
@@ -241,7 +268,19 @@ async def _search_cloudflare_edge(query: str, max_results: int = 3) -> List[Dict
     except Exception as e:
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         logger.warning(f"⚠️ [SearchEngine] Tier2 status=error source=exception count=0 elapsed_ms={elapsed_ms} err={type(e).__name__}: {e}")
-    return []
+    return [], False
+
+
+async def _search_cloudflare_edge(query: str, max_results: int = 3) -> List[Dict[str, str]]:
+    """
+    第 2 層保險：Cloudflare 邊緣檢索器 (Anycast IP 洗白)
+    由全球 300+ 邊緣節點直接抓取並回傳結構化 JSON，零機房 IP 封鎖風險。
+    """
+    results, _ = await _search_cloudflare_edge_with_status(query, max_results=max_results)
+    return results
+
+
+_DEFAULT_SEARCH_CLOUDFLARE_EDGE = _search_cloudflare_edge
 
 
 async def _search_wikipedia_fallback(query: str, max_results: int = 3) -> List[Dict[str, str]]:
@@ -407,8 +446,14 @@ async def execute_web_search(
     prefer_cf_edge = bool(cf_url and "REDACTED" not in cf_url and cf_secret)
 
     # 1. 當已配置 CF_WORKER_SEARCH_URL 與 CF_PROXY_SECRET 時，優先直走 Cloudflare Edge (避免在 Cloud Run 先燒 5.2s + 8 執行緒)
+    edge_completed_http_200 = False
     if prefer_cf_edge:
-        cf_results = await _search_cloudflare_edge(final_query, max_results=max_results)
+        if _search_cloudflare_edge is _DEFAULT_SEARCH_CLOUDFLARE_EDGE:
+            cf_results, edge_completed_http_200 = await _search_cloudflare_edge_with_status(
+                final_query, max_results=max_results
+            )
+        else:
+            cf_results = await _search_cloudflare_edge(final_query, max_results=max_results)
         if cf_results:
             _web_search_cache_set(cache_key, cf_results)
             return cf_results
@@ -441,13 +486,16 @@ async def execute_web_search(
             _web_search_cache_set(cache_key, html_results)
             return html_results
 
-    # 5. [Tier 4] Wikipedia 官方開放 API 兜底 (含時效詞禁走與標題相關性門檻)
+    # 5. [Tier 4] Wikipedia 官方開放 API 兜底 (含時效詞禁走與標題相關性門檻；生產 CF Edge HTTP 200 已完整跑完搜尋鏈則跳過重複維基)
     if not _has_temporal_search_keyword(trimmed):
-        print("⚠️ [SearchEngine] 搜尋引擎受阻，啟用 Tier 4 Wikipedia 官方 API 條件兜底...")
-        wiki_results = await _search_wikipedia_fallback(trimmed, max_results=max_results)
-        if wiki_results:
-            _web_search_cache_set(cache_key, wiki_results)
-            return wiki_results
+        if prefer_cf_edge and is_prod_env and edge_completed_http_200:
+            print("ℹ️ [SearchEngine] Tier4 Wikipedia skipped (Edge HTTP 200 already exhausted search chain)")
+        else:
+            print("⚠️ [SearchEngine] 搜尋引擎受阻，啟用 Tier 4 Wikipedia 官方 API 條件兜底...")
+            wiki_results = await _search_wikipedia_fallback(trimmed, max_results=max_results)
+            if wiki_results:
+                _web_search_cache_set(cache_key, wiki_results)
+                return wiki_results
 
     return []
 

@@ -752,7 +752,9 @@ async def generate_trip_core(
     prompt: str,
     api_key: str,
     locale: str = "zh",
-    progress_queue: Optional[asyncio.Queue] = None
+    progress_queue: Optional[asyncio.Queue] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
 ) -> dict:
     """Core logic for itinerary generation with optional progress event publishing."""
     import services.model_manager as mm
@@ -825,7 +827,22 @@ async def generate_trip_core(
     )
     pre_anchor = await resolve_prompt_spatial_anchor(text=prompt)
     spatial_constraint_block = build_spatial_constraint_prompt(pre_anchor)
-    sys_inst_with_anchor = sys_inst + spatial_constraint_block
+    holiday_constraint_block = ""
+    try:
+        from services.holiday_service import build_prompt_holidays_context
+        holiday_ctx = build_prompt_holidays_context(
+            prompt=prompt,
+            start_date=start_date,
+            end_date=end_date,
+            pre_anchor=pre_anchor,
+            locale=locale,
+            is_trip_generation=True,
+        )
+        if holiday_ctx:
+            holiday_constraint_block = f"\n\n{holiday_ctx}"
+    except Exception as hol_err:
+        print(f"⚠️ [Holiday] generate_trip_core Fail-Open: {type(hol_err).__name__}: {hol_err}")
+    sys_inst_with_anchor = sys_inst + spatial_constraint_block + holiday_constraint_block
     prompt_payload = f"任務：為使用者規劃方案。\n需求：<user_query>{prompt}</user_query>"
     
     def _is_mocked(fn, orig_module: str) -> bool:
@@ -1059,7 +1076,13 @@ async def generate_trip(
 ):
     """[Itinerary] World-Class Itinerary Generator with Ryan's Soul (Legacy Synchronous Endpoint)"""
     try:
-        data = await generate_trip_core(prompt=body.prompt, api_key=api_key, locale=body.locale or "zh")
+        data = await generate_trip_core(
+            prompt=body.prompt,
+            api_key=api_key,
+            locale=body.locale or "zh",
+            start_date=body.start_date,
+            end_date=body.end_date,
+        )
         return {
             "status": "success",
             "data": data
@@ -1095,7 +1118,9 @@ async def generate_trip_stream(
                 prompt=body.prompt,
                 api_key=api_key,
                 locale=body.locale or "zh",
-                progress_queue=queue
+                progress_queue=queue,
+                start_date=body.start_date,
+                end_date=body.end_date,
             )
             await queue.put(("complete", {
                 "status": "success",

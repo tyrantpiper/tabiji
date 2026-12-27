@@ -591,11 +591,13 @@ async def lifespan(app: FastAPI):
             await app.state.client.aclose()
             print("[HTTPX] ✅ Shared client closed")
         
-        # 兼容性關閉舊的 HTTPX_CLIENT (Geocode Service) 與共用的機票報價連線池
+        # 兼容性關閉舊的 HTTPX_CLIENT (Geocode Service) 與共用的機票報價／氣象連線池
         await HTTPX_CLIENT.aclose()
         from services.flight_pricing_service import close_flight_pricing_client
+        from services.weather_service import close_weather_client
         await close_flight_pricing_client()
-        print("[HTTPX] ✅ Legacy geocode & flight pricing pools closed")
+        await close_weather_client()
+        print("[HTTPX] ✅ Legacy geocode, flight pricing & weather pools closed")
     except Exception as e:
         print(f"⚠️ [Shutdown] Error releasing HTTPX resources: {e}")
 
@@ -1863,9 +1865,37 @@ Please answer the user's question based on the live data above."""
         if body.current_itinerary:
             print(f"📅 注入行程上下文: {body.current_itinerary.get('title', '?')}")
             
+        # [C1 + C2] 0ms 本地世界時間與天氣意圖前置偵測（僅對純文字無附圖之純時間／純天氣略過背景票價查詢）
+        from services.intent_router import _extract_clean_user_text as _extract_sync_clean_text
+        from services.temporal_service import resolve_world_time_context
+        from services import weather_service
+
+        sync_clean_user_text = _extract_sync_clean_text(body.message or "", max_len=500)
+        sync_trip_dest_hint, sync_focused_day_hint = _extract_trip_context_params(
+            body.current_itinerary, body.focused_day
+        )
+        sync_wt_res = resolve_world_time_context(
+            sync_clean_user_text,
+            trip_dest=sync_trip_dest_hint,
+            locale=locale_val,
+            client_timezone=body.client_timezone,
+        )
+        sync_weather_det = weather_service.detect_weather_query(
+            sync_clean_user_text,
+            itinerary=body.current_itinerary,
+            trip_dest=sync_trip_dest_hint,
+            focused_day=sync_focused_day_hint,
+            client_timezone=body.client_timezone,
+            locale=locale_val,
+        )
+        sync_skip_price = bool(
+            not body.image
+            and (sync_wt_res.get("is_pure_time_query") or sync_weather_det.get("is_pure_weather_query"))
+        )
+
         # [Phase 2B] 注入即時票價上下文
         price_context = ""
-        if body.current_itinerary:
+        if body.current_itinerary and not sync_skip_price:
             price_context = await _build_price_context(body.current_itinerary, locale=locale_val)
             if price_context:
                 print(f"💰 注入即時票價上下文")
@@ -2016,7 +2046,62 @@ Please answer the user's question based on the live data above."""
             except Exception as poi_err:
                 print(f"⚠️ Decision2 POI 查詢失敗: {poi_err}")
 
-        # 處理當前訊息 (包含 POI 上下文 + 行程上下文 + 記憶上下文 + 價格上下文；修復純附圖空文字死碼並保留完整上下文)
+        # [C1 + C2] /api/chat 注入 [CURRENT TIME] 與 [WEATHER]（置於 sync_auth_failed 判定之後；附圖不短路工具）
+        sync_wt_block = ""
+        sync_weather_block = ""
+        sync_pre_skip_web_search = False
+        if not sync_auth_failed:
+            if sync_wt_res.get("matched"):
+                sync_wt_block = "\n\n" + _neutralize_context_delimiters(sync_wt_res["context_block"])
+                if not body.image and sync_wt_res.get("is_pure_time_query"):
+                    sync_pre_skip_web_search = True
+                print(
+                    f"🌐 [WorldTime] sync matched=True pure={sync_wt_res.get('is_pure_time_query')} "
+                    f"skip_web_search={sync_pre_skip_web_search} display={sync_wt_res.get('display_name')}"
+                )
+            if sync_weather_det.get("matched"):
+                if sync_weather_det.get("needs_backend_fetch"):
+                    w_t0 = time.monotonic()
+                    w_payload = None
+                    try:
+                        w_payload = await weather_service.fetch_open_meteo_weather(
+                            sync_weather_det["lat"],
+                            sync_weather_det["lng"],
+                            target_date=sync_weather_det.get("target_date"),
+                            days_from_now=sync_weather_det.get("days_from_now", 0),
+                            city_name=sync_weather_det.get("city_name", ""),
+                        )
+                    except Exception:
+                        w_payload = None
+                    w_ms = int(round((time.monotonic() - w_t0) * 1000))
+                    if w_payload:
+                        sync_weather_block = "\n\n" + _neutralize_context_delimiters(
+                            weather_service.format_weather_context_block(w_payload, locale=locale_val)
+                        )
+                        if not body.image and sync_weather_det.get("is_pure_weather_query"):
+                            sync_pre_skip_web_search = True
+                        print(
+                            f"🌦️ [Weather] sync city={sync_weather_det.get('city_name')} "
+                            f"date={sync_weather_det.get('target_date')} status=ok "
+                            f"cached={w_payload.get('cached', False)} elapsed_ms={w_ms} "
+                            f"skip_web_search={sync_pre_skip_web_search}"
+                        )
+                    else:
+                        print(
+                            f"🌦️ [Weather] sync city={sync_weather_det.get('city_name')} "
+                            f"date={sync_weather_det.get('target_date')} status=fail_open "
+                            f"elapsed_ms={w_ms} skip_web_search={sync_pre_skip_web_search}"
+                        )
+                else:
+                    if not body.image and sync_weather_det.get("is_pure_weather_query"):
+                        sync_pre_skip_web_search = True
+                    print(
+                        f"🌦️ [Weather] sync city={sync_weather_det.get('city_name')} "
+                        f"date={sync_weather_det.get('target_date')} status=frontend_hit "
+                        f"elapsed_ms=0 skip_web_search={sync_pre_skip_web_search}"
+                    )
+
+        # 處理當前訊息 (包含 POI 上下文 + 行程上下文 + 記憶上下文 + 價格上下文 + 世界時間/天氣；修復純附圖空文字死碼並保留完整上下文)
         effective_msg_body = raw_msg_text
         if validated_image_data is not None and not raw_msg_text.strip():
             effective_msg_body = (
@@ -2025,7 +2110,15 @@ Please answer the user's question based on the live data above."""
                 else "請幫我分析這張圖片，並依據它提供旅遊建議"
             )
         safe_message_for_llm = f"<user_input_{salt}>\n{effective_msg_body}\n</user_input_{salt}>"
-        enhanced_message = safe_message_for_llm + poi_context + itinerary_context + memory_context + price_context
+        enhanced_message = (
+            safe_message_for_llm
+            + poi_context
+            + itinerary_context
+            + memory_context
+            + price_context
+            + sync_wt_block
+            + sync_weather_block
+        )
 
         # P3-3a 軟提示：低可讀性圖片絕不硬拒 400，僅注入禮貌確認提示防模型臆測
         img_readable_prob = chat_intent_meta.get("image_readable_prob")
@@ -2132,6 +2225,9 @@ Please answer the user's question based on the live data above."""
                     chat_tools.append(types.Tool(function_declarations=client_decls))
         else:
             chat_tools = resolved_tools
+
+        if validated_image_data is None and sync_pre_skip_web_search:
+            chat_tools = None
 
         force_add_names = (
             ["add_itinerary_item"]
@@ -2555,6 +2651,7 @@ async def stream_chat_generator(
     user_id: Optional[str] = None,
     supabase_client: Any = None,
     background_tasks: Optional[BackgroundTasks] = None,
+    client_timezone: Optional[str] = None,
 ):
     """
     SSE Generator for streaming AI responses
@@ -2702,13 +2799,43 @@ async def stream_chat_generator(
         # - SEARCH 意圖：掛載 SEARCH_CHAT_TOOLS (含搜尋/精讀 + 行程新增刪除，排除 add_expense)
         # - 其他明確意圖：尊重 classify_chat_intent 回傳之 tools_to_mount (並相容回傳 {} / None 之舊測試 mock)
         from services.intent_router import _extract_clean_user_text, _strip_spoofed_trip_context_tags
+        from services.temporal_service import resolve_world_time_context
+        from services import weather_service
         trimmed_eval = _extract_clean_user_text(eval_message)
+        clean_500_eval = _extract_clean_user_text(eval_message, max_len=500)
         clean_search_eval = _strip_spoofed_trip_context_tags(eval_message) or eval_message
         is_pure_greeting = not trimmed_eval or (len(trimmed_eval) <= 30 and bool(GREETING_PATTERN.match(trimmed_eval) or PRAISE_PATTERN.match(trimmed_eval)))
 
+        # [C1 + C2] 0ms 本地世界時間與天氣意圖前置偵測（置於 price_task 啟動之前，純時間／純天氣略過 1.5s 票價查詢並保留 memory_task）
+        wt_res: Dict[str, Any] = {"matched": False, "is_pure_time_query": False}
+        weather_det: Dict[str, Any] = {"matched": False, "is_pure_weather_query": False}
+        if not auth_failed and not is_pure_greeting:
+            wt_res = resolve_world_time_context(
+                clean_500_eval,
+                trip_dest=trip_context_hint,
+                locale=locale,
+                client_timezone=client_timezone,
+            )
+            weather_det = weather_service.detect_weather_query(
+                clean_500_eval,
+                itinerary=itinerary_for_pricing,
+                trip_dest=trip_context_hint,
+                focused_day=focused_day,
+                client_timezone=client_timezone,
+                locale=locale,
+            )
+
+        skip_price_task_for_instant = bool(
+            wt_res.get("is_pure_time_query") or weather_det.get("is_pure_weather_query")
+        )
+
         # [Wave 2.3 / Wave 5A / P2-C] 背景非阻塞啟動即時機票票價與登入用戶偏好記憶，與 SEARCH/URL/地標豐富化並行重疊，嚴禁寫入 system_instruction
         if not auth_failed and not is_pure_greeting:
-            has_pricing_ctx = isinstance(itinerary_for_pricing, dict) and bool(itinerary_for_pricing)
+            has_pricing_ctx = (
+                isinstance(itinerary_for_pricing, dict)
+                and bool(itinerary_for_pricing)
+                and not skip_price_task_for_instant
+            )
             has_memory_ctx = bool(user_id and supabase_client is not None)
             if has_pricing_ctx or has_memory_ctx:
                 async def _safe_price_ctx() -> str:
@@ -2875,6 +3002,83 @@ async def stream_chat_generator(
                 parts=[genai.types.Part.from_text(text=user_prompt_text)]
             )]
         
+        # 🌐 [C1 + C2] 0ms 世界時間 & 免費 Open-Meteo 天氣前置注入（移出 SEARCH 閘門，雙軌保護並於純問句短路聯網搜尋）
+        pre_skip_web_search = False
+        if not auth_failed and not is_pure_greeting:
+            if wt_res.get("matched"):
+                yield f'event: thinking\ndata: {json.dumps({"status": "thinking", "thought": wt_res["thought_message"]})}\n\n'
+                await asyncio.sleep(0)
+                wt_block = "\n\n" + _neutralize_context_delimiters(wt_res["context_block"])
+                if contents and contents[-1].role == "user":
+                    contents[-1].parts.append(genai.types.Part.from_text(text=wt_block))
+                else:
+                    contents.append(genai.types.Content(
+                        role="user",
+                        parts=[genai.types.Part.from_text(text=wt_block)]
+                    ))
+                if wt_res.get("is_pure_time_query"):
+                    pre_skip_web_search = True
+                print(
+                    f"🌐 [WorldTime] matched=True pure={wt_res.get('is_pure_time_query')} "
+                    f"skip_web_search={pre_skip_web_search} display={wt_res.get('display_name')}"
+                )
+
+            if weather_det.get("matched"):
+                if weather_det.get("needs_backend_fetch"):
+                    w_thought = (
+                        f"Checking Open-Meteo weather for {weather_det.get('city_name')}..."
+                        if is_en_stream
+                        else f"正在查詢 {weather_det.get('city_name')} 即時天氣資料..."
+                    )
+                    yield f'event: thinking\ndata: {json.dumps({"status": "thinking", "thought": w_thought})}\n\n'
+                    await asyncio.sleep(0)
+                    w_t0 = time.monotonic()
+                    w_payload = None
+                    try:
+                        w_payload = await weather_service.fetch_open_meteo_weather(
+                            weather_det["lat"],
+                            weather_det["lng"],
+                            target_date=weather_det.get("target_date"),
+                            days_from_now=weather_det.get("days_from_now", 0),
+                            city_name=weather_det.get("city_name", ""),
+                        )
+                    except Exception:
+                        w_payload = None
+                    w_ms = int(round((time.monotonic() - w_t0) * 1000))
+                    if w_payload:
+                        w_block = "\n\n" + _neutralize_context_delimiters(
+                            weather_service.format_weather_context_block(w_payload, locale=locale)
+                        )
+                        if contents and contents[-1].role == "user":
+                            contents[-1].parts.append(genai.types.Part.from_text(text=w_block))
+                        else:
+                            contents.append(genai.types.Content(
+                                role="user",
+                                parts=[genai.types.Part.from_text(text=w_block)]
+                            ))
+                        if weather_det.get("is_pure_weather_query"):
+                            pre_skip_web_search = True
+                        print(
+                            f"🌦️ [Weather] city={weather_det.get('city_name')} "
+                            f"date={weather_det.get('target_date')} status=ok "
+                            f"cached={w_payload.get('cached', False)} elapsed_ms={w_ms} "
+                            f"skip_web_search={pre_skip_web_search}"
+                        )
+                    else:
+                        print(
+                            f"🌦️ [Weather] city={weather_det.get('city_name')} "
+                            f"date={weather_det.get('target_date')} status=fail_open "
+                            f"elapsed_ms={w_ms} skip_web_search={pre_skip_web_search}"
+                        )
+                else:
+                    if weather_det.get("is_pure_weather_query"):
+                        pre_skip_web_search = True
+                    print(
+                        f"🌦️ [Weather] city={weather_det.get('city_name')} "
+                        f"date={weather_det.get('target_date')} status=frontend_hit "
+                        f"elapsed_ms=0 skip_web_search={pre_skip_web_search}"
+                    )
+
         # 🌐 2026: 雙軌在地與全球搜尋 Grounding 預檢索 (在模型降級迴圈外執行一次，避免降級重複爬蟲與遺失檢索資料)
         executed_geo_results = []
         executed_geo_anchor = ""
@@ -2884,8 +3088,7 @@ async def stream_chat_generator(
         landmark_prompt_note = ""
         poi_injected_sources: List[Dict[str, Any]] = []
         allow_search_when_url_failed = (not cleaned_urls) or _has_searchable_text_beyond_urls(eval_message, detected_urls)
-        if detected_intent == "SEARCH" and active_tools and not auth_failed and not succeeded_urls and allow_search_when_url_failed:
-            executed_world_time: Dict[str, Any] = {}
+        if detected_intent == "SEARCH" and active_tools and not auth_failed and not succeeded_urls and allow_search_when_url_failed and not pre_skip_web_search:
             # 雙軌目的地識別與關鍵字提煉 (gemini-3.1-flash-lite 上下文消解 + 本地雙軌保底)
             local_q, global_q, dest_meta = generate_dual_queries(
                 clean_search_eval,
@@ -3038,28 +3241,6 @@ async def stream_chat_generator(
             local_reg = dest_meta.get("local_region", "tw-tzh")
             global_reg = dest_meta.get("global_region", "us-en")
             trip_city = dest_name if dest_name and dest_name not in ("當地", "Local", "全球", "Global") else None
-
-            # 🌐 本地世界時間意圖解析 (Zero API Cost)
-            eval_lower = eval_message.lower()
-            time_keywords = ["幾點", "現在時間", "當地時間", "時區", "what time", "current time", "timezone"]
-            if not skip_web_search and any(k in eval_lower for k in time_keywords):
-                from services.temporal_service import query_world_time
-                target_loc = trip_city or dest_name
-                if not target_loc or target_loc in ("當地", "Local", "全球", "Global"):
-                    for city_candidate in ["倫敦", "紐約", "巴黎", "東京", "大阪", "京都", "台北", "曼谷", "首爾", "london", "new york", "paris", "tokyo", "osaka", "taipei", "bangkok", "seoul"]:
-                        if city_candidate in eval_lower:
-                            target_loc = city_candidate
-                            break
-                if target_loc:
-                    thought_msg = (
-                        f"Checking local time and timezone for {target_loc}..."
-                        if is_en_stream
-                        else f"正在查詢 {target_loc} 當前時間與時區..."
-                    )
-                    yield f'event: thinking\ndata: {json.dumps({"status": "thinking", "thought": thought_msg})}\n\n'
-                    await asyncio.sleep(0)
-                    time_data = query_world_time(target_loc, locale=locale)
-                    executed_world_time[target_loc] = time_data
 
             # 🟢 Wave 5B 選項 A + P2-B：空間意圖雙軌並行啟動（Stage 2a 三態優先，None 回退既有正則，保留 0ms inferred_kw 萃取）
             spatial_eval = _extract_clean_user_text(eval_message, max_len=1000) or clean_search_eval
@@ -3449,6 +3630,7 @@ Live geographic coordinates have been verified above. When recommending nearby r
             and not auth_failed
             and not is_pure_greeting
             and not cleaned_urls
+            and not pre_skip_web_search
             and (api_key or client is not None)
         ):
             # Case 2: CHAT 意圖但為具名地標詢問（非問候、無外部 URL）— 若 Stage 2b 已預先抽取地標則直接複用，否則限時 2.5s 抽取並執行 2.2s 三源豐富化
@@ -3645,9 +3827,13 @@ Live geographic coordinates have been verified above. When recommending nearby r
                 label = "[BRAIN] Primary" if i == 0 else f"[REF] Fallback #{i}"
                 print(f"{label} Stream: {candidate_model} (Intent: {detected_intent})")
 
-                # 🛡️ 關鍵守護：若為 SEARCH 意圖或已執行過地理檢索，搜尋已完成且資料已注入 contents，卸載伺服端搜尋工具 (防止二次聯網)；
+                # 🛡️ 關鍵守護：純時間／純天氣短路已完整提供事實，一律清工具防誤觸；
+                # 若為 SEARCH 意圖或已執行過地理檢索，搜尋已完成且資料已注入 contents，卸載伺服端搜尋工具 (防止二次聯網)；
                 # 僅於有地理結果、成功讀取外部連結、或訊息含明確動作／排程／附近推薦意圖詞時保留行程工具，純事實問答 (營業時間/票價/公告) 一律設 tools=None 防誤觸罐頭導語
-                if (detected_intent == "SEARCH" or executed_geo_results) and safe_config.tools is not None:
+                if pre_skip_web_search:
+                    safe_config.tools = None
+                    safe_config.tool_config = None
+                elif (detected_intent == "SEARCH" or executed_geo_results) and safe_config.tools is not None:
                     if _should_retain_search_itinerary_tools(
                         eval_message,
                         executed_geo_results,
@@ -4656,6 +4842,7 @@ async def chat_stream(
             user_id=user_id,
             supabase_client=supabase_client,
             background_tasks=stream_bg_tasks,
+            client_timezone=body.client_timezone,
         ),
         background=stream_bg_tasks,
         media_type="text/event-stream",

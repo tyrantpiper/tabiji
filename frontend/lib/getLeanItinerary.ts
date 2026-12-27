@@ -117,7 +117,7 @@ function isNonEmptyArr(val: unknown): boolean {
     })
 }
 
-function isDefaultPlaceholderFlight(leg: RawFlightLegInput): boolean {
+export function isDefaultPlaceholderFlight(leg: RawFlightLegInput): boolean {
     if (leg.is_user_configured === true) return false
     const dep = typeof leg.dep_airport === 'string' ? leg.dep_airport.trim().toUpperCase() : ''
     const arr = typeof leg.arr_airport === 'string' ? leg.arr_airport.trim().toUpperCase() : ''

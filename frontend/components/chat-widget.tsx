@@ -11,8 +11,13 @@ import { useFocusedDay } from "@/lib/stores/tripStore"
 import { useTripDetail } from "@/lib/hooks"
 import { useDynamicPolling } from "@/lib/polling-manager"
 import { getSecureApiKey } from "@/lib/security"
-import { getLeanItinerary, LeanItinerary } from "@/lib/getLeanItinerary"
-import { resolveTripTotalDays } from "@/lib/trip-days"
+import { getLeanItinerary, isDefaultPlaceholderFlight, LeanItinerary } from "@/lib/getLeanItinerary"
+import { resolveTripTotalDays, parseLocalYmd, addDaysLocal, formatLocalYmd } from "@/lib/trip-days"
+import {
+    resolveWeatherLocation,
+    formatDateInTimeZone,
+    describeWmoWeatherCode,
+} from "@/lib/weather-location"
 import SourceCitation from "@/components/chat/SourceCitation"
 import ThinkingIndicator from "@/components/chat/ThinkingIndicator"
 import POIPreviewCard, { extractItineraryFunctionCalls } from "@/components/chat/POIPreviewCard"
@@ -25,7 +30,8 @@ import { streamChat, streamDeepResearch, sanitizeGroundingSources, type ChatInte
 import { setSearchCache } from "@/lib/search-cache"
 import { toast } from "sonner"
 import { API_HOST } from "@/lib/api"
-import { useWeatherStore } from "@/lib/stores/weatherStore"
+import { useWeatherStore, type DailyForecastItem } from "@/lib/stores/weatherStore"
+import type { HourlyForecast, WeatherMode } from "@/lib/weather-api"
 import { debugLog } from "@/lib/debug"
 import { useLanguage, type TranslationKey } from "@/lib/LanguageContext"
 import { compressImage, isImageFile, readImageFileAsDataUrl } from "@/lib/image-utils"
@@ -121,29 +127,128 @@ interface Position {
     y: number
 }
 
-// 城市座標映射
-const CITY_COORDS: Record<string, { lat: number; lng: number }> = {
-    "東京": { lat: 35.6895, lng: 139.6917 },
-    "tokyo": { lat: 35.6895, lng: 139.6917 },
-    "大阪": { lat: 34.6937, lng: 135.5023 },
-    "osaka": { lat: 34.6937, lng: 135.5023 },
-    "京都": { lat: 35.0116, lng: 135.7681 },
-    "kyoto": { lat: 35.0116, lng: 135.7681 },
-    "福岡": { lat: 33.5904, lng: 130.4017 },
-    "名古屋": { lat: 35.1815, lng: 136.9066 },
-    "札幌": { lat: 43.0618, lng: 141.3545 },
-    "沖繩": { lat: 26.2124, lng: 127.6809 },
+function formatHourlyWeatherContext(params: {
+    locationName: string
+    dateLabel: string
+    forecast: HourlyForecast[]
+    mode: WeatherMode
+    confidenceScore?: number
+    isStale: boolean
+    zh: boolean
+}): string {
+    const { locationName, dateLabel, forecast, mode, confidenceScore, isStale, zh } = params
+    const temps = forecast.map((f) => f.temp).filter((v) => typeof v === "number" && Number.isFinite(v))
+    const minTemp = temps.length > 0 ? Math.min(...temps) : null
+    const maxTemp = temps.length > 0 ? Math.max(...temps) : null
+    const midday = forecast[12] ?? forecast[Math.floor(forecast.length / 2)] ?? forecast[0]
+    const condition = describeWmoWeatherCode(midday?.code, zh)
+
+    const apparentVals = forecast
+        .map((f) => f.apparent_temperature)
+        .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+    const appMin = apparentVals.length > 0 ? Math.min(...apparentVals) : null
+    const appMax = apparentVals.length > 0 ? Math.max(...apparentVals) : null
+
+    const rainVals = forecast
+        .map((f) => f.precipitation_probability)
+        .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+    const maxRain = rainVals.length > 0 ? Math.max(...rainVals) : null
+
+    const uvVals = forecast
+        .map((f) => f.uvIndex)
+        .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+    const maxUv = uvVals.length > 0 ? Math.max(...uvVals) : null
+
+    const windVals = forecast
+        .map((f) => f.windSpeed)
+        .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+    const maxWind = windVals.length > 0 ? Math.max(...windVals) : null
+
+    if (zh) {
+        const modeLabel =
+            mode === "live"
+                ? "當日即時"
+                : mode === "forecast"
+                  ? "精準預報"
+                  : mode === "seasonal"
+                    ? "季節氣候趨勢"
+                    : "歷史同期參考"
+        const tempStr = minTemp !== null && maxTemp !== null ? `${minTemp}°C ~ ${maxTemp}°C` : "--"
+        const lines = [
+            `[Open-Meteo Weather (${modeLabel})]`,
+            `- 地點: ${locationName} (${dateLabel})`,
+            `- 天氣概況: ${condition} | 氣溫: ${tempStr}`,
+        ]
+        if (appMin !== null && appMax !== null) {
+            lines.push(`- 體感溫度: ${appMin}°C ~ ${appMax}°C`)
+        }
+        const extras: string[] = []
+        if (maxRain !== null) extras.push(`最高降雨機率: ${maxRain}%`)
+        if (maxUv !== null && maxUv > 0) extras.push(`最高 UV: ${maxUv}`)
+        if (maxWind !== null && maxWind > 0) extras.push(`最大風速: ${maxWind} km/h`)
+        if (typeof confidenceScore === "number") extras.push(`預報信心度: ${confidenceScore}%`)
+        if (extras.length > 0) lines.push(`- ${extras.join(" | ")}`)
+        if (isStale) lines.push("⚠️ 提醒：此預報快取已超過 3 小時，建議提醒使用者留意最新變化。")
+        return lines.join("\n")
+    }
+
+    const modeLabelEn =
+        mode === "live"
+            ? "Live"
+            : mode === "forecast"
+              ? "Forecast"
+              : mode === "seasonal"
+                ? "Seasonal Outlook"
+                : "Historical Trend"
+    const tempStrEn = minTemp !== null && maxTemp !== null ? `${minTemp}°C ~ ${maxTemp}°C` : "--"
+    const linesEn = [
+        `[Open-Meteo Weather (${modeLabelEn})]`,
+        `- Location: ${locationName} (${dateLabel})`,
+        `- Condition: ${condition} | Temp: ${tempStrEn}`,
+    ]
+    if (appMin !== null && appMax !== null) {
+        linesEn.push(`- Feels Like: ${appMin}°C ~ ${appMax}°C`)
+    }
+    const extrasEn: string[] = []
+    if (maxRain !== null) extrasEn.push(`Max Rain Prob: ${maxRain}%`)
+    if (maxUv !== null && maxUv > 0) extrasEn.push(`Max UV: ${maxUv}`)
+    if (maxWind !== null && maxWind > 0) extrasEn.push(`Max Wind: ${maxWind} km/h`)
+    if (typeof confidenceScore === "number") extrasEn.push(`Confidence: ${confidenceScore}%`)
+    if (extrasEn.length > 0) linesEn.push(`- ${extrasEn.join(" | ")}`)
+    if (isStale) linesEn.push("⚠️ Note: Forecast cache is over 3 hours old and may vary.")
+    return linesEn.join("\n")
 }
 
-function resolveTripLocation(activeTripTitle?: string | null): { lat: number; lng: number; name: string } | null {
-    if (!activeTripTitle) return null
-    const titleLower = activeTripTitle.toLowerCase()
-    for (const [city, coords] of Object.entries(CITY_COORDS)) {
-        if (titleLower.includes(city)) {
-            return { ...coords, name: city }
+function formatDailyWeatherContext(locationName: string, item: DailyForecastItem, zh: boolean): string {
+    const condition = describeWmoWeatherCode(item.weatherCode, zh)
+    if (zh) {
+        const lines = [
+            "[Open-Meteo Weather (5日即時預報)]",
+            `- 地點: ${locationName} (${item.date})`,
+            `- 天氣概況: ${condition} | 氣溫: ${item.tempMin}°C ~ ${item.tempMax}°C`,
+        ]
+        if (typeof item.apparentMin === "number" && typeof item.apparentMax === "number") {
+            lines.push(`- 體感溫度: ${item.apparentMin}°C ~ ${item.apparentMax}°C`)
         }
+        const extras: string[] = [`降雨機率: ${item.precipProb}%`]
+        if (typeof item.uvIndex === "number" && item.uvIndex > 0) extras.push(`最高 UV: ${item.uvIndex}`)
+        if (typeof item.windSpeed === "number" && item.windSpeed > 0) extras.push(`最大風速: ${item.windSpeed} km/h`)
+        lines.push(`- ${extras.join(" | ")}`)
+        return lines.join("\n")
     }
-    return null
+    const linesEn = [
+        "[Open-Meteo Weather (5-Day Forecast)]",
+        `- Location: ${locationName} (${item.date})`,
+        `- Condition: ${condition} | Temp: ${item.tempMin}°C ~ ${item.tempMax}°C`,
+    ]
+    if (typeof item.apparentMin === "number" && typeof item.apparentMax === "number") {
+        linesEn.push(`- Feels Like: ${item.apparentMin}°C ~ ${item.apparentMax}°C`)
+    }
+    const extrasEn: string[] = [`Rain Prob: ${item.precipProb}%`]
+    if (typeof item.uvIndex === "number" && item.uvIndex > 0) extrasEn.push(`Max UV: ${item.uvIndex}`)
+    if (typeof item.windSpeed === "number" && item.windSpeed > 0) extrasEn.push(`Max Wind: ${item.windSpeed} km/h`)
+    linesEn.push(`- ${extrasEn.join(" | ")}`)
+    return linesEn.join("\n")
 }
 
 async function readResponseErrorDetail(res: Response, fallbackToText = false, includeMessage = true): Promise<string> {
@@ -237,13 +342,35 @@ export default function ChatWidget() {
     const resolvedTripStartDate = matchedTripDetail?.start_date ?? activeTrip?.start_date ?? null
     const weatherStore = useWeatherStore()
 
-    // 從行程標題解析位置（即時更新）
-    const tripLocation = useMemo(
-        () => resolveTripLocation(activeTrip?.title as string | undefined),
-        [activeTrip?.title]
-    )
-
     const focusedDay = useFocusedDay()
+
+    // 統一由 weather-location.ts 解析當前行程位置（支援每日地點、景點座標與全球大小寫不敏感標題；兜底東京時回 null 防誤注）
+    const tripLocation = useMemo(() => {
+        if (!activeTrip && !matchedTripDetail) return null
+        const effectiveDay = focusedDay > 0 ? focusedDay : 1
+        const resolved = resolveWeatherLocation({
+            day: effectiveDay,
+            dailyLocs: (matchedTripDetail?.daily_locations || activeTrip?.daily_locations) as Record<
+                string | number,
+                { name?: string; lat?: number; lng?: number }
+            > | undefined,
+            days: matchedTripDetail?.days as Array<{
+                day?: number
+                activities?: Array<{ place?: string; place_name?: string; lat?: number | string | null; lng?: number | string | null }>
+            }> | undefined,
+            items: matchedTripDetail?.items as Array<{
+                day_number?: number
+                place_name?: string
+                place?: string
+                lat?: number | string | null
+                lng?: number | string | null
+                location_lat?: number | string | null
+                location_lng?: number | string | null
+            }> | undefined,
+            tripTitle: matchedTripDetail?.title || activeTrip?.title,
+        })
+        return resolved.isDefaultFallback ? null : resolved
+    }, [activeTrip, matchedTripDetail, focusedDay])
     // 🆕 產生精簡版行程供 AI 使用 (含 day_notes/costs/checklists/tickets；於發送當下計算以保 render 純粹性與最新天氣新鮮度)
     const getLatestLeanItinerary = useCallback((): LeanItinerary | null => {
         if (!activeTrip || !matchedTripDetail) return null // 🔧 FIX: Don't check for .items yet
@@ -281,29 +408,46 @@ export default function ChatWidget() {
             focusedDay               // 🆕 2026 Adaptive Focus
         )
 
-        // 🔗 🆕 2026 Neural Connection: 注入天氣數據
+        // 🔗 🆕 2026 Neural Connection: 注入真實 Open-Meteo 天氣數據 (weatherStore 單日快取 -> 5日預報快取)
         if (lean && tripLocation) {
-            const today = new Date().toISOString().split('T')[0]
-            const cached = weatherStore.getWeatherData(tripLocation.lat, tripLocation.lng, today)
-            if (cached) {
-                const isStale = Date.now() - cached.timestamp > 3 * 60 * 60 * 1000 // 3小時過期
-                const avgTemp = cached.forecast.length > 0
-                    ? Math.round(cached.forecast.reduce((a, b) => a + b.temp, 0) / cached.forecast.length)
-                    : '--'
+            const effectiveDay = focusedDay > 0 ? focusedDay : 1
+            const destTodayStr = formatDateInTimeZone(
+                new Date(),
+                tripLocation.timezoneResolved ? tripLocation.timezone : null
+            )
+            const browserTodayStr = formatLocalYmd(new Date())
+            const parsedStart = parseLocalYmd(resolvedTripStartDate)
+            const focusedDateStr = parsedStart
+                ? formatLocalYmd(addDaysLocal(parsedStart, Math.max(0, effectiveDay - 1)))
+                : null
+            const targetKey = focusedDateStr || "today"
 
-                lean.weather_context = zh
-                    ? `[2026 Neural Weather]
-- 當前位置: ${tripLocation.name}
-- 預測均溫: ${avgTemp}°C
-- 信心度: ${cached.confidenceScore ?? '--'}%
-- WBGT 風險: ${(cached.confidenceScore ?? 100) < 50 ? '高 (預報不穩)' : '正常'}
-${isStale ? '⚠️ 提醒：此數據已超過 3 小時，可能存在誤差。' : ''}`
-                    : `[2026 Neural Weather]
-- Location: ${tripLocation.name}
-- Forecast Avg Temp: ${avgTemp}°C
-- Confidence: ${cached.confidenceScore ?? '--'}%
-- WBGT Risk: ${(cached.confidenceScore ?? 100) < 50 ? 'High (unstable forecast)' : 'Normal'}
-${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
+            const cached = weatherStore.getWeatherData?.(tripLocation.lat, tripLocation.lng, targetKey)
+            if (cached && Array.isArray(cached.forecast) && cached.forecast.length > 0) {
+                const isLiveOrForecast = cached.mode === "live" || cached.mode === "forecast"
+                const isStale = isLiveOrForecast && (Date.now() - cached.timestamp > 3 * 60 * 60 * 1000)
+                lean.weather_context = formatHourlyWeatherContext({
+                    locationName: tripLocation.name,
+                    dateLabel: focusedDateStr || destTodayStr,
+                    forecast: cached.forecast,
+                    mode: cached.mode,
+                    confidenceScore: cached.confidenceScore,
+                    isStale,
+                    zh,
+                })
+            } else {
+                const fiveDay =
+                    weatherStore.getFiveDayData?.(tripLocation.lat, tripLocation.lng, browserTodayStr) ??
+                    weatherStore.getFiveDayData?.(tripLocation.lat, tripLocation.lng, destTodayStr) ??
+                    null
+                if (Array.isArray(fiveDay) && fiveDay.length > 0) {
+                    const matchedDay = focusedDateStr
+                        ? fiveDay.find((d) => d.date === focusedDateStr)
+                        : (fiveDay.find((d) => d.date === destTodayStr) ?? fiveDay[0])
+                    if (matchedDay) {
+                        lean.weather_context = formatDailyWeatherContext(tripLocation.name, matchedDay, zh)
+                    }
+                }
             }
         }
 
@@ -317,7 +461,7 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
         }
 
         return lean
-    }, [activeTrip, matchedTripDetail, tripLocation, weatherStore, focusedDay, zh])
+    }, [activeTrip, matchedTripDetail, tripLocation, weatherStore, focusedDay, resolvedTripStartDate, zh])
 
     const [isOpen, setIsOpen] = useState(false)
     // 🆕 向後相容：將舊格式訊息遷移到新格式
@@ -338,11 +482,12 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
     ])
     const [input, setInput] = useState("")
     const [isLoading, setIsLoading] = useState(false)
-    // 🆕 即時聯網搜尋/閱讀狀態
+    // 🆕 即時聯網搜尋/閱讀/思考狀態
     const [searchStatus, setSearchStatus] = useState<{
         phase: "thinking" | "searching"
         query?: string
         url?: string
+        thought?: string
     }>({ phase: "thinking" })
     const [selectedImage, setSelectedImage] = useState<string | null>(null)
     const [imagePreviewError, setImagePreviewError] = useState(false)
@@ -842,25 +987,31 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
             const cleanPrompt = userMsg.replace(/^\/research\s*/, "").trim()
             await runAsyncTask(
                 async () => {
-                    // 優先自 tripDetail.flight_info 提取合法 IATA，並計算真實 days[].activities 總數與精簡每日行程摘要
-                    const outboundLeg = Array.isArray(tripDetail?.flight_info?.outbound)
-                        ? tripDetail.flight_info.outbound[0]
+                    // 優先自 matchedTripDetail.flight_info 提取合法非佔位 IATA（排除未修改預設 TPE->NRT），並計算真實行程摘要與日期
+                    const rawOutboundLeg = Array.isArray(matchedTripDetail?.flight_info?.outbound)
+                        ? matchedTripDetail.flight_info.outbound[0]
                         : undefined
+                    const outboundLeg =
+                        rawOutboundLeg && !isDefaultPlaceholderFlight(rawOutboundLeg)
+                            ? rawOutboundLeg
+                            : undefined
                     const iataOrigin = typeof outboundLeg?.dep_airport === "string" && /^[A-Za-z]{3}$/.test(outboundLeg.dep_airport.trim())
                         ? outboundLeg.dep_airport.trim().toUpperCase()
                         : undefined
                     const iataDestination = typeof outboundLeg?.arr_airport === "string" && /^[A-Za-z]{3}$/.test(outboundLeg.arr_airport.trim())
                         ? outboundLeg.arr_airport.trim().toUpperCase()
                         : undefined
+                    const researchStartDate = matchedTripDetail?.start_date || activeTrip?.start_date || undefined
+                    const researchEndDate = matchedTripDetail?.end_date || activeTrip?.end_date || undefined
 
                     let researchBookingContext: string | undefined
-                    if (tripDetail) {
-                        const daysArr = Array.isArray(tripDetail.days)
-                            ? (tripDetail.days as Array<{ day: number; activities?: Array<{ place?: string; place_name?: string; time?: string }> }>)
+                    if (matchedTripDetail) {
+                        const daysArr = Array.isArray(matchedTripDetail.days)
+                            ? (matchedTripDetail.days as Array<{ day: number; activities?: Array<{ place?: string; place_name?: string; time?: string }> }>)
                             : []
                         const totalActivities = daysArr.length > 0
                             ? daysArr.reduce((acc, d) => acc + (Array.isArray(d.activities) ? d.activities.length : 0), 0)
-                            : (Array.isArray(tripDetail.items) ? tripDetail.items.length : 0)
+                            : (Array.isArray(matchedTripDetail.items) ? matchedTripDetail.items.length : 0)
                         const daySummaries = daysArr
                             .filter((d) => Array.isArray(d.activities) && d.activities.length > 0)
                             .slice(0, 10)
@@ -873,11 +1024,11 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                 return `Day ${d.day}: ${places}`
                             })
                         const parts = [
-                            `Trip: ${tripDetail.title || activeTrip?.title || ""}`,
+                            `Trip: ${matchedTripDetail.title || activeTrip?.title || ""}`,
                             `Activities: ${totalActivities}`,
                         ]
-                        if (tripDetail.start_date || tripDetail.end_date) {
-                            parts.push(`Dates: ${tripDetail.start_date || "?"} ~ ${tripDetail.end_date || "?"}`)
+                        if (researchStartDate || researchEndDate) {
+                            parts.push(`Dates: ${researchStartDate || "?"} ~ ${researchEndDate || "?"}`)
                         }
                         if (iataOrigin && iataDestination) {
                             parts.push(`Flight: ${iataOrigin} -> ${iataDestination}`)
@@ -929,8 +1080,10 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                         apiKey,
                         prompt: cleanPrompt,
                         origin: iataOrigin || undefined,
-                        destination: iataDestination || activeTrip?.title || undefined,
+                        destination: iataDestination || matchedTripDetail?.title || activeTrip?.title || undefined,
                         booking_context: researchBookingContext,
+                        start_date: researchStartDate,
+                        end_date: researchEndDate,
                         locale: lang,
                         signal: currentController.signal,
                         onThinking: (_status, engine) => {
@@ -1028,8 +1181,10 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                         body: JSON.stringify({
                             prompt: cleanPrompt,
                             origin: iataOrigin || undefined,
-                            destination: iataDestination || activeTrip?.title || undefined,
+                            destination: iataDestination || matchedTripDetail?.title || activeTrip?.title || undefined,
                             booking_context: researchBookingContext,
+                            ...(researchStartDate ? { start_date: researchStartDate } : {}),
+                            ...(researchEndDate ? { end_date: researchEndDate } : {}),
                             locale: lang
                         })
                     })
@@ -1224,7 +1379,11 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                         url: meta?.url
                                     })
                                 } else {
-                                    setSearchStatus({ phase: "thinking" })
+                                    const thoughtText =
+                                        typeof meta?.thought === "string" && meta.thought.trim()
+                                            ? meta.thought.trim()
+                                            : undefined
+                                    setSearchStatus({ phase: "thinking", thought: thoughtText })
                                 }
                             },
                             onTool: (toolCall) => {
@@ -1967,6 +2126,17 @@ ${isStale ? '⚠️ Note: Data is over 3 hours old and may vary.' : ''}`
                                     <div className="flex flex-col gap-2">
                                         {/* 🆕 脈衝手風琴 */}
                                         <ThinkingIndicator phase={searchStatus.phase} />
+                                        {searchStatus.phase === "thinking" && searchStatus.thought && (
+                                            <div className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-tabiji-forest dark:text-emerald-300 bg-tabiji-mist/50 dark:bg-white/5 border border-tabiji-forest/15 dark:border-white/10 rounded-xl shadow-2xs animate-in fade-in duration-200 max-w-sm">
+                                                <span className="relative flex h-2 w-2 shrink-0">
+                                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                                                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                                                </span>
+                                                <span className="truncate">
+                                                    ✨ {searchStatus.thought}
+                                                </span>
+                                            </div>
+                                        )}
                                         {searchStatus.phase === "searching" && (searchStatus.query || searchStatus.url) && (
                                             <div className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-tabiji-forest dark:text-emerald-300 bg-tabiji-mist/50 dark:bg-white/5 border border-tabiji-forest/15 dark:border-white/10 rounded-xl shadow-2xs animate-in fade-in duration-200 max-w-sm">
                                                 <span className="relative flex h-2 w-2 shrink-0">

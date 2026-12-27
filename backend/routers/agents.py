@@ -407,6 +407,8 @@ class AgentResearchRequest(BaseModel):
     destination: Optional[str] = Field(None, description="目的地城市或機場代碼 (如 NRT / TYO)")
     origin: Optional[str] = Field("TPE", description="出發地機場代碼")
     booking_context: Optional[str] = Field(None, description="用戶已確認的訂單/機票/住宿時間")
+    start_date: Optional[str] = Field(default=None, max_length=32, description="目標旅程起始日 YYYY-MM-DD")
+    end_date: Optional[str] = Field(default=None, max_length=32, description="目標旅程結束日 YYYY-MM-DD")
     environment: str = Field("remote", description="沙盒環境類型 (remote/local)")
     max_total_tokens: Optional[int] = Field(50000, description="Token 預算上限以防止循環死鎖")
     locale: Optional[str] = Field("zh", description="輸出語系 (zh/en)")
@@ -1485,6 +1487,21 @@ async def start_deep_research(
     clean_live_pricing = _strip_internal_pricing_marker(live_pricing)
     if clean_live_pricing:
         context_blocks.append(clean_live_pricing)
+    try:
+        from services.holiday_service import build_prompt_holidays_context
+        holiday_ctx = build_prompt_holidays_context(
+            prompt=body.prompt,
+            destination=body.destination,
+            booking_context=body.booking_context,
+            start_date=body.start_date,
+            end_date=body.end_date,
+            pre_anchor=None,
+            locale=locale_val,
+        )
+        if holiday_ctx:
+            context_blocks.append(holiday_ctx.strip())
+    except Exception as hol_err:
+        logger.warning(f"⚠️ [Holiday] start_deep_research Fail-Open: {type(hol_err).__name__}: {hol_err}")
     if live_news_context:
         context_blocks.append(live_news_context)
 
@@ -1627,6 +1644,21 @@ async def stream_deep_research(
             clean_live_pricing = _strip_internal_pricing_marker(live_pricing)
             if clean_live_pricing:
                 base_context_blocks.append(clean_live_pricing)
+            try:
+                from services.holiday_service import build_prompt_holidays_context
+                holiday_ctx = build_prompt_holidays_context(
+                    prompt=body.prompt,
+                    destination=body.destination,
+                    booking_context=body.booking_context,
+                    start_date=body.start_date,
+                    end_date=body.end_date,
+                    pre_anchor=None,
+                    locale=locale_val,
+                )
+                if holiday_ctx:
+                    base_context_blocks.append(holiday_ctx.strip())
+            except Exception as hol_err:
+                logger.warning(f"⚠️ [Holiday] stream_deep_research Fail-Open: {type(hol_err).__name__}: {hol_err}")
 
             req_header = "[Research Task Requirement]" if is_en else "【研究任務需求】"
 

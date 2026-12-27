@@ -382,6 +382,8 @@ export interface StreamDeepResearchParams {
     origin?: string
     destination?: string
     booking_context?: string
+    start_date?: string
+    end_date?: string
     locale?: string
     signal?: AbortSignal
     onThinking?: (status: string, engine?: string) => void
@@ -418,6 +420,8 @@ export async function streamDeepResearch(
                 origin: params.origin || undefined,
                 destination: params.destination || undefined,
                 booking_context: params.booking_context || undefined,
+                ...(params.start_date ? { start_date: params.start_date } : {}),
+                ...(params.end_date ? { end_date: params.end_date } : {}),
                 locale: params.locale || "zh",
             }),
         })

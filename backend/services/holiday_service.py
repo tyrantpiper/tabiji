@@ -1392,3 +1392,361 @@ def build_single_day_holiday_context(
         f"當日 {iso_str}（{safe_spec}）為當地國定假日：{safe_name}。"
         "請評估景點或博物館可能公休、提早打烊、熱門排隊人潮與交通壅塞風險。"
     )
+
+
+# ==============================================================================
+# 🗓️ C4: Prompt / Wizard XML / Deep Research Date Range & Holiday Context (0ms)
+# ==============================================================================
+
+_PROMPT_SCAN_MAX_LEN = 16384
+_PROMPT_HOLIDAY_MAX_DAYS = 30
+
+_XML_DEST_TAG_RE = re.compile(r"<destination>\s*([^\s<](?:[^<]{0,198}[^\s<])?)\s*</destination>", re.IGNORECASE)
+_XML_START_DATE_TAG_RE = re.compile(r"<start_date>\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*</start_date>", re.IGNORECASE)
+_XML_END_DATE_TAG_RE = re.compile(r"<end_date>\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*</end_date>", re.IGNORECASE)
+_XML_TOTAL_DAYS_TAG_RE = re.compile(r"<total_days>\s*(\d{1,3})\s*</total_days>", re.IGNORECASE)
+
+_BOOKING_DATES_RANGE_RE = re.compile(
+    r"\bDates:\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*(?:~|～|—|–|-|\bto\b|至|到)\s*(\d{4})-(\d{1,2})-(\d{1,2})\b",
+    re.IGNORECASE,
+)
+_BOOKING_FLIGHT_RE = re.compile(r"\bFlight:\s*[A-Za-z]{3}\s*(?:->|→)\s*([A-Za-z]{3})\b")
+
+_EXPLICIT_YMD_TO_YMD_RE = re.compile(
+    r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?\s*(?:~|～|—|–|-|至|到|\bto\b)\s*(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?",
+    re.IGNORECASE,
+)
+_EXPLICIT_YMD_TO_MD_RE = re.compile(
+    r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?\s*(?:~|～|—|–|-|至|到|\bto\b)\s*(\d{1,2})[-/月.](\d{1,2})日?(?!\d)",
+    re.IGNORECASE,
+)
+_EXPLICIT_YMD_TO_D_RE = re.compile(
+    r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?\s*(?:~|～|—|–|-|至|到|\bto\b)\s*(\d{1,2})\s*(?:日|號)(?!\d)",
+    re.IGNORECASE,
+)
+_EXPLICIT_SINGLE_YMD_RE = re.compile(r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})日?")
+_DURATION_DAYS_RE = re.compile(r"(?<!\d)(?:共\s*)?(\d{1,3})\s*(?:天|日遊|\bdays?\b)", re.IGNORECASE)
+
+
+def _valid_date_in_window(y: int, m: int, d: int) -> Optional[date]:
+    if y < MIN_HOLIDAY_YEAR or y > MAX_HOLIDAY_YEAR:
+        return None
+    try:
+        return date(y, m, d)
+    except ValueError:
+        return None
+
+
+def _finalize_clamped_range(start_d: date, end_d: date) -> Optional[Tuple[str, str]]:
+    if end_d < start_d:
+        return None
+    if start_d.year < MIN_HOLIDAY_YEAR or start_d.year > MAX_HOLIDAY_YEAR:
+        return None
+    max_end = min(
+        start_d + timedelta(days=_PROMPT_HOLIDAY_MAX_DAYS - 1),
+        date(MAX_HOLIDAY_YEAR, 12, 31),
+    )
+    clamped_end = min(end_d, max_end)
+    return start_d.isoformat(), clamped_end.isoformat()
+
+
+def extract_date_range_from_text(text: Optional[str]) -> Optional[Tuple[str, str]]:
+    """
+    線性 O(n) 擷取文字中之明確 4 碼西元年日期區間（掃描上限 16,384 字元）：
+    1. XML <start_date> / <end_date> / <total_days>（零改動接通 AiGrillMeWizard）
+    2. booking_context `Dates: YYYY-MM-DD ~ YYYY-MM-DD`
+    3. 明確 4 碼西元年區間（2020..2035）或單日 + N 天
+    無明確 4 碼西元年、非法日曆日（如 2026-02-31）或 end < start 皆嚴格回傳 None；跨度夾限 1..30 天。
+    """
+    if not text or not isinstance(text, str):
+        return None
+    raw = text[:_PROMPT_SCAN_MAX_LEN]
+    if not raw.strip():
+        return None
+
+    # 1. XML <start_date> / <end_date> / <total_days>
+    m_xml_start = _XML_START_DATE_TAG_RE.search(raw)
+    if m_xml_start:
+        start_d = _valid_date_in_window(int(m_xml_start.group(1)), int(m_xml_start.group(2)), int(m_xml_start.group(3)))
+        if start_d is None:
+            return None
+        m_xml_end = _XML_END_DATE_TAG_RE.search(raw)
+        if m_xml_end:
+            end_d = _valid_date_in_window(int(m_xml_end.group(1)), int(m_xml_end.group(2)), int(m_xml_end.group(3)))
+            if end_d is None:
+                return None
+            return _finalize_clamped_range(start_d, end_d)
+        m_xml_days = _XML_TOTAL_DAYS_TAG_RE.search(raw)
+        if m_xml_days:
+            days_val = max(1, min(_PROMPT_HOLIDAY_MAX_DAYS, int(m_xml_days.group(1))))
+            return _finalize_clamped_range(start_d, start_d + timedelta(days=days_val - 1))
+        return _finalize_clamped_range(start_d, start_d)
+
+    # 2. Booking context `Dates: YYYY-MM-DD ~ YYYY-MM-DD`
+    m_bk = _BOOKING_DATES_RANGE_RE.search(raw)
+    if m_bk:
+        start_d = _valid_date_in_window(int(m_bk.group(1)), int(m_bk.group(2)), int(m_bk.group(3)))
+        end_d = _valid_date_in_window(int(m_bk.group(4)), int(m_bk.group(5)), int(m_bk.group(6)))
+        if start_d is None or end_d is None:
+            return None
+        return _finalize_clamped_range(start_d, end_d)
+
+    # 3a. Explicit YYYY-MM-DD ~ YYYY-MM-DD
+    m_full = _EXPLICIT_YMD_TO_YMD_RE.search(raw)
+    if m_full:
+        start_d = _valid_date_in_window(int(m_full.group(1)), int(m_full.group(2)), int(m_full.group(3)))
+        end_d = _valid_date_in_window(int(m_full.group(4)), int(m_full.group(5)), int(m_full.group(6)))
+        if start_d is None or end_d is None:
+            return None
+        return _finalize_clamped_range(start_d, end_d)
+
+    # 3b. Explicit YYYY-MM-DD ~ MM-DD (same year, or Dec -> Jan cross-year rollover)
+    m_same_yr = _EXPLICIT_YMD_TO_MD_RE.search(raw)
+    if m_same_yr:
+        y = int(m_same_yr.group(1))
+        m1, d1 = int(m_same_yr.group(2)), int(m_same_yr.group(3))
+        m2, d2 = int(m_same_yr.group(4)), int(m_same_yr.group(5))
+        start_d = _valid_date_in_window(y, m1, d1)
+        end_y = y + 1 if (m1 == 12 and m2 == 1) else y
+        end_d = _valid_date_in_window(end_y, m2, d2)
+        if start_d is None or end_d is None:
+            return None
+        return _finalize_clamped_range(start_d, end_d)
+
+    # 3c. Explicit YYYY年M月D日 ~ D日/號 (same month shorthand)
+    m_same_mon = _EXPLICIT_YMD_TO_D_RE.search(raw)
+    if m_same_mon:
+        y = int(m_same_mon.group(1))
+        m1, d1 = int(m_same_mon.group(2)), int(m_same_mon.group(3))
+        d2 = int(m_same_mon.group(4))
+        start_d = _valid_date_in_window(y, m1, d1)
+        end_d = _valid_date_in_window(y, m1, d2)
+        if start_d is None or end_d is None:
+            return None
+        return _finalize_clamped_range(start_d, end_d)
+
+    # 3d. Single explicit 4-digit year date + optional N days (prefer duration after date token)
+    m_single = _EXPLICIT_SINGLE_YMD_RE.search(raw)
+    if m_single:
+        start_d = _valid_date_in_window(int(m_single.group(1)), int(m_single.group(2)), int(m_single.group(3)))
+        if start_d is None:
+            return None
+        days_val = 1
+        m_dur = _DURATION_DAYS_RE.search(raw[m_single.end():]) or _DURATION_DAYS_RE.search(raw[:m_single.start()])
+        if m_dur:
+            parsed_days = int(m_dur.group(1))
+            if parsed_days >= 1:
+                days_val = min(_PROMPT_HOLIDAY_MAX_DAYS, parsed_days)
+        return _finalize_clamped_range(start_d, start_d + timedelta(days=days_val - 1))
+
+    return None
+
+
+def _infer_country_from_long_prompt(text: Optional[str]) -> Optional[str]:
+    """
+    Bounded O(n) country resolver for prompts up to 16,384 chars without exceeding 3x512-char scans (<5ms):
+    1. Head [:512]
+    2. 512-char window centered on first explicit 4-digit date token (if beyond head)
+    3. Tail [-512:] (where user prompt/destination sits after long preamble)
+    """
+    if not text or not isinstance(text, str):
+        return None
+    raw = text.strip()[:_PROMPT_SCAN_MAX_LEN]
+    if not raw:
+        return None
+    cc = infer_country_from_text(raw[:512])
+    if cc or len(raw) <= 512:
+        return cc
+    m_date = _EXPLICIT_SINGLE_YMD_RE.search(raw)
+    if m_date and m_date.start() >= 256:
+        win_start = max(0, m_date.start() - 256)
+        cc = infer_country_from_text(raw[win_start:win_start + 512])
+        if cc:
+            return cc
+    return infer_country_from_text(raw[-512:])
+
+
+def _extract_xml_destination_tag(text: Optional[str]) -> Optional[str]:
+    if not text or not isinstance(text, str):
+        return None
+    m = _XML_DEST_TAG_RE.search(text[:_PROMPT_SCAN_MAX_LEN])
+    if not m:
+        return None
+    val = m.group(1).strip()
+    return val or None
+
+
+def _normalize_optional_country_spec(raw_cc: Any) -> Optional[str]:
+    if not isinstance(raw_cc, str) or not raw_cc.strip():
+        return None
+    try:
+        cc, sub = parse_country_spec(raw_cc)
+        return f"{cc}-{sub}" if sub else cc
+    except ValueError:
+        return None
+
+
+def _infer_country_from_pre_anchor_coords(pre_anchor: Any) -> Optional[str]:
+    if not isinstance(pre_anchor, dict):
+        return None
+    lat = pre_anchor.get("lat")
+    lng = pre_anchor.get("lng")
+    cc = infer_country_from_coords_safe(lat, lng)
+    if cc:
+        return cc
+    city_anchors = pre_anchor.get("city_anchors")
+    if isinstance(city_anchors, list):
+        for entry in city_anchors[:16]:
+            if isinstance(entry, dict):
+                ca_cc = infer_country_from_coords_safe(entry.get("lat"), entry.get("lng"))
+                if ca_cc:
+                    return ca_cc
+    return None
+
+
+def build_prompt_holidays_context(
+    *,
+    prompt: Optional[str] = None,
+    destination: Optional[str] = None,
+    booking_context: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    pre_anchor: Any = None,
+    locale: str = "zh",
+    is_trip_generation: Optional[bool] = None,
+) -> str:
+    """
+    0ms 純本地國定假日上下文建構器（供 `/api/ai/generate-trip*` 與 `/api/agents/research*` 使用）：
+    - 行程生成（is_trip_generation=True 或傳入 pre_anchor）：XML <destination> ➔ pre_anchor 座標/city_anchors (保 GB-SCT/GB-NIR/HK/MO) ➔ prompt ➔ pre_anchor.region/country
+    - 深度研究（is_trip_generation=False 且無 pre_anchor）：prompt 顯式國家/城市優先 ➔ destination (IATA -> 文字) ➔ booking_context
+    - 日期無明確 4 碼西元年或無法判國時回傳空字串；嚴守 AD-313 與雙重分隔符中和。
+    """
+    trip_gen_mode = bool(pre_anchor is not None) if is_trip_generation is None else bool(is_trip_generation)
+
+    # 1. Resolve date range
+    # - 深度研究 (not trip_gen_mode)：若 prompt 自身明確帶 4 碼西元年日期，優先採用，避免被背景行程日期蓋過
+    # - 行程生成 (trip_gen_mode)：顯式 start_date/end_date 參數優先，其次 prompt / XML，最後 booking_context
+    def _resolve_explicit_date_params() -> Tuple[Optional[Tuple[str, str]], bool]:
+        if start_date and isinstance(start_date, str) and start_date.strip():
+            start_d = _parse_iso_ymd(start_date)
+            if start_d is None or not (MIN_HOLIDAY_YEAR <= start_d.year <= MAX_HOLIDAY_YEAR):
+                return None, True
+            if end_date and isinstance(end_date, str) and end_date.strip():
+                end_d = _parse_iso_ymd(end_date)
+                if end_d is None:
+                    return None, True
+                clamped = _finalize_clamped_range(start_d, end_d)
+                return clamped, clamped is None
+            days_val = 1
+            if isinstance(prompt, str):
+                m_td = _XML_TOTAL_DAYS_TAG_RE.search(prompt[:_PROMPT_SCAN_MAX_LEN])
+                if m_td:
+                    days_val = max(1, min(_PROMPT_HOLIDAY_MAX_DAYS, int(m_td.group(1))))
+            clamped = _finalize_clamped_range(start_d, start_d + timedelta(days=days_val - 1))
+            return clamped, clamped is None
+        return None, False
+
+    date_range: Optional[Tuple[str, str]] = None
+    if not trip_gen_mode:
+        date_range = extract_date_range_from_text(prompt)
+        if date_range is None:
+            explicit_range, explicit_invalid = _resolve_explicit_date_params()
+            if explicit_invalid:
+                return ""
+            date_range = explicit_range
+        if date_range is None:
+            date_range = extract_date_range_from_text(booking_context)
+    else:
+        explicit_range, explicit_invalid = _resolve_explicit_date_params()
+        if explicit_invalid:
+            return ""
+        date_range = explicit_range
+        if date_range is None:
+            date_range = extract_date_range_from_text(prompt)
+        if date_range is None:
+            date_range = extract_date_range_from_text(booking_context)
+    if date_range is None:
+        return ""
+
+    resolved_start, resolved_end = date_range
+    start_d_obj = _parse_iso_ymd(resolved_start)
+    end_d_obj = _parse_iso_ymd(resolved_end)
+    if start_d_obj is None or end_d_obj is None or end_d_obj < start_d_obj:
+        return ""
+
+    # 2. Resolve country spec
+    country_spec: Optional[str] = None
+    xml_dest = _extract_xml_destination_tag(prompt)
+
+    if trip_gen_mode:
+        # Trip generation priority: XML <destination> -> pre_anchor coords (preserves GB-SCT/GB-NIR/HK/MO) -> prompt -> destination -> pre_anchor region/country
+        if xml_dest:
+            country_spec = infer_country_from_iata(xml_dest) or infer_country_from_text(xml_dest)
+        if not country_spec:
+            country_spec = _infer_country_from_pre_anchor_coords(pre_anchor)
+        if not country_spec and prompt:
+            country_spec = _infer_country_from_long_prompt(prompt)
+        if not country_spec and destination:
+            country_spec = infer_country_from_iata(destination) or infer_country_from_text(destination)
+        if not country_spec and isinstance(pre_anchor, dict):
+            region_val = pre_anchor.get("region")
+            if isinstance(region_val, str) and region_val.strip():
+                country_spec = infer_country_from_text(region_val)
+            if not country_spec:
+                country_spec = _normalize_optional_country_spec(pre_anchor.get("country"))
+    else:
+        # Deep research priority: explicit country/city in prompt FIRST -> destination (IATA -> text) -> booking_context
+        if xml_dest:
+            country_spec = infer_country_from_iata(xml_dest) or infer_country_from_text(xml_dest)
+        if not country_spec and prompt:
+            country_spec = _infer_country_from_long_prompt(prompt)
+        if not country_spec and destination:
+            country_spec = infer_country_from_iata(destination) or infer_country_from_text(destination)
+        if not country_spec and booking_context:
+            country_spec = infer_country_from_text(booking_context)
+            if not country_spec and isinstance(booking_context, str):
+                m_flt = _BOOKING_FLIGHT_RE.search(booking_context[:_PROMPT_SCAN_MAX_LEN])
+                if m_flt:
+                    country_spec = infer_country_from_iata(m_flt.group(1))
+
+    if not country_spec:
+        return ""
+
+    total_days = min(_PROMPT_HOLIDAY_MAX_DAYS, max(1, (end_d_obj - start_d_obj).days + 1))
+    daily_countries = {d: country_spec for d in range(1, total_days + 1)}
+    hits = get_trip_holidays_for_range(
+        resolved_start,
+        resolved_end,
+        daily_countries,
+        total_days=total_days,
+    )
+    if not hits:
+        return ""
+
+    is_en = bool(locale and str(locale).strip().lower().startswith("en"))
+    if is_en:
+        lines = [
+            "[HOLIDAYS] **Local Public Holidays During Target Dates:**",
+            "(Account for attraction/museum closures, shortened hours, crowds, surge pricing, and advance booking requirements.)",
+        ]
+    else:
+        lines = [
+            "[HOLIDAYS] **目標日期期間當地國定假日：**",
+            "（規劃行程或深度研究時，請主動納入景點／博物館公休、提早打烊、連假人潮、票價波動與提前預訂風險。）",
+        ]
+
+    for hit in hits:
+        raw_label = hit.get("display_name_en") if is_en else hit.get("display_name_zh")
+        safe_label = _sanitize_holiday_text(raw_label or hit.get("name") or "", max_len=120)
+        safe_spec = _sanitize_holiday_text(hit.get("country_spec") or "", max_len=16)
+        safe_date = _sanitize_holiday_text(hit.get("date") or "", max_len=16)
+        if not safe_label:
+            continue
+        lines.append(f"- Day {hit['day_number']} ({safe_date}, {safe_spec}): {safe_label}")
+
+    if len(lines) <= 2:
+        return ""
+
+    print(f"🗓️ [Holiday] injected country={country_spec} range={resolved_start}..{resolved_end} hits={len(lines) - 2}")
+    return neutralize_system_context_delimiters("\n".join(lines) + "\n")
+
