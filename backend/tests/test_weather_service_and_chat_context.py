@@ -13,7 +13,7 @@ Covers:
 """
 
 import base64
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 import main as backend_main
 from services import geocode_service, weather_service
+from services.temporal_service import safe_get_zoneinfo
 from services.weather_service import (
     _MAX_WEATHER_RESPONSE_BYTES,
     _WEATHER_CACHE,
@@ -197,10 +198,14 @@ async def test_fetch_open_meteo_ssrf_cap_cache_and_lru(monkeypatch):
         await mock_http.aclose()
 
 
+def _today_in_tz(tz_name: str) -> date:
+    return datetime.now(dt_timezone.utc).astimezone(safe_get_zoneinfo(tz_name)).date()
+
+
 def test_detect_weather_query_cross_city_relative_date_and_frontend_hit():
     tokyo_trip = {
         "title": "東京五日遊",
-        "start_date": date.today().isoformat(),
+        "start_date": _today_in_tz("Asia/Taipei").isoformat(),
         "weather_context": "[Open-Meteo Weather] 東京 18~24°C",
     }
 
@@ -252,7 +257,7 @@ async def test_stream_chat_weather_injection_shortcut_and_timeout_fail_open(monk
             json={
                 "timezone": "Asia/Tokyo",
                 "daily": {
-                    "time": [(date.today() + timedelta(days=2)).isoformat()],
+                    "time": [(_today_in_tz("Asia/Taipei") + timedelta(days=2)).isoformat()],
                     "weather_code": [2],
                     "temperature_2m_max": [23.5],
                     "temperature_2m_min": [15.0],
@@ -362,7 +367,7 @@ def test_sync_chat_weather_injection_and_image_tool_safety(monkeypatch):
             json={
                 "timezone": "Asia/Seoul",
                 "daily": {
-                    "time": [date.today().isoformat()],
+                    "time": [_today_in_tz("Asia/Seoul").isoformat()],
                     "weather_code": [0],
                     "temperature_2m_max": [19.0],
                     "temperature_2m_min": [10.0],
@@ -487,7 +492,7 @@ async def test_weather_unknown_city_cjk_variant_year_rollover_and_archive_dates(
         far1 = await fetch_open_meteo_weather(35.6895, 139.6917, target_date="2028-02-15", days_from_now=500, city_name="東京")
         assert far1 is not None
         assert far1["target_date"] == "2028-02-15"
-        assert date.fromisoformat(seen_archive_dates[-1]) <= date.today() - timedelta(days=7)
+        assert date.fromisoformat(seen_archive_dates[-1]) <= datetime.now(dt_timezone.utc).date() - timedelta(days=7)
 
         # Cache hit for another future year sharing the same archive query_date MUST report its own target_date
         far2 = await fetch_open_meteo_weather(35.6895, 139.6917, target_date="2029-02-15", days_from_now=865, city_name="東京")
@@ -803,7 +808,7 @@ async def test_weather_sentinel_round2_delimiter_sanitization_and_client_loop(mo
     assert weather_service._resolve_archive_query_date(date(1, 1, 1), 60) == "1940-01-01"
     assert weather_service._resolve_archive_query_date(date(1930, 5, 1), 60) == "1940-01-01"
     far_9999 = weather_service._resolve_archive_query_date(date(9999, 12, 31), 2900000)
-    assert date.fromisoformat(far_9999) <= date.today() - timedelta(days=7)
+    assert date.fromisoformat(far_9999) <= datetime.now(dt_timezone.utc).date() - timedelta(days=7)
 
     # 3. Benign controls: accented/punctuated international names & exact int/float formatting preserved
     for benign_city in ("São Paulo", "Saint-Jean-de-Luz", "New York (JFK)", "東京"):
