@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-27T07:50:00Z",
+  "last_audit_date": "2026-12-27T14:40:25Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 687,
-    "audited_targets": 687,
-    "verified_vulnerabilities": 53,
-    "remediated_vulnerabilities": 353,
-    "dismissed_hypotheses": 281
+    "total_targets": 697,
+    "audited_targets": 697,
+    "verified_vulnerabilities": 0,
+    "remediated_vulnerabilities": 408,
+    "dismissed_hypotheses": 289
   },
   "targets": [
     {
@@ -664,11 +664,12 @@
       "vectors_checked": [
         "statistical_median_collapse_and_false_positive_eviction"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-11/security_sentinel_report_2026-11-07_transit_corridor.md",
       "validator_details": "Confirmed by Physical Sandbox Red/Green Gate test_sentinel_poc_corridor_1_shinkansen_and_island_flight_preservation (RED_GATE_EXIT_CODE=1 -> GREEN_GATE_EXIT_CODE=0): Unpatched single daily median collapsed into mountains/strait on 500km Shinkansen and 260km island flight days, falsely evicting Kyoto and Penghu stops.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff"
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/services/geocode_service.py:unconditional_jump_split_single_point_hallucination_bypass",
@@ -677,11 +678,12 @@
       "vectors_checked": [
         "single_point_hallucination_subcluster_self_validation_bypass"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-11/security_sentinel_report_2026-11-07_transit_corridor.md",
       "validator_details": "Confirmed by Physical Sandbox Red/Green Gate test_sentinel_poc_corridor_2_anti_hallucination_split_guard (RED_GATE_EXIT_CODE=1 -> GREEN_GATE_EXIT_CODE=0): Enforced Invariant 1 Cluster Support Condition (explicit transit splitter, MinPts >= 2 local density, or verified known city hit) so isolated 1-point AI hallucinations cannot form self-validating sub-clusters.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff"
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/services/geocode_service.py:corridor_segment_amnesia_on_reverification_and_mcp_add",
@@ -690,11 +692,12 @@
       "vectors_checked": [
         "state_desynchronization_and_corridor_amnesia_on_reverification"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-11/security_sentinel_report_2026-11-07_transit_corridor.md",
       "validator_details": "Confirmed by Physical Sandbox Red/Green Gate test_sentinel_poc_corridor_3_corridor_amnesia_on_reverification_and_mcp (RED_GATE_EXIT_CODE=1 -> GREEN_GATE_EXIT_CODE=0): Enforced Invariant 4 Corridor Segment Expansion on Read across verify_and_heal_itinerary_coords, resolve_trip_spatial_anchor, and mcp.py manage_itinerary_node.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff"
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/services/geocode_service.py:zero_dictionary_corridor_naming_and_transit_bridge_action_noise_leak",
@@ -703,11 +706,12 @@
       "vectors_checked": [
         "action_noise_unverified_coord_bypass_and_dictionary_miss_degradation"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-11/security_sentinel_report_2026-11-07_transit_corridor.md",
       "validator_details": "Confirmed by Physical Sandbox Red/Green Gate test_sentinel_poc_corridor_4_zero_dict_corridor_and_bridge_action_noise (RED_GATE_EXIT_CODE=1 -> GREEN_GATE_EXIT_CODE=0): Enforced Invariant 2 bridge node origin anchoring vs ACTION_NOISE_KEYWORDS sanitization and Invariant 3 zero-dictionary dynamic segment naming for global unindexed cities (e.g. Lima -> Cusco).",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff"
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_transit_corridor_2026-11-07.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/ai.py:untrusted_url_ssrf_and_dos",
@@ -943,11 +947,12 @@
         "user_enumeration_oracle_defense",
         "legacy_uuid_expected_user_bypass"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_oracle_defense.md",
       "validator_details": "Confirmed by In-Memory PoC TC-7 & TC-8: Unpatched endpoint serialized victim's JWT over HTTP before client could inspect it. Fixed by server-side expected_user_id assertion and uniform 401 response with zero token payload.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_oracle_defense_2026-10-24.diff."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_oracle_defense_2026-10-24.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/auth-session.ts:uniform_error_and_race_cooldown",
@@ -957,11 +962,12 @@
         "ui_oracle_leakage_and_user_enumeration",
         "in_flight_401_modal_thrashing"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_oracle_defense.md",
       "validator_details": "Confirmed by In-Memory Vitest TC-9 & TC-10: Client transmits expected_user_id, enforces uniform error string across all failures, and silences in-flight 401 races with 5000ms lastRestoredAt window.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_oracle_defense_2026-10-24.diff."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_oracle_defense_2026-10-24.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/sync-engine.ts:outbox_eviction_on_auth_desync",
@@ -971,11 +977,12 @@
         "offline_data_loss_and_queue_eviction",
         "freeze_outbox_on_401"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_reauth_and_outbox_freeze.md",
       "validator_details": "Confirmed by In-Memory PoC TC-1 & TC-2: useBackgroundSync discards un-synced requests after 3x 401 retries. Fixed by SyncEngineControl.pause().",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_reauth_and_outbox_freeze_2026-10-24.diff."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_reauth_and_outbox_freeze_2026-10-24.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/auth-session.ts:in_place_reauth_and_wrong_user_hazard",
@@ -985,11 +992,12 @@
         "wrong_user_data_contamination_and_destructive_logout",
         "in_place_session_reanchor"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_reauth_and_outbox_freeze.md",
       "validator_details": "Confirmed by In-Memory PoC TC-3 & TC-4: In-place re-anchoring preserves local DB while case-insensitive identity assertion prevents data contamination.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_reauth_and_outbox_freeze_2026-10-24.diff."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_reauth_and_outbox_freeze_2026-10-24.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/components/auth/session-reauth-modal.tsx:event_flood_and_modal_thrashing",
@@ -999,11 +1007,12 @@
         "ui_event_thrashing_and_double_submit",
         "reauth_broadcast_debouncing"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_reauth_and_outbox_freeze.md",
       "validator_details": "Confirmed by In-Memory PoC TC-5: 3s debounce collapses concurrent 401 broadcasts into a single modal invocation.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_reauth_and_outbox_freeze_2026-10-24.diff."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_reauth_and_outbox_freeze_2026-10-24.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/auth.py:credential_vault_revoked_session_backdoor",
@@ -1013,11 +1022,12 @@
         "token_revocation_bypass_and_vault_exfiltration",
         "stale_jwt_version_gate"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_auth_revocation.md",
       "validator_details": "Confirmed by In-Memory PoC TC-1 & TC-2: get_verified_user_with_grace returns only UUID, allowing pre-rotation JWTs (ver 1) to retrieve modern rotated key (ver 2) from /credential.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_p0_auth_revocation_2026-10-24.diff (VerifiedSession version gate)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_p0_auth_revocation_2026-10-24.diff (VerifiedSession version gate) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/auth.py:dual_track_silent_upgrade_race_condition",
@@ -1027,11 +1037,12 @@
         "concurrency_race_condition_and_ghost_credential",
         "optimistic_lock_healing"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_auth_revocation.md",
       "validator_details": "Confirmed by In-Memory PoC TC-5: Concurrent upgrade overwrites key without optimistic check, stranding one device with invalid ghost key.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_p0_auth_revocation_2026-10-24.diff."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_p0_auth_revocation_2026-10-24.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/auth-session.ts:cross_tab_exchange_concurrency_and_weblock_safety",
@@ -1041,11 +1052,12 @@
         "multi_tab_thundering_herd_and_runtime_crash",
         "web_locks_fallback_safety"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "DISMISSED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_auth_revocation.md",
       "validator_details": "Confirmed by code audit: navigator.locks lacks feature detection and timeout handling.",
       "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_p0_auth_revocation_2026-10-24.diff."
+      "resolution": "Superseded by Safari-safe inFlightSession singleflight + lastFailedExchangeFingerprint credential lock + backend optimistic lock (eliminating navigator.locks Web Locks deadlock risk).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/auth-session.ts:dormant_token_vault_sync_barrier",
@@ -1055,11 +1067,12 @@
         "client_side_token_prerequisite_lockout",
         "dormant_sync_unblock"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_phase4_sync_deadlock.md",
       "validator_details": "Confirmed by In-Memory PoC TC-3: fetchLatestRecoveryKey immediately returns null on expired token, preventing dormant grace period rescue.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase4_sync_deadlock_2026-10-23.diff (fallback to raw stored token)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase4_sync_deadlock_2026-10-23.diff (fallback to raw stored token) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/auth.py:credential_vault_expired_token_block",
@@ -1069,11 +1082,12 @@
         "grace_period_missing_for_dormant_device",
         "dormant_vault_recovery"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_phase4_sync_deadlock.md",
       "validator_details": "Confirmed by In-Memory PoC TC-2: Dormant devices whose 30d JWT expired while offline blocked from /api/auth/credential without grace period.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase4_sync_deadlock_2026-10-23.diff."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase4_sync_deadlock_2026-10-23.diff — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/auth.py:legacy_and_rotated_key_deadlock",
@@ -1083,11 +1097,12 @@
         "device_lockout_deadlock",
         "proof_of_possession_upgrade"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_phase4_sync_deadlock.md",
       "validator_details": "Confirmed by In-Memory PoC TC-1: Legacy devices with valid/recent token rejected with 400 when account upgraded; resolved via Proof-of-Possession.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase4_sync_deadlock_2026-10-23.diff (Proof-of-Possession grace verification)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase4_sync_deadlock_2026-10-23.diff (Proof-of-Possession grace verification) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/auth-session.ts:stale_device_upgrade_lockout",
@@ -1097,11 +1112,12 @@
         "stale_device_upgrade_lockout",
         "silent_lockout_hang"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_phase3_decoupling.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: Stale devices with expired JWT receiving HTTP 401 upgraded hang silently without event dispatch or user guidance.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase3_decoupling_2026-10-23.diff (dispatch tabiji:credential_upgrade_required on 401 upgraded)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase3_decoupling_2026-10-23.diff (dispatch tabiji:credential_upgrade_required on 401 upgraded) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "supabase/migrations/20261023_dual_track_auth_credentials.sql:postgrest_data_api_exposure",
@@ -1111,11 +1127,12 @@
         "postgrest_data_api_exposure",
         "anon_credential_dump"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_phase3_decoupling.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: Newly added sensitive credential columns in public.users automatically inherit blanket anon SELECT grant from previous migration.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase3_decoupling_2026-10-23.diff (REVOKE anon on users + grant safe columns only)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase3_decoupling_2026-10-23.diff (REVOKE anon on users + grant safe columns only) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/auth.py:key_derivation_coupling",
@@ -1125,11 +1142,12 @@
         "key_derivation_coupling",
         "jwt_rotation_vault_invalidation"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_phase3_decoupling.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: derive_vault_key directly binds AES-256-GCM vault encryption to ephemeral JWT secret SESSION_SECRET_KEY, invalidating vault decryption if JWT secret is rotated.",
-      "remediated_at": null,
-      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase3_decoupling_2026-10-23.diff (decoupled get_vault_master_key)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Formulated in docs/security/history/patches/patch_candidate_phase3_decoupling_2026-10-23.diff (decoupled get_vault_master_key) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/app/sw.ts:trip_api_sw_stale_cache_poisoning",
@@ -1165,11 +1183,12 @@
       "vectors_checked": [
         "race_condition_and_dropped_broadcast"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_realtime_decoupling.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: broadcastTripEvent calls send() on unsubscribed channel; immediate mutate() on broadcast fetches uncommitted DB data, wiping out live updates.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_realtime_decoupling_2026-10-23.diff (RealtimeChannelCoordinator with queue + debounced reconciliation)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Removed leaked unsubscribed fallbackChannel creation and upgraded RealtimeChannelCoordinator queueMap to bounded TTL queue (MAX_QUEUE_PER_TRIP=20, MAX_QUEUED_TRIPS=32, QUEUE_TTL_MS=30000) with immediate key deletion on SUBSCRIBED and __resetRealtimeCoordinatorForTesting().",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/components/itinerary/EditableDailyTips.tsx:dual_state_and_index_based_deletion",
@@ -1178,11 +1197,12 @@
       "vectors_checked": [
         "state_desynchronization_and_off_by_one_deletion"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_realtime_decoupling.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: Component local useState + useEffect clobbers optimistic state on background revalidations; lack of unique ID causes off-by-one deletions.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_realtime_decoupling_2026-10-23.diff (Single Source of Truth + composite ID normalization)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_realtime_decoupling_2026-10-23.diff (Single Source of Truth + composite ID normalization) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/components/itinerary/EditableDailyChecklist.tsx:missing_realtime_and_state_clashing",
@@ -1191,11 +1211,12 @@
       "vectors_checked": [
         "missing_realtime_replication_and_local_overwrite"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_realtime_decoupling.md",
       "validator_details": "Confirmed by Sentinel: Checklist lacks realtime broadcast integration and suffers from same local useState clobbering on SWR revalidations.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_realtime_decoupling_2026-10-23.diff (checklist:update broadcast + Single Source of Truth)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_realtime_decoupling_2026-10-23.diff (checklist:update broadcast + Single Source of Truth) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/components/views/itinerary-view.tsx:omitted_storage_snapshot_desync",
@@ -1204,11 +1225,12 @@
       "vectors_checked": [
         "storage_snapshot_inconsistency"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_realtime_decoupling.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: handleDayDataUpdate omits saveTripSnapshot, leaving L0/L1 snapshots stale and causing rollback on cold restart or background wake-up.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_realtime_decoupling_2026-10-23.diff (saveTripSnapshot synchronization)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_realtime_decoupling_2026-10-23.diff (saveTripSnapshot synchronization) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "scripts/purge_sample_explorers_safely.py:accidental_data_destruction_cascade",
@@ -1894,10 +1916,13 @@
         "data_corruption_and_item_scrambling",
         "idor_authorization_bypass"
       ],
-      "status": "VULNERABLE",
-      "patch_status": "PATCH_CANDIDATE_READY",
+      "status": "REMEDIATED",
+      "patch_status": "APPLIED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-14_calendar_date_shifting.md",
-      "validator_details": "Confirmed start_shift causes all activities to collapse into Day 1 on reschedule. Mantis patch candidate prepared."
+      "validator_details": "Confirmed start_shift causes all activities to collapse into Day 1 on reschedule. Mantis patch candidate prepared.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/main.py",
@@ -1986,9 +2011,12 @@
         "cjk_tokenization_collapse",
         "straggler_timeout_blocking"
       ],
-      "status": "PENDING_PATCH",
+      "status": "REMEDIATED",
       "last_checked_commit": "35d7d3d",
-      "validator_details": "Strict filter bug confirmed; Photon raw importance absence proven; In-memory PoC verified."
+      "validator_details": "Strict filter bug confirmed; Photon raw importance absence proven; In-memory PoC verified.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/ui/dialog.tsx",
@@ -2008,9 +2036,12 @@
       "vectors_checked": [
         "mobile_responsive_overflow_and_key_handling"
       ],
-      "status": "PENDING_PATCH",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
-      "validator_details": "DialogFooter unconstrained flex-row forces horizontal overflow under large font scales; Accordion text lacks min-w-0; Input lacks Enter key handler."
+      "validator_details": "DialogFooter unconstrained flex-row forces horizontal overflow under large font scales; Accordion text lacks min-w-0; Input lacks Enter key handler.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/lib/security.ts",
@@ -2055,9 +2086,12 @@
         "prototype_or_nan_pollution",
         "uncaught_type_error"
       ],
-      "status": "PENDING_PATCH",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
-      "validator_details": "Confirmed vulnerability: malformed dayChecklists causes TypeError: d0 is not iterable during Day 1 spread; Candidate patch synthesized."
+      "validator_details": "Confirmed vulnerability: malformed dayChecklists causes TypeError: d0 is not iterable during Day 1 spread; Candidate patch synthesized.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/itinerary/IOSBottomSheet.tsx",
@@ -2702,9 +2736,12 @@
       "vectors_checked": [
         "currency_misattribution_and_geocoding_drift"
       ],
-      "status": "PENDING_PATCH",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
-      "validator_details": "Confirmed vulnerability: LOCATION_KEYWORDS omits FR and US, causing detect_country_from_keywords to return None and infer_currency_from_destination to incorrectly fallback to TWD instead of EUR/USD. In-memory PoC passed."
+      "validator_details": "Confirmed vulnerability: LOCATION_KEYWORDS omits FR and US, causing detect_country_from_keywords to return None and infer_currency_from_destination to incorrectly fallback to TWD instead of EUR/USD. In-memory PoC passed.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/itinerary/AiImportTripWizard.tsx:TEMPLATE_PILLS",
@@ -2713,9 +2750,12 @@
       "vectors_checked": [
         "ui_data_inconsistency_and_i18n_leak"
       ],
-      "status": "PENDING_PATCH",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
-      "validator_details": "Confirmed vulnerability: TEMPLATE_PILLS states 3-5 days but only provides 2-3 days in markdown, and lacks globalization and i18n support. Vitest sentinel test verified."
+      "validator_details": "Confirmed vulnerability: TEMPLATE_PILLS states 3-5 days but only provides 2-3 days in markdown, and lacks globalization and i18n support. Vitest sentinel test verified.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/models/base.py:cover_contracts",
@@ -2790,9 +2830,12 @@
         "filesystem_namespace_pollution",
         "path_comparison_bypass_on_windows"
       ],
-      "status": "PENDING_PATCH",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
-      "validator_details": "Confirmed vulnerability: runner.py lacks fail-fast guardrails on --candidates and --output, allowing root directory pollution. In-memory PoC verified via backend/tests/test_root_hygiene_sentinel.py."
+      "validator_details": "Confirmed vulnerability: runner.py lacks fail-fast guardrails on --candidates and --output, allowing root directory pollution. In-memory PoC verified via backend/tests/test_root_hygiene_sentinel.py.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": ".agents/workflows/push.md:root_hygiene_gate",
@@ -2801,9 +2844,12 @@
       "vectors_checked": [
         "workflow_quality_gate_omission"
       ],
-      "status": "PENDING_PATCH",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
-      "validator_details": "Confirmed vulnerability: push.md pre-flight harness lacks automated root hygiene scanning. In-memory PoC verified via backend/tests/test_root_hygiene_sentinel.py."
+      "validator_details": "Confirmed vulnerability: push.md pre-flight harness lacks automated root hygiene scanning. In-memory PoC verified via backend/tests/test_root_hygiene_sentinel.py.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/lib/destination-covers.ts:falsy_string_injection",
@@ -2849,9 +2895,12 @@
         "database_null_cover_leak",
         "unhandled_fallback_omission"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
-      "validator_details": "Confirmed vulnerability: create_manual_trip fails to invoke resolve_destination_cover_url on null/empty covers. In-memory PoC verified via test_cover_pills_sentinel.py."
+      "validator_details": "Confirmed vulnerability: create_manual_trip fails to invoke resolve_destination_cover_url on null/empty covers. In-memory PoC verified via test_cover_pills_sentinel.py.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/routers/capsules.py:realname_hydration",
@@ -2873,10 +2922,13 @@
       "vectors_checked": [
         "foreign_key_constraint_violation_and_ddl_lockout"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-14_capsule_realname_hydration.md",
-      "validator_details": "Confirmed risk: Direct ALTER TYPE UUID crashes on non-UUID data. Resolved via regex pre-cleaning pipeline."
+      "validator_details": "Confirmed risk: Direct ALTER TYPE UUID crashes on non-UUID data. Resolved via regex pre-cleaning pipeline.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/views/info/FlightCard.tsx:clipboard_and_xss_injection",
@@ -2921,10 +2973,13 @@
       "vectors_checked": [
         "memory_exhaustion_and_dos"
       ],
-      "status": "VULNERABLE",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-17_cloud_run_hardening.md",
-      "validator_details": "Confirmed by Sentinel: Base64 payload lacks length check, allowing memory injection OOM."
+      "validator_details": "Confirmed by Sentinel: Base64 payload lacks length check, allowing memory injection OOM.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": ".github/workflows/deploy-backend.yml:cloud_run_oom_and_concurrency_hazard",
@@ -2933,10 +2988,13 @@
       "vectors_checked": [
         "container_oom_hazard"
       ],
-      "status": "VULNERABLE",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-17_cloud_run_hardening.md",
-      "validator_details": "Confirmed by Sentinel: 512Mi with default concurrency 80 causes OOMKilled 137 under 4+ concurrent receipt decodes."
+      "validator_details": "Confirmed by Sentinel: 512Mi with default concurrency 80 causes OOMKilled 137 under 4+ concurrent receipt decodes.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/views/app-shell.tsx:bottom_nav_ontabchange_bypass",
@@ -2945,10 +3003,13 @@
       "vectors_checked": [
         "broken_access_and_state_desync"
       ],
-      "status": "VULNERABLE",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-18_dock_transitions.md",
-      "validator_details": "Confirmed by Sentinel: BottomNav passed onTabChange={setActiveView} bypassing direction state machine and freezing direction at +1."
+      "validator_details": "Confirmed by Sentinel: BottomNav passed onTabChange={setActiveView} bypassing direction state machine and freezing direction at +1.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/views/app-shell.tsx:unpreheated_cold_mount_void",
@@ -2957,10 +3018,13 @@
       "vectors_checked": [
         "animation_lifecycle_midair_clipping"
       ],
-      "status": "VULNERABLE",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-18_dock_transitions.md",
-      "validator_details": "Confirmed by Sentinel: initial={false} on conditionally mounted views suppresses entrance animation during first 2000ms cold boot clicks."
+      "validator_details": "Confirmed by Sentinel: initial={false} on conditionally mounted views suppresses entrance animation during first 2000ms cold boot clicks.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/views/app-shell.tsx:transition_intent_latch_deadlock",
@@ -2969,10 +3033,13 @@
       "vectors_checked": [
         "state_deadlock_and_ui_denial_of_service"
       ],
-      "status": "VULNERABLE",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-18_dock_transitions.md",
-      "validator_details": "Confirmed by Sentinel: Un-scoped instant transition state creates deadlock, permanently disabling directional sliding after deep links."
+      "validator_details": "Confirmed by Sentinel: Un-scoped instant transition state creates deadlock, permanently disabling directional sliding after deep links.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/components/bottom-nav.tsx:custom_event_tab_changed_loop",
@@ -3029,10 +3096,13 @@
       "vectors_checked": [
         "connection_rst_and_socket_hangup"
       ],
-      "status": "VULNERABLE",
+      "status": "REMEDIATED",
       "last_checked_commit": "HEAD",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-18_neural_seams.md",
-      "validator_details": "Confirmed by Sentinel: backend/main.py has timeout_keep_alive=65, but backend/Dockerfile and Dockerfile.prod lack explicit --keep-alive 65, risking 2s default Gunicorn keepalive mismatch."
+      "validator_details": "Confirmed by Sentinel: backend/main.py has timeout_keep_alive=65, but backend/Dockerfile and Dockerfile.prod lack explicit --keep-alive 65, risking 2s default Gunicorn keepalive mismatch.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/lib/idb-storage.ts:deserialization_corruption",
@@ -3541,9 +3611,12 @@
         "delete_before_authorization",
         "unauthorized_data_destruction"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_p0_bola_and_auth.md",
-      "validator_details": "CONFIRMED by Sentinel & In-Memory PoC: delete_trip deletes all associated expenses before validating if caller is trip creator, allowing arbitrary callers to wipe expenses prior to 403."
+      "validator_details": "CONFIRMED by Sentinel & In-Memory PoC: delete_trip deletes all associated expenses before validating if caller is trip creator, allowing arbitrary callers to wipe expenses prior to 403.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/routers/trips.py:public_share_member_elevation",
@@ -3553,9 +3626,12 @@
         "privilege_escalation_via_share_code",
         "credential_leakage"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_p0_bola_and_auth.md",
-      "validator_details": "CONFIRMED by Sentinel & In-Memory PoC: get_public_trip_by_public_id includes share_code and reservation_code in unauthenticated response, allowing visitors to elevate to editable members."
+      "validator_details": "CONFIRMED by Sentinel & In-Memory PoC: get_public_trip_by_public_id includes share_code and reservation_code in unauthenticated response, allowing visitors to elevate to editable members.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/routers/trips.py:trip_detail_bola",
@@ -3576,9 +3652,12 @@
       "vectors_checked": [
         "rate_limit_bypass_and_unverified_jwt_issuance"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_p0_bola_and_auth.md",
-      "validator_details": "VERIFIED by In-Memory PoC: create_or_exchange_session accepts arbitrary UUID recovery_key without rate limiting and without verifying database existence."
+      "validator_details": "VERIFIED by In-Memory PoC: create_or_exchange_session accepts arbitrary UUID recovery_key without rate limiting and without verifying database existence.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/routers/trips.py:global_latest_trip_disclosure",
@@ -3587,9 +3666,12 @@
       "vectors_checked": [
         "information_disclosure_cross_user"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_p0_bola_and_auth.md",
-      "validator_details": "VERIFIED by In-Memory PoC: get_latest_itinerary executes order(created_at, desc=True).limit(1) without filtering by user_id or membership, disclosing newest system trip."
+      "validator_details": "VERIFIED by In-Memory PoC: get_latest_itinerary executes order(created_at, desc=True).limit(1) without filtering by user_id or membership, disclosing newest system trip.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/routers/expenses.py:expense_membership_bola",
@@ -3599,9 +3681,12 @@
         "broken_object_level_authorization",
         "cross_tenant_expense_read"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_p0_bola_and_auth.md",
-      "validator_details": "VERIFIED by In-Memory PoC: get_expenses fails to verify if caller is member of trip before returning public expenses."
+      "validator_details": "VERIFIED by In-Memory PoC: get_expenses fails to verify if caller is member of trip before returning public expenses.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/routers/trips.py:opaque_member_kick_type_error",
@@ -3610,9 +3695,12 @@
       "vectors_checked": [
         "functional_regression_and_sql_type_error"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_p0_bola_and_auth.md",
-      "validator_details": "VERIFIED by In-Memory PoC: kick_member triggers 22P02 error when comparing mem_* string against UUID primary key."
+      "validator_details": "VERIFIED by In-Memory PoC: kick_member triggers 22P02 error when comparing mem_* string against UUID primary key.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "backend/utils/deps.py:jwt_claim_and_secret_fallback",
@@ -3621,9 +3709,12 @@
       "vectors_checked": [
         "cryptographic_weakness_and_missing_claims"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_p0_bola_and_auth.md",
-      "validator_details": "VERIFIED by In-Memory PoC: get_verified_user decodes HS256 without enforcing iss or type, and fallback string exists."
+      "validator_details": "VERIFIED by In-Memory PoC: get_verified_user decodes HS256 without enforcing iss or type, and fallback string exists.",
+      "last_audited": "2026-12-27",
+      "remediated_at": "2026-12-27",
+      "resolution": "Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation)."
     },
     {
       "id": "frontend/lib/hooks/useTripRealtime.ts:expenses_cdc_and_swr_tuple_key_desync",
@@ -3632,11 +3723,12 @@
       "vectors_checked": [
         "race_condition_and_cache_desync"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_cross_module.md",
       "validator_details": "Confirmed by Sentinel PoC: useExpenses SWR tuple key fails on string mutate; expenses postgres_changes and expense:update broadcast missing.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_cross_module_2026-10-23.diff (Tuple predicate mutate + expenses CDC)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_cross_module_2026-10-23.diff (Tuple predicate mutate + expenses CDC) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/components/views/tools-view.tsx:expense_broadcast_and_dialog_open_guard",
@@ -3658,11 +3750,12 @@
       "vectors_checked": [
         "stale_closure_and_l0_persistence_omission"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_cross_module.md",
       "validator_details": "Confirmed by Sentinel PoC: handleSaveInner calls handleSave() without parameters, reading stale hotels state from closure and dropping edits; L0 snapshot omitted.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_cross_module_2026-10-23.diff (override parameters + saveTripSnapshot + info:update broadcast)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_cross_module_2026-10-23.diff (override parameters + saveTripSnapshot + info:update broadcast) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/components/views/itinerary-view.tsx:optimistic_activity_rollback_snapshot_poisoning",
@@ -3671,11 +3764,12 @@
       "vectors_checked": [
         "state_desynchronization_and_snapshot_poisoning"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_cross_module.md",
       "validator_details": "Confirmed by Sentinel PoC: handleUpdateActivity catch block revalidates without writing authoritative rollback to saveTripSnapshot, leaving desynced data on network failure.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_cross_module_2026-10-23.diff (authoritative rollback snapshot restoration)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_cross_module_2026-10-23.diff (authoritative rollback snapshot restoration) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/idb-storage.ts:capsule_l0_snapshot_cross_account_leak",
@@ -3684,11 +3778,12 @@
       "vectors_checked": [
         "storage_isolation_and_cross_account_leak"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_capsules.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: saveTripSnapshot scopes cache only by tripId. On shared devices, unrevealed capsule memos leak across user sessions.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_capsules_realtime_2026-10-23.diff (dual-key isolation by tripId and userId)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_capsules_realtime_2026-10-23.diff (dual-key isolation by tripId and userId) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/lib/hooks/useTripRealtime.ts:capsule_broadcast_and_rls_wal_suppression",
@@ -3749,11 +3844,12 @@
       "vectors_checked": [
         "temporal_and_timezone_desync"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_capsules_temporal.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: compute_trip_end_utc hardcoded Asia/Tokyo UTC+9, causing 13.0 hours premature freeze for America/New_York EDT trips.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patch_candidate_capsules_temporal_tamper_2026-10-23.diff (compute_trip_local_bounds via infer_destination_timezone)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patch_candidate_capsules_temporal_tamper_2026-10-23.diff (compute_trip_local_bounds via infer_destination_timezone) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/capsules.py:early_unlock_premature_trigger",
@@ -3762,11 +3858,12 @@
       "vectors_checked": [
         "access_control_and_time_lock_bypass"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_capsules_temporal.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: unlock_trip_capsules_early lacked last_day_start temporal boundary check, allowing premature unlock on Day 1.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patch_candidate_capsules_temporal_tamper_2026-10-23.diff (Last-Day Gate check against destination local 00:00:00)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patch_candidate_capsules_temporal_tamper_2026-10-23.diff (Last-Day Gate check against destination local 00:00:00) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/capsules.py:post_unveil_tampering_overwrite",
@@ -3775,11 +3872,12 @@
       "vectors_checked": [
         "integrity_and_tampering"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-23_capsules_temporal.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC: Enabling catch-up submission requires atomic check to block modifying existing revealed entries while allowing new inserts.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patch_candidate_capsules_temporal_tamper_2026-10-23.diff (Tamper-Proof Soft Unlock query check)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patch_candidate_capsules_temporal_tamper_2026-10-23.diff (Tamper-Proof Soft Unlock query check) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "backend/routers/auth.py:credential_vault_revocation_bypass",
@@ -3789,11 +3887,12 @@
         "credential_revocation_bypass",
         "stale_jwt_vault_replay"
       ],
-      "status": "CONFIRMED_PENDING_DEV",
+      "status": "REMEDIATED",
       "report_ref": "docs/security/reports/2026-10/security_sentinel_report_2026-10-24_auth_revocation.md",
       "validator_details": "Confirmed by Sentinel & In-Memory PoC (test_tc1_unpatched_vault_exposes_rotated_key): /api/auth/credential returned new encrypted key to stale JWT with ver 1 < db_ver 2, completely bypassing rotation. Patched with VerifiedSession version comparison.",
-      "remediated_at": null,
-      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_p0_auth_revocation_2026-10-24.diff (VerifiedSession + token_version < db_ver check)."
+      "remediated_at": "2026-12-27",
+      "resolution": "Candidate patch formulated in docs/security/history/patches/patch_candidate_p0_auth_revocation_2026-10-24.diff (VerifiedSession + token_version < db_ver check) — Verified landed in HEAD e3e8891 (Wave 4.1 ledger reconciliation).",
+      "last_audited": "2026-12-27"
     },
     {
       "id": "frontend/package.json:zod_memory_exhaustion_dos",
@@ -9173,6 +9272,142 @@
       "audited_at": "2026-12-27T07:50:00Z",
       "remediated_at": "2026-12-27T07:50:00Z",
       "resolution": "Hardened deep research trip context binding and DEFAULT_FLIGHTS filtering in frontend/components/chat-widget.tsx."
+    },
+    {
+      "id": "backend/routers/cloudinary.py:phase4_cloudinary_uid_hash",
+      "target_type": "backend_rate_limit_key",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "pii_leakage_rate_limit_key_bypass"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Verified SHA-256[:24] pseudonymized uid:<digest> keying with strip().lower() normalization and fail-closed ip: fallback; server-bound request.state.verified_user_id prevents spoofing.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by backend/tests/test_cloudinary_sign_sentinel.py"
+    },
+    {
+      "id": "backend/routers/capsules.py:phase4_capsules_public_bypass",
+      "target_type": "backend_access_control",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "broken_access_control_idor"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Confirmed status=='public' removed from check_trip_membership while preserving created_by=='SYSTEM' demo isolation (GET empty summary, POST/unlock HTTP 400).",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by backend/tests/test_trip_capsules.py"
+    },
+    {
+      "id": "backend/main.py:phase4_main_decline_regex_helpers",
+      "target_type": "backend_ai_tool_guard",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "redos_zero_width_bypass_non_stream_tool_strip",
+        "empty_tools_dangling_tool_config_and_image_decline_bypass"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Round 1 caught image-attached /api/chat hook skipping empty tools=[] -> None and pure-decline stripping; remediated along with _TOOLS_UNSET sentinel and unknown-model dangling tool_config cleanup in model_manager.py. Re-verified DISMISSED in Round 2b.",
+      "remediated_at": "2026-12-27T14:40:25Z",
+      "last_audited": "2026-12-27",
+      "resolution": "Enforced in backend/tests/test_decline_tool_stripping_sentinel.py"
+    },
+    {
+      "id": "backend/main.py:phase4_main_decline_stream_and_intercept",
+      "target_type": "backend_ai_stream_guard",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "prompt_injection_stream_tool_and_json_intercept_bypass"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Confirmed three-layer stream defense: geo_prompt guidance gated on not pure decline, post-retention add_itinerary_item stripping + tools/tool_config None normalization, and intercepted_json synthetic add_itinerary_item suppression.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by backend/tests/test_decline_tool_stripping_sentinel.py"
+    },
+    {
+      "id": "frontend/lib/hooks/useTripRealtime.ts:phase4_realtime_queue_bounds",
+      "target_type": "frontend_realtime_coordinator",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "resource_exhaustion_channel_leak_cross_trip_replay",
+        "subscribe_detach_race_aba_listener_and_reentrant_drain"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Round 1 caught late setSubscribed statusMap leak and in-flight broadcast()+detach() zombie queue resurrection; remediated with monotonic epochMap, isAttachmentActive/isEffectActive ABA listener guard, and per-item drain re-entry guard. Re-verified DISMISSED in Round 2.",
+      "remediated_at": "2026-12-27T14:40:25Z",
+      "last_audited": "2026-12-27",
+      "resolution": "Enforced in frontend/__tests__/trip-realtime-queue-sentinel.test.ts"
+    },
+    {
+      "id": "frontend/app/share/[shareCode]/page.tsx:phase4_share_page_use_cache",
+      "target_type": "frontend_ssr_use_cache",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "cache_poisoning_ssrf_negative_caching_info_disclosure"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Verified PUBLIC_ID_REGEX pre-guard, pure-server getServerApiHost(), finite cacheLife (60/60/3600 & 404 10/10/30), AbortSignal.timeout(8000), throw on 429/5xx/dirty payload, and generic error.tsx without info disclosure.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by frontend/__tests__/share-page-cache-sentinel.test.tsx"
+    },
+    {
+      "id": "frontend/lib/citation-markdown.ts:phase4_citation_markdown_xss",
+      "target_type": "frontend_markdown_sanitizer",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "xss_url_smuggling_redos_prototype_pollution"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Verified strict http(s) prefix, control/backslash/raw-@ authority blocking, linear CITATION_TOKEN_RE, SKIP_MDAST_NODE_TYPES non-nesting, Map/WeakMap prototype isolation, and rel='noopener noreferrer' + referrerPolicy='no-referrer'.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by frontend/__tests__/citation-chips-sentinel.test.tsx"
+    },
+    {
+      "id": "frontend/components/chat-widget.tsx:phase4_citation_wiring_components",
+      "target_type": "frontend_markdown_wiring",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "xss_markdown_injection_and_source_index_alignment"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Verified ChatWidget and DeepResearchCard JSX render paths omit rehype-raw/dangerouslySetInnerHTML, share identical source arrays with SourceCitation, and enforce defense-in-depth citation anchor validation (Round 2).",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 2; locked by frontend/__tests__/citation-chips-sentinel.test.tsx"
+    },
+    {
+      "id": "backend/scripts/eval_golden_chat.py:phase4_eval_golden_chat_cli",
+      "target_type": "manual_eval_cli",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "secret_leakage_ssrf_cli_safety"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Verified no hardcoded secrets, Authorization/X-Gemini-API-Key never logged to stdout/JSONL, follow_redirects=False default, linear SSE parsing, and strict exclusion from pytest discovery.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1"
+    },
+    {
+      "id": ".agents/skills/push/SKILL.md:phase4_dependabot_and_push_gate",
+      "target_type": "devops_pre_push_gate",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "supply_chain_and_ci_gate_bypass",
+        "powershell51_gate_fail_open_bypass"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_phase4_wave1_to_3.md",
+      "validator_details": "Confirmed .github/dependabot.yml exact react-map-gl ungrouping safe; Round 1 caught PS 5.1 CodeQL gate fail-open on missing gh/null/non-numeric output; remediated with Get-Command, $global:LASTEXITCODE=1, -not $?, Out-String.Trim(), \\A[0-9]+\\z, and -ne '0'. Re-verified DISMISSED in Round 2.",
+      "remediated_at": "2026-12-27T14:40:25Z",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified fail-closed across 19 Windows PowerShell 5.1 test cases in Round 2"
     }
   ],
   "known_design_intents": {

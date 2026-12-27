@@ -433,6 +433,7 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
             '../components/FullscreenMapModal.tsx',
             '../components/itinerary/MultiDayMasterMap.tsx',
             '../components/poi/PoiPoolMap.tsx',
+            '../components/partners/PartnerSpatialMap.tsx',
         ]
         for (const rel of mapFiles) {
             const src = fs.readFileSync(path.resolve(__dirname, rel), 'utf-8')

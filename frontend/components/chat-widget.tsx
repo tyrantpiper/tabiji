@@ -38,6 +38,7 @@ import { compressImage, isImageFile, readImageFileAsDataUrl } from "@/lib/image-
 import { type ParsedItinerary, type ParsedItineraryItem } from "@/lib/itinerary-types"
 import { stashPendingAiImport } from "@/lib/ai-import-handoff"
 import { runAsyncTask, runAsyncResult } from "@/lib/async-utils"
+import { getCitationRemarkPlugins, CITATION_MARKDOWN_COMPONENTS } from "@/lib/citation-markdown"
 import * as authSession from "@/lib/auth-session"
 
 const MISSING_KEY_SENTINEL = "__SETUP_REQUIRED__"
@@ -2071,7 +2072,14 @@ export default function ChatWidget() {
                                                         if (cleanContent === MISSING_KEY_SENTINEL) {
                                                             return <ReactMarkdown remarkPlugins={[remarkGfm]}>{t('ai_apikey_missing')}</ReactMarkdown>
                                                         }
-                                                        return <ReactMarkdown remarkPlugins={[remarkGfm]}>{cleanContent}</ReactMarkdown>
+                                                        return (
+                                                            <ReactMarkdown
+                                                                remarkPlugins={getCitationRemarkPlugins(msg.groundingSources)}
+                                                                components={CITATION_MARKDOWN_COMPONENTS}
+                                                            >
+                                                                {cleanContent}
+                                                            </ReactMarkdown>
+                                                        )
                                                     })()}
                                                 </div>
                                                 ) : null}

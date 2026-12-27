@@ -11,6 +11,7 @@ updates:
           - "*"
         exclude-patterns:
           - "maplibre-gl"
+          - "react-map-gl"
         update-types:
           - "minor"
           - "patch"

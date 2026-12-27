@@ -838,3 +838,40 @@ def test_attack_content_length_smuggling_and_chunked_stream_cutoff():
     start_msg = next(m for m in sent_messages if m["type"] == "http.response.start")
     assert start_msg["status"] == 413
     assert receive_calls == 3, f"Expected immediate cutoff on 3rd chunk (4097 bytes), read {receive_calls} chunks"
+
+
+def test_cloudinary_sign_rate_limit_key_hashes_uid_and_normalizes_case():
+    """Rate limit key must return uid:<24 hex>, normalize case/whitespace, and never expose raw 36-char UUID."""
+    import re
+    from types import SimpleNamespace
+
+    raw_uuid_lower = "12345678-1234-4123-8123-123456789abc"
+    raw_uuid_upper = f"  {raw_uuid_lower.upper()}  "
+
+    req_lower = SimpleNamespace(
+        state=SimpleNamespace(verified_user_id=raw_uuid_lower),
+        headers=SimpleNamespace(getlist=lambda _k: []),
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    req_upper = SimpleNamespace(
+        state=SimpleNamespace(verified_user_id=raw_uuid_upper),
+        headers=SimpleNamespace(getlist=lambda _k: []),
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    req_anon = SimpleNamespace(
+        state=SimpleNamespace(verified_user_id="   "),
+        headers=SimpleNamespace(getlist=lambda _k: ["198.51.100.10, 34.100.200.5"]),
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+
+    key_lower = cloudinary_router._cloudinary_sign_rate_limit_key(req_lower)
+    key_upper = cloudinary_router._cloudinary_sign_rate_limit_key(req_upper)
+    key_anon = cloudinary_router._cloudinary_sign_rate_limit_key(req_anon)
+
+    expected_digest = hashlib.sha256(raw_uuid_lower.encode("utf-8")).hexdigest()[:24]
+    assert re.fullmatch(r"uid:[0-9a-f]{24}", key_lower), f"Unexpected key format: {key_lower}"
+    assert key_lower == f"uid:{expected_digest}"
+    assert key_lower == key_upper
+    assert raw_uuid_lower not in key_lower
+    assert raw_uuid_lower.upper() not in key_upper
+    assert key_anon == "ip:34.100.200.5"

@@ -205,9 +205,9 @@ async def _safe_close_stream(stream_obj: Any) -> None:
             pass
 # 🛡️ 明確婉拒／否定加入動作正則（嚴格線性 O(N)，含 iOS 彎引號 ’、口語先不/不想/暫不/不加了/rather not/won't 與有界 0-24 字元間隔）
 _DECLINE_ACTION_RE = re.compile(
-    r"(?:(?:不用|不要|別|先不用|先不要|暫時不用|暫時不要|不需要|免了|不必|無需|先不|暫不|不想|不打算|不想要)[^\n，。！？,.!?]{0,24}(?:加入|加進|加到|排進|排入|排到|安排|新增|排行程|加了|排了)|"
+    r"(?:(?:不用|不要|(?<!特)(?<!個)(?<!分)(?<!區)(?<!類)(?<!級)(?<!告)(?<!道)(?<!離)(?<!差)(?<!性)(?<!辨)(?<!識)(?<!送)別(?!府|館|墅|莊|院|的|家|間|處|種|人|緻|致|名|稱)|先不用|先不要|暫時不用|暫時不要|不需要|免了|不必|無需|先不|暫不|不想|不打算|不想要)[^\n，。！？,.!?]{0,24}(?:加入|加進|加到|排進|排入|排到|安排|新增|排行程|加了|排了)|"
     r"(?:不加入|不加進|不加到|不排進|不排入|不排到|不加了|不排了)|"
-    r"\b(?:don['’]?t|do\s+not|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|no\s+need(?:\s+to)?|never|skip|rather\s+not|prefer\s+not\s+to|not\s+going\s+to)\b[^\n.,!?]{0,24}\b(?:add|insert|put|schedule|plan|include)\b)",
+    r"\b(?:don['’]?t|do\s+not|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|no\s+need(?:\s+to)?|never|skip|rather\s+not|prefer\s+not\s+to|not\s+going\s+to)\b[^\n.,!?]{0,24}\b(?:add(?:ing)?|insert(?:ing)?|put(?:ting)?|schedul(?:e|ing)|plan(?:ning)?|includ(?:e|ing))\b)",
     re.IGNORECASE,
 )
 
@@ -263,6 +263,73 @@ _FORCE_ADD_POSITIVE_ACTION_RE = re.compile(
     r"\bput\s+(?:it|this|that|them|both|all)\s+(?:in|into|on)\b)",
     re.IGNORECASE,
 )
+
+# 🛡️ 純婉拒子句切分與守衛正則（線性 O(N)，與刪改移動動詞徹底解耦，避免誤殺「不要加 A，改把 B 加入」或「刪除 C 再加 D」）
+_CLAUSE_SPLIT_DECLINE_RE = re.compile(
+    r"[，,。；;！？!?\n]|(?:\b(?:but|instead|however|and\s+then)\b)|(?:但|不過|而是|再把|改把|改為|改成|換成)",
+    re.IGNORECASE,
+)
+
+_CLAUSE_NEGATION_RE = re.compile(
+    r"(?:不用|不要|(?<!特)(?<!個)(?<!分)(?<!區)(?<!類)(?<!級)(?<!告)(?<!道)(?<!離)(?<!差)(?<!性)(?<!辨)(?<!識)(?<!送)別(?!府|館|墅|莊|院|的|家|間|處|種|人|緻|致|名|稱)|算了|先不用|先不要|不需要|免了|不必|無需|暫緩|我再想想|考慮一下|先不|暫不|不想|不打算|不想要|"
+    r"不加入|不加進|不加到|不排進|不排入|不排到|不加了|不排了|"
+    r"\b(?:don['’]?t|do\s+not|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|rather\s+not|prefer\s+not\s+to|not\s+going\s+to|"
+    r"no\s+need|never\s*mind|no\s+thanks?|skip|maybe\s+later|not\s+now)\b)",
+    re.IGNORECASE,
+)
+
+_SELF_DEFER_ADD_RE = re.compile(
+    r"(?:(?:我自己|我再自己|自己|稍後|晚點|待會|等一下|等會兒?|回頭|下次|改天|(?:我|我們)?之後再)[^\n，。！？,.!?]{0,16}(?:再)?(?:自己)?(?:加入|加進|加到|加|排進|排入|排到|排|新增|安排)|"
+    r"(?:再自己|自己)(?:加入|加進|加到|加|排進|排入|排到|排|新增|安排)|"
+    r"\b(?:i['’]?ll|i\s+(?:will|can|might|may|could)|let\s+me|can\s+i|could\s+i|may\s+i)\b[^\n.,!?]{0,24}\b(?:add|insert|put|schedule|include)\b[^\n.,!?]{0,24}\b(?:myself|later|on\s+my\s+own|afterward(?:s)?|manually|next\s+time)\b|"
+    r"\b(?:can|could|may)\s+i\s+(?:add|insert|put|schedule|include)\b|"
+    r"\b(?:add|insert|put|schedule|include)\b[^\n.,!?]{0,20}\b(?:myself|later|on\s+my\s+own|manually)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_decline_add_itinerary(message: Optional[str]) -> bool:
+    """判定訊息是否屬於『純粹婉拒加入行程』：先清洗零寬字元；若未命中 _DECLINE_ACTION_RE 回 False；
+    否則按子句切分，若任一子句存在非否定／非疑問／非自延後之明確正向加入意圖則回 False，全無則回 True。"""
+    if not message:
+        return False
+    from services.intent_router import _extract_clean_user_text
+    clean_msg = _extract_clean_user_text(message, max_len=500)
+    if not clean_msg or not _DECLINE_ACTION_RE.search(clean_msg):
+        return False
+    for raw_clause in _CLAUSE_SPLIT_DECLINE_RE.split(clean_msg):
+        clause = raw_clause.strip()
+        if not clause:
+            continue
+        if (
+            _FORCE_ADD_POSITIVE_ACTION_RE.search(clause)
+            and not _DECLINE_ACTION_RE.search(clause)
+            and not _CLAUSE_NEGATION_RE.search(clause)
+            and not _FORCE_ADD_QUESTION_RE.search(clause)
+            and not _SELF_DEFER_ADD_RE.search(clause)
+        ):
+            return False
+    return True
+
+
+def _strip_tool_declarations(tools: Any, excluded_names: frozenset[str]) -> Any:
+    """僅自 function_declarations 剝除 excluded_names；若整組清空則回傳 None（絕不回空 list）。"""
+    if not isinstance(tools, list):
+        return tools
+    if not tools:
+        return None
+    if not excluded_names:
+        return tools
+    filtered: List[Any] = []
+    for t in tools:
+        decls = getattr(t, "function_declarations", None)
+        if decls is None:
+            filtered.append(t)
+            continue
+        remaining = [d for d in decls if getattr(d, "name", None) not in excluded_names]
+        if remaining:
+            filtered.append(types.Tool(function_declarations=remaining))
+    return filtered or None
 
 
 def _tools_contain_declaration(tools: Any, decl_name: str) -> bool:
@@ -2226,8 +2293,12 @@ Please answer the user's question based on the live data above."""
         else:
             chat_tools = resolved_tools
 
+        if isinstance(chat_tools, list) and not chat_tools:
+            chat_tools = None
         if validated_image_data is None and sync_pre_skip_web_search:
             chat_tools = None
+        if chat_tools and _is_pure_decline_add_itinerary(raw_msg_text):
+            chat_tools = _strip_tool_declarations(chat_tools, frozenset({"add_itinerary_item"}))
 
         force_add_names = (
             ["add_itinerary_item"]
@@ -3529,11 +3600,14 @@ async def stream_chat_generator(
                             b_text = item.get("badge", {}).get("text", "Global Info")
                             grounding_text += f"[{item['citation_index']}] «{item.get('title')}»: {item.get('snippet')} (URL: {item.get('url')}) [{b_text}]\n"
 
-                    retain_place_card_tools = _should_retain_search_itinerary_tools(
-                        eval_message,
-                        executed_geo_results,
-                        succeeded_urls,
-                        decision_retain=meta_dict.get("needs_place_cards_or_itinerary_tools"),
+                    retain_place_card_tools = (
+                        not _is_pure_decline_add_itinerary(eval_message)
+                        and _should_retain_search_itinerary_tools(
+                            eval_message,
+                            executed_geo_results,
+                            succeeded_urls,
+                            decision_retain=meta_dict.get("needs_place_cards_or_itinerary_tools"),
+                        )
                     )
                     place_card_rule_en = (
                         "\n4. [Place Card Guidance]: When recommending concrete restaurants, cafes, attractions, or shops, you may call `add_itinerary_item` (either directly or via `items` array) with place_name, duration, category, lat, and lng so the UI displays interactive In-Card MiniMap previews. Feel free to provide natural language recommendations alongside any tool calls."
@@ -3566,11 +3640,14 @@ async def stream_chat_generator(
                             b_text = item.get("badge", {}).get("text", "國際情報")
                             grounding_text += f"[{item['citation_index']}] 《{item.get('title')}》: {item.get('snippet')} (網址: {item.get('url')}) [{b_text}]\n"
 
-                    retain_place_card_tools = _should_retain_search_itinerary_tools(
-                        eval_message,
-                        executed_geo_results,
-                        succeeded_urls,
-                        decision_retain=meta_dict.get("needs_place_cards_or_itinerary_tools"),
+                    retain_place_card_tools = (
+                        not _is_pure_decline_add_itinerary(eval_message)
+                        and _should_retain_search_itinerary_tools(
+                            eval_message,
+                            executed_geo_results,
+                            succeeded_urls,
+                            decision_retain=meta_dict.get("needs_place_cards_or_itinerary_tools"),
+                        )
                     )
                     place_card_rule_zh = (
                         "\n4. 【空間卡片建議】：當你向使用者推薦具體餐廳、拉麵店、咖啡廳、景點或店家時，可針對推薦的地點調用 add_itinerary_item 工具 (可直接調用或使用 items 陣列批次呼叫)，帶入店名 (place_name)、預估停留時間、類別與經緯度，以便前端顯示 In-Card MiniMap 預覽卡片，並提供親切詳盡的自然語言解說。"
@@ -3600,23 +3677,28 @@ async def stream_chat_generator(
 
             # 🟢 地理資料庫 (Photon / Overpass / OSM) POI 空間卡片注入閉環
             if executed_geo_results:
+                allow_geo_place_cards = not _is_pure_decline_add_itinerary(eval_message)
                 if is_en_stream:
                     geo_prompt = f"\n\n[Nearby Venues & Attractions Database Results (Anchor: {executed_geo_anchor})]\n"
                     for idx, p in enumerate(executed_geo_results[:5], 1):
                         geo_prompt += f"{idx}. [{p.get('name')}] Category: {p.get('category')} | Coords: lat={p.get('lat')}, lng={p.get('lng')} | Distance: {p.get('distance_m', 0)} m\n"
-                    geo_prompt += """
+                    if allow_geo_place_cards:
+                        geo_prompt += """
 [Place Card Guidance]:
 Live geographic coordinates have been verified above. When recommending nearby restaurants, cafes, attractions, or shops, you may invoke `add_itinerary_item` for recommended spots with accurate place_name, lat, lng, category, and distance to render interactive MiniMap preview cards alongside your natural language suggestions.
-[/Nearby Venues & Attractions Database Results]\n"""
+"""
+                    geo_prompt += "[/Nearby Venues & Attractions Database Results]\n"
                 else:
                     geo_prompt = f"\n\n[周邊實體設施與景點資料庫檢索結果 (地標錨點: {executed_geo_anchor})]\n"
                     for idx, p in enumerate(executed_geo_results[:5], 1):
                         geo_prompt += f"{idx}. 【{p.get('name')}】 類別: {p.get('category')} | 坐標: lat={p.get('lat')}, lng={p.get('lng')} | 距離: {p.get('distance_m', 0)} 公尺\n"
-                    geo_prompt += """
+                    if allow_geo_place_cards:
+                        geo_prompt += """
 【空間卡片建議】：
 系統已透過衛星與地理資料庫成功鎖定上述真實地點與精確坐標。
 當使用者在詢問、推薦或探索周邊設施（如拉麵、美食、景點、藥妝、咖啡廳等）時，請在提供貼心文字說明的同時，可針對推薦的地點調用 add_itinerary_item 工具 (可直接調用或使用 items 陣列批次呼叫)，填入 place_name、lat、lng、category 與距離，以便前端呈現包含 MiniMap 瓦片地圖與加入行程按鈕之空間預覽卡片。
-[/周邊實體設施與景點資料庫檢索結果]\n"""
+"""
+                    geo_prompt += "[/周邊實體設施與景點資料庫檢索結果]\n"
                 if contents and contents[-1].role == "user":
                     contents[-1].parts.append(genai.types.Part.from_text(text=geo_prompt))
                 else:
@@ -3850,6 +3932,15 @@ Live geographic coordinates have been verified above. When recommending nearby r
                                 genai.types.Tool(function_declarations=[ADD_ITINERARY_DECL, REMOVE_ITINERARY_DECL])
                             ]
                     else:
+                        safe_config.tools = None
+                        safe_config.tool_config = None
+
+                # 🛡️ 純婉拒守衛（覆蓋 SEARCH/ITINERARY/COMPOSITE/DIAGNOSIS 全意圖）：剝除 add_itinerary_item，清空時同步清 tool_config
+                if safe_config.tools and _is_pure_decline_add_itinerary(eval_message):
+                    safe_config.tools = _strip_tool_declarations(
+                        safe_config.tools, frozenset({"add_itinerary_item"})
+                    )
+                    if not safe_config.tools:
                         safe_config.tools = None
                         safe_config.tool_config = None
 
@@ -4160,19 +4251,22 @@ Live geographic coordinates have been verified above. When recommending nearby r
                         )
                     )
                     synth_name = "add_expense" if is_synth_expense else "add_itinerary_item"
-                    synth_payload = {
-                        "name": synth_name,
-                        "args": intercepted_json,
-                        **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
-                    }
-                    collected_function_calls.append({
-                        "functionCall": synth_payload,
-                        "function_call": synth_payload,
-                        **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
-                    })
-                    emitted_any_output = True
-                    _mark_first_output()
-                    yield f'event: tool\ndata: {json.dumps({"function_call": synth_payload})}\n\n'
+                    if synth_name == "add_itinerary_item" and _is_pure_decline_add_itinerary(eval_message):
+                        logger.info("🛡️ [Stream] Suppressed synthetic add_itinerary_item from intercepted_json on pure decline")
+                    else:
+                        synth_payload = {
+                            "name": synth_name,
+                            "args": intercepted_json,
+                            **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
+                        }
+                        collected_function_calls.append({
+                            "functionCall": synth_payload,
+                            "function_call": synth_payload,
+                            **({"thought_signature": collected_thought_signature, "thoughtSignature": collected_thought_signature} if collected_thought_signature else {})
+                        })
+                        emitted_any_output = True
+                        _mark_first_output()
+                        yield f'event: tool\ndata: {json.dumps({"function_call": synth_payload})}\n\n'
 
                 # 攔截 thought-only / 完全空白假性成功：觸發模型降級而非偽造成功回覆
                 if not full_text.strip() and not collected_function_calls:

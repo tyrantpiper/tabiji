@@ -2082,7 +2082,7 @@ def test_exploit_r5_adversarial_review_regressions():
             headers={"X-Gemini-API-Key": DUMMY_KEY, "Authorization": f"Bearer {_make_local_jwt(OWNER_UID)}"},
         )
     assert r_cat.status_code == 200
-    assert captured_chat_tools[-1] == []
+    assert captured_chat_tools[-1] is None
 
 
 

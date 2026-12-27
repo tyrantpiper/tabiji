@@ -3,8 +3,8 @@
 import React, { useState, useMemo } from "react"
 import { Sparkles, CheckCircle2, AlertCircle, XCircle, Plus, Loader2 } from "lucide-react"
 import ReactMarkdown from "react-markdown"
-import remarkGfm from "remark-gfm"
 import { Button } from "@/components/ui/button"
+import { getCitationRemarkPlugins, CITATION_MARKDOWN_COMPONENTS } from "@/lib/citation-markdown"
 import { cn } from "@/lib/utils"
 import { useLanguage } from "@/lib/LanguageContext"
 import { useTripContextSafe } from "@/lib/trip-context-core"
@@ -143,7 +143,10 @@ export default function DeepResearchCard({
                 {/* 2. Output Markdown Content */}
                 {isCompleted && data.outputText && (
                     <div className="prose prose-sm dark:prose-invert max-w-none text-neutral-800 dark:text-neutral-200 overflow-x-auto">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        <ReactMarkdown
+                            remarkPlugins={getCitationRemarkPlugins(data.sources)}
+                            components={CITATION_MARKDOWN_COMPONENTS}
+                        >
                             {data.outputText}
                         </ReactMarkdown>
                     </div>

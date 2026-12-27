@@ -86,8 +86,6 @@ def check_trip_membership(trip: dict, user_id: str, supabase: Optional[Client] =
     """Verifies whether user_id is trip creator/owner or in trip_members list."""
     if trip.get("created_by") in [user_id, "SYSTEM"] or trip.get("user_id") == user_id:
         return True
-    if trip.get("status") == "public":
-        return True
     members = trip.get("members") or []
     if isinstance(members, list) and user_id in members:
         return True

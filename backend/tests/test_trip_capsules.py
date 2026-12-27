@@ -324,3 +324,92 @@ def test_sample_trip_capsule_isolation():
     finally:
         app.dependency_overrides.clear()
 
+
+def test_public_trip_non_member_denied_and_system_sample_preserved():
+    """Public share status MUST NOT elevate non-members into capsule read/write/unlock; SYSTEM sample contract stays intact."""
+    from routers.capsules import check_trip_membership
+
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%d")
+    public_trip = {
+        "id": "trip-public-1",
+        "user_id": "alice",
+        "created_by": "alice",
+        "status": "public",
+        "members": ["bob"],
+        "start_date": "2026-10-10",
+        "end_date": tomorrow,
+        "is_capsule_unlocked": False,
+    }
+    system_sample_trip = {
+        "id": "trip-system-sample",
+        "created_by": "SYSTEM",
+        "status": "draft",
+        "content": {"is_sample": True},
+        "members": [],
+        "start_date": "2026-10-10",
+        "end_date": tomorrow,
+    }
+    non_system_status_trip = {
+        "id": "trip-status-system-only",
+        "created_by": "alice",
+        "status": "SYSTEM",
+        "members": [],
+    }
+
+    # Direct unit assertions on check_trip_membership
+    assert check_trip_membership(public_trip, "eve") is False
+    assert check_trip_membership(public_trip, "alice") is True
+    assert check_trip_membership(public_trip, "bob") is True
+    assert check_trip_membership(system_sample_trip, "any-new-user") is True
+    assert check_trip_membership(non_system_status_trip, "eve") is False
+
+    # Full HTTP enforcement: non-member Eve gets 403 on GET, POST, and POST /unlock for status="public"
+    mock_sb = create_mock_supabase(public_trip, [])
+    # Make trip_members table accurately return empty for non-member Eve
+    orig_table = mock_sb.table.side_effect
+
+    def _filtered_table(name: str):
+        tbl = orig_table(name)
+        if name == "trip_members":
+            filters = {}
+            sel = MagicMock()
+
+            def _eq(col, val):
+                filters[col] = val
+                return sel
+
+            sel.eq.side_effect = _eq
+            sel.execute.side_effect = lambda: MagicMock(
+                data=[{"user_id": uid} for uid in ("alice", "bob") if filters.get("user_id") in (None, uid)]
+            )
+            tbl.select.return_value = sel
+        return tbl
+
+    mock_sb.table.side_effect = _filtered_table
+
+    app.dependency_overrides[get_supabase] = lambda: mock_sb
+    app.dependency_overrides[get_verified_user] = lambda: "eve"
+    try:
+        assert client.get("/api/trips/trip-public-1/capsules").status_code == 403
+        assert client.post(
+            "/api/trips/trip-public-1/capsules",
+            json={"day_number": 1, "mood_emoji": "✨", "content": "Intruder note", "photo_url": None},
+        ).status_code == 403
+        assert client.post("/api/trips/trip-public-1/capsules/unlock").status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+    # SYSTEM sample trip still allows GET (200 isolated empty state) and rejects POST/unlock with 400
+    mock_sb_sys = create_mock_supabase(system_sample_trip, [])
+    app.dependency_overrides[get_supabase] = lambda: mock_sb_sys
+    app.dependency_overrides[get_verified_user] = lambda: "brand-new-user"
+    try:
+        assert client.get("/api/trips/trip-system-sample/capsules").status_code == 200
+        assert client.post(
+            "/api/trips/trip-system-sample/capsules",
+            json={"day_number": 1, "mood_emoji": "✨", "content": "Sample note", "photo_url": None},
+        ).status_code == 400
+        assert client.post("/api/trips/trip-system-sample/capsules/unlock").status_code == 400
+    finally:
+        app.dependency_overrides.clear()
+

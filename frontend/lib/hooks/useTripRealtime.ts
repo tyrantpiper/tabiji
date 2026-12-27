@@ -20,13 +20,25 @@ export const getClientSessionId = (): string => {
     return window.__tabijiClientSessionId
 }
 
+const MAX_QUEUE_PER_TRIP = 20
+const MAX_QUEUED_TRIPS = 32
+const QUEUE_TTL_MS = 30_000
+
+interface QueuedBroadcastItem {
+    event: string
+    payload: Record<string, unknown>
+    queuedAt: number
+}
+
 // 🛡️ 模組級單例頻道協調器 (保證連線建立期廣播不丟包、集中管理跨組件通道)
 class RealtimeChannelCoordinator {
     private static instance: RealtimeChannelCoordinator | null = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     private channelMap: Map<string, any> = new Map();
     private statusMap: Map<string, "DISCONNECTED" | "CONNECTING" | "SUBSCRIBED"> = new Map();
-    private queueMap: Map<string, Array<{ event: string; payload: Record<string, unknown> }>> = new Map();
+    private queueMap: Map<string, QueuedBroadcastItem[]> = new Map();
+    private epochMap: Map<string, number> = new Map();
+    private nextEpoch = 0;
 
     public static get(): RealtimeChannelCoordinator {
         if (!RealtimeChannelCoordinator.instance) {
@@ -35,56 +47,142 @@ class RealtimeChannelCoordinator {
         return RealtimeChannelCoordinator.instance;
     }
 
+    public resetForTesting() {
+        this.channelMap.clear();
+        this.statusMap.clear();
+        this.queueMap.clear();
+        this.epochMap.clear();
+        this.nextEpoch = 0;
+    }
+
+    public getStatsForTesting(tripId: string) {
+        return {
+            hasChannel: this.channelMap.has(tripId),
+            status: this.statusMap.get(tripId),
+            queueLength: this.queueMap.get(tripId)?.length ?? 0,
+            totalStatusEntries: this.statusMap.size,
+            totalQueueTrips: this.queueMap.size,
+            totalEpochEntries: this.epochMap.size,
+        };
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    public attach(tripId: string, channel: any) {
+    public attach(tripId: string, channel: any): number {
+        const epoch = ++this.nextEpoch;
         this.channelMap.set(tripId, channel);
         this.statusMap.set(tripId, "CONNECTING");
+        this.epochMap.set(tripId, epoch);
+        return epoch;
     }
 
-    public setSubscribed(tripId: string) {
-        this.statusMap.set(tripId, "SUBSCRIBED");
-        const queue = this.queueMap.get(tripId) || [];
+    public setSubscribed(tripId: string, expectedChannel?: unknown, expectedEpoch?: number): boolean {
         const channel = this.channelMap.get(tripId);
+        if (
+            !channel ||
+            (expectedChannel !== undefined && channel !== expectedChannel) ||
+            (expectedEpoch !== undefined && this.epochMap.get(tripId) !== expectedEpoch)
+        ) {
+            return false;
+        }
+        this.statusMap.set(tripId, "SUBSCRIBED");
+        const activeEpoch = this.epochMap.get(tripId);
+        const queue = this.queueMap.get(tripId);
+        this.queueMap.delete(tripId);
+        if (!queue || queue.length === 0) return true;
+        const now = Date.now();
         while (queue.length > 0) {
+            if (this.channelMap.get(tripId) !== channel || this.epochMap.get(tripId) !== activeEpoch) {
+                break;
+            }
             const item = queue.shift();
-            if (item && channel) {
-                channel.send({ type: "broadcast", event: item.event, payload: item.payload }).catch(() => {});
+            if (item && now - item.queuedAt <= QUEUE_TTL_MS) {
+                try {
+                    const res = channel.send({ type: "broadcast", event: item.event, payload: item.payload });
+                    if (res && typeof res.catch === "function") {
+                        res.catch(() => {});
+                    }
+                } catch {
+                    /* ignore synchronous send failure so remaining queued items still flush */
+                }
             }
         }
+        return true;
     }
 
-    public detach(tripId: string) {
+    public detach(tripId: string, expectedChannel?: unknown, expectedEpoch?: number): boolean {
+        if (
+            (expectedChannel !== undefined && this.channelMap.get(tripId) !== expectedChannel) ||
+            (expectedEpoch !== undefined && this.epochMap.get(tripId) !== expectedEpoch)
+        ) {
+            return false;
+        }
         this.channelMap.delete(tripId);
         this.statusMap.delete(tripId);
         this.queueMap.delete(tripId); // 🧹 清理殘留佇列避免跨生命週期幽靈重放
+        this.epochMap.delete(tripId);
+        return true;
+    }
+
+    public isChannelActive(tripId: string, channel: unknown): boolean {
+        return this.channelMap.get(tripId) === channel;
+    }
+
+    public isAttachmentActive(tripId: string, channel: unknown, epoch: number): boolean {
+        return this.channelMap.get(tripId) === channel && this.epochMap.get(tripId) === epoch;
     }
 
     public async broadcast(tripId: string, event: string, payload: Record<string, unknown>) {
         const channel = this.channelMap.get(tripId);
         const status = this.statusMap.get(tripId);
+        const epoch = this.epochMap.get(tripId);
 
         if (status === "SUBSCRIBED" && channel) {
             try {
                 const res = await channel.send({ type: "broadcast", event: "collab:event", payload: { ...payload, event } });
                 if (res === "ok") return;
             } catch { /* Fallback to queue */ }
+            if (this.channelMap.get(tripId) !== channel || this.epochMap.get(tripId) !== epoch) return;
         }
 
-        // 未就緒或連線暫斷時排入佇列
-        if (!this.queueMap.has(tripId)) {
-            this.queueMap.set(tripId, []);
-        }
-        this.queueMap.get(tripId)!.push({ event: "collab:event", payload: { ...payload, event } });
-
-        // 保底：若 Hook 尚未掛載該頻道，使用 Supabase 臨時頻道發送
-        if (!channel && typeof window !== "undefined") {
-            const supabase = getSupabaseClient();
-            if (supabase) {
-                const fallbackChannel = supabase.channel(`realtime-trip-${tripId}`);
-                fallbackChannel.send({ type: "broadcast", event: "collab:event", payload: { ...payload, event } }).catch(() => {});
+        // 未就緒或連線暫斷時排入有界 TTL 佇列（嚴禁建立未訂閱／未清理之匿名 fallbackChannel）
+        const now = Date.now();
+        let queue = this.queueMap.get(tripId);
+        if (queue) {
+            queue = queue.filter((item) => now - item.queuedAt <= QUEUE_TTL_MS);
+            this.queueMap.delete(tripId);
+            this.queueMap.set(tripId, queue);
+        } else {
+            if (this.queueMap.size >= MAX_QUEUED_TRIPS) {
+                // 先淘汰全部已逾 TTL 之過期行程佇列，避免過期殘留鍵擠掉活躍新行程
+                for (const [k, items] of this.queueMap.entries()) {
+                    if (!items.some((item) => now - item.queuedAt <= QUEUE_TTL_MS)) {
+                        this.queueMap.delete(k);
+                    }
+                }
             }
+            if (this.queueMap.size >= MAX_QUEUED_TRIPS) {
+                const oldestKey = this.queueMap.keys().next().value;
+                if (oldestKey !== undefined) {
+                    this.queueMap.delete(oldestKey);
+                }
+            }
+            queue = [];
+            this.queueMap.set(tripId, queue);
         }
+
+        while (queue.length >= MAX_QUEUE_PER_TRIP) {
+            queue.shift();
+        }
+        queue.push({ event: "collab:event", payload: { ...payload, event }, queuedAt: now });
     }
+}
+
+export function __resetRealtimeCoordinatorForTesting() {
+    RealtimeChannelCoordinator.get().resetForTesting();
+}
+
+export function __getRealtimeCoordinatorStatsForTesting(tripId: string) {
+    return RealtimeChannelCoordinator.get().getStatsForTesting(tripId);
 }
 
 function isPrivateRecord(entry: unknown): boolean {
@@ -389,13 +487,16 @@ export function useTripRealtime(tripId: string | null | undefined, _userId?: str
 
         const channelName = `realtime-trip-${tripId}`
         const channel = supabase.channel(channelName)
-        RealtimeChannelCoordinator.get().attach(tripId, channel)
+        const attachEpoch = RealtimeChannelCoordinator.get().attach(tripId, channel)
+        let isEffectActive = true
 
         // ⚡ Broadcast 記憶體協同事件 (True Opaque Realtime Signal；不再依賴會被匿名 RLS 靜默攔截的 postgres_changes)
         channel.on(
             "broadcast",
             { event: "collab:event" },
             (msg) => {
+                // 🛡️ 封鎖卸載後晚到回呼與 Supabase 同實例重用 (ABA) 殘留舊監聽器之重複觸發
+                if (!isEffectActive || !RealtimeChannelCoordinator.get().isAttachmentActive(tripId, channel, attachEpoch)) return
                 const payload = msg?.payload
                 if (!payload || typeof payload !== "object" || Array.isArray(payload)) return
                 // 🛡️ 關鍵加固：抑制自己發送的廣播，避免本地焦點與游標被覆蓋
@@ -488,14 +589,19 @@ export function useTripRealtime(tripId: string | null | undefined, _userId?: str
 
         channel.subscribe((status) => {
             if (status === "SUBSCRIBED") {
-                console.log(`🌐 [Realtime] Subscribed to trip collaboration: ${tripId}`)
-                RealtimeChannelCoordinator.get().setSubscribed(tripId)
+                if (RealtimeChannelCoordinator.get().setSubscribed(tripId, channel, attachEpoch)) {
+                    console.log(`🌐 [Realtime] Subscribed to trip collaboration: ${tripId}`)
+                }
             }
         })
 
         return () => {
-            RealtimeChannelCoordinator.get().detach(tripId)
-            supabase.removeChannel(channel)
+            isEffectActive = false
+            const coordinator = RealtimeChannelCoordinator.get()
+            coordinator.detach(tripId, channel, attachEpoch)
+            if (!coordinator.isChannelActive(tripId, channel)) {
+                supabase.removeChannel(channel)
+            }
         }
     }, [tripId, mutate, clientSessionId])
 }

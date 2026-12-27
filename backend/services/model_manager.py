@@ -1541,6 +1541,10 @@ def sanitize_config_for_model(
     if getattr(safe, "automatic_function_calling", None) is None:
         safe.automatic_function_calling = _default_afc_disabled()
 
+    # 🛡️ 統一正規化空工具陣列 tools=[] -> None，避免 Gemini / Gemma / 未知模型收到空 tools=[] 觸發 400
+    if hasattr(safe, "tools") and isinstance(safe.tools, list) and not safe.tools:
+        safe.tools = None
+
     if not caps:
         lower_name = (model_name or "").lower()
         tc = getattr(safe, "thinking_config", None)
@@ -1592,6 +1596,8 @@ def sanitize_config_for_model(
                     safe.thinking_config = None
         else:
             safe.thinking_config = None
+        if hasattr(safe, "tool_config") and safe.tool_config is not None and not getattr(safe, "tools", None):
+            safe.tool_config = None
         return safe
 
     # 1. 移除不支援的工具 (v26.4 精細化：區分一般工具與搜尋增強，Gemma 依呼叫端實際宣告名做單層扁平化轉換)
@@ -2426,6 +2432,9 @@ async def _execute_with_transient_retry(
             raise
 
 
+_TOOLS_UNSET: Any = object()
+
+
 async def call_with_fallback(
     api_key: str,
     history: List[Dict],
@@ -2434,7 +2443,7 @@ async def call_with_fallback(
     intent_type: str = "CHAT",
     routing_strategy: Optional[List[str]] = None,
     system_instruction: Optional[str] = None,
-    tools: Optional[List[Any]] = None,
+    tools: Optional[List[Any]] = _TOOLS_UNSET,
     explicit_grounding: bool = False,
     force_tool_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
@@ -2442,7 +2451,7 @@ async def call_with_fallback(
     client = get_cached_client(api_key)
     chat_history = enforce_strict_alternating_turns(build_chat_history(history))
     base_config = get_generation_config(intent_type)
-    if tools is not None:
+    if tools is not _TOOLS_UNSET:
         base_config.tools = copy.deepcopy(tools) if tools else None
     routing = build_effective_routing(intent_type, routing_strategy, api_key=api_key)
     require_json = intent_type in INTENTS_REQUIRING_JSON

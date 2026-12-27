@@ -149,7 +149,8 @@ def _cloudinary_sign_rate_limit_key(request: Request) -> str:
     """Per-user SlowAPI key_func isolated from X-Gemini-API-Key and spoofable IP headers."""
     uid = getattr(request.state, "verified_user_id", None)
     if isinstance(uid, str) and uid.strip():
-        return f"uid:{uid.strip().lower()}"
+        digest = hashlib.sha256(uid.strip().lower().encode("utf-8")).hexdigest()[:24]
+        return f"uid:{digest}"
     return f"ip:{_extract_trusted_client_ip(request)}"
 
 

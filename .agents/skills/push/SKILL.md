@@ -42,6 +42,15 @@ if ($LASTEXITCODE -ne 0) {
 # 0.5 神經縫隙微退化與手術後遺症守門 (Neural Seams Invariant Gate)
 python scripts/neural_seam_harness.py; if ($LASTEXITCODE -ne 0) { Write-Error "Neural Seam Invariants Failed"; exit 1 }
 
+# 0.7 GitHub CodeQL 開放告警清零門禁 (AD-311)
+if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Write-Error "🚨 [CodeQL Gate] 找不到 gh CLI，無法查詢 CodeQL 狀態！"; exit 1 }
+$global:LASTEXITCODE = 1
+$codeqlOutput = gh api "repos/tyrantpiper/tabiji/code-scanning/alerts?state=open" --jq "length"
+if (-not $? -or $global:LASTEXITCODE -ne 0) { Write-Error "🚨 [CodeQL Gate] 無法查詢 CodeQL 狀態（請檢查 gh auth）"; exit 1 }
+$codeqlText = ($codeqlOutput | Out-String).Trim()
+if ($codeqlText -notmatch '\A[0-9]+\z') { Write-Error "🚨 [CodeQL Gate] 無法解析 CodeQL 告警數量（回應: '$codeqlText'），禁止推送！"; exit 1 }
+if ($codeqlText -ne '0') { Write-Error "🚨 [CodeQL Gate] 偵測到 $codeqlText 筆未解 CodeQL 告警，禁止推送！"; exit 1 }
+
 # 1. 前端 TypeScript 靜態檢查 (0 錯誤)
 cd frontend; npx tsc --noEmit; if ($LASTEXITCODE -ne 0) { Write-Error "TypeScript Check Failed"; exit 1 }
 
