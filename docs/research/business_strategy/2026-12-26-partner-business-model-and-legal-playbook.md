@@ -97,7 +97,110 @@ flowchart LR
     P1 --> P2["Phase 2 (高客單主力)<br/>高雄風格旅宿 / 民宿 / 青旅<br/>房內 QR Code 四語散步地圖 (hotel_map)"]
 ```
 
-### 14 天驗收數據查詢方式（Cloudflare Analytics Engine）
-透過具 `Account Analytics Engine: Read` 權限之 Cloudflare API Token，針對資料集 `tabiji_partner_events`（`blob1=slug`, `blob2=event`, `blob3=lang`, `blob4=target`, `double1=1`）執行 SQL 聚合：
-- 統計各事件（`page_view`, `map_interaction`, `alley_step_click`, `nav_click`, `offer_open`, `rx_card_open`, `rx_card_save`, `taxi_open`, `order_open`, `claim_click`, `ig_click`, `share_click`）與四語分佈（`zh`/`en`/`ja`/`ko`）。
-- 搭配後端資料庫 `SELECT count(*) FROM itineraries WHERE created_by = 'PARTNER' AND content->>'partner_slug' = 'fumu'` 核對方案 B 真實轉化註冊人數。
+### 14 天驗收數據查詢方式（Cloudflare Analytics Engine ＋ Postgres 淨新增口徑）
+
+透過具 `Account Analytics Engine: Read` 權限之 Cloudflare API Token，針對資料集 `tabiji_partner_events`（`blob1=slug`, `blob2=event`, `blob3=lang`, `blob4=target`, `blob5=sid`, `double1=1`）執行 SQL 聚合：
+- 12 個與 `cloudflare/edge-shield/worker.js` 完全對齊之事件實名：`page_view`, `map_interact`, `alley_step`, `offer_open`, `rx_open`, `rx_save`, `taxi_open`, `order_open`, `nav_click`, `ig_click`, `share_click`, `claim_click`（四語 `zh`/`en`/`ja`/`ko`）。
+
+#### 1. Cloudflare Analytics Engine — 14 天去重 UV、互動率與事件分佈
+```sql
+-- 14 天內去重階段 UV 與互動率（以無 PII 之 blob5 = sid 去重；零 NULL 字面量，完全相容 Workers Analytics Engine SQL 並自動排除空 sid 舊流量）
+SELECT
+  blob1 AS slug,
+  COUNT(DISTINCT blob5) - MAX(IF(blob5 = '', 1, 0)) AS unique_uv,
+  COUNT(DISTINCT IF(blob2 = 'page_view' AND blob5 != '', blob5, '')) - MAX(IF(blob2 != 'page_view' OR blob5 = '', 1, 0)) AS page_view_uv,
+  COUNT(DISTINCT IF(blob2 != 'page_view' AND blob5 != '', blob5, '')) - MAX(IF(blob2 = 'page_view' OR blob5 = '', 1, 0)) AS interactive_uv,
+  IF(
+    (COUNT(DISTINCT blob5) - MAX(IF(blob5 = '', 1, 0))) = 0,
+    0,
+    ROUND(
+      (
+        COUNT(DISTINCT IF(blob2 != 'page_view' AND blob5 != '', blob5, ''))
+        - MAX(IF(blob2 = 'page_view' OR blob5 = '', 1, 0))
+      ) * 100.0
+      / IF(
+          (COUNT(DISTINCT blob5) - MAX(IF(blob5 = '', 1, 0))) = 0,
+          1,
+          (COUNT(DISTINCT blob5) - MAX(IF(blob5 = '', 1, 0)))
+        ),
+      2
+    )
+  ) AS interaction_rate_pct,
+  SUM(IF(blob2 = 'page_view', _sample_interval, 0)) AS raw_page_views,
+  SUM(IF(blob2 = 'claim_click', _sample_interval, 0)) AS claim_clicks
+FROM tabiji_partner_events
+WHERE blob1 = 'fumu'
+  AND timestamp >= NOW() - INTERVAL '14' DAY
+GROUP BY blob1;
+
+-- 14 天內各事件 × 四語明細分佈（對齊 worker.js 12 事件實名）
+SELECT
+  blob2 AS event,
+  blob3 AS lang,
+  SUM(_sample_interval) AS event_count,
+  COUNT(DISTINCT blob5) - MAX(IF(blob5 = '', 1, 0)) AS unique_sessions
+FROM tabiji_partner_events
+WHERE blob1 = 'fumu'
+  AND timestamp >= NOW() - INTERVAL '14' DAY
+GROUP BY blob2, blob3
+ORDER BY event_count DESC;
+```
+
+#### 2. Supabase Postgres — 14 天方案 B 淨新增拉新判別（排除 6 帳測試池＋雜湊排除＋`users.created_at` 30 分鐘窗與先驗自建行程守恆）
+```sql
+-- 統計 14 天內領取 /pt/fumu 之真實用戶，依 users.created_at 與先驗自建行程拆分為 3 個互斥守恆分桶
+WITH partner_claims AS (
+  SELECT
+    lower(trim(tm.user_id::text)) AS uid,
+    MIN(i.created_at) AS first_partner_claim_at,
+    u.created_at AS user_created_at,
+    EXISTS (
+      SELECT 1
+      FROM public.trip_members AS ptm
+      JOIN public.itineraries AS pi ON pi.id = ptm.itinerary_id
+      WHERE lower(trim(ptm.user_id::text)) = lower(trim(tm.user_id::text))
+        AND COALESCE(pi.created_by, '') NOT IN ('SYSTEM', 'PARTNER')
+        AND pi.created_at < MIN(i.created_at)
+    ) AS has_prior_self_trip
+  FROM public.itineraries AS i
+  JOIN public.trip_members AS tm ON tm.itinerary_id = i.id
+  LEFT JOIN public.users AS u ON lower(trim(u.id::text)) = lower(trim(tm.user_id::text))
+  WHERE i.created_by = 'PARTNER'
+    AND i.content->>'partner_slug' = 'fumu'
+    AND i.created_at >= NOW() - INTERVAL '14 days'
+    -- 排除 6 帳固定測試池 UUID（含 00001..00005 與合成 RYAN_TEST 00006）
+    AND lower(trim(tm.user_id::text)) NOT IN (
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000003',
+      '00000000-0000-0000-0000-000000000004',
+      '00000000-0000-0000-0000-000000000005',
+      '00000000-0000-4000-8000-000000000006'
+    )
+    -- 雜湊排除主帳號與實機 QA 測試帳（與 scripts/manage_test_accounts.py SHA-256 口徑一致，零明文 UUID）
+    AND encode(sha256(convert_to(lower(trim(tm.user_id::text)), 'UTF8')), 'hex') NOT IN (
+      '1b9110f155d92fc3cee7dba9833489dd1e29c5ee57b54fafb7d7ed6b5e100d2d',
+      'df53a6abe0fa38b52ecf55f21d794ac5d47e6d370af2c6ac7d6f6d3c829e0c29'
+    )
+  GROUP BY lower(trim(tm.user_id::text)), u.created_at
+)
+SELECT
+  COUNT(*) AS total_real_claimed_users,
+  COUNT(*) FILTER (
+    WHERE NOT has_prior_self_trip
+      AND user_created_at IS NOT NULL
+      AND (first_partner_claim_at - user_created_at) <= INTERVAL '30 minutes'
+  ) AS net_new_acquired_users,
+  COUNT(*) FILTER (
+    WHERE has_prior_self_trip
+      OR (
+        user_created_at IS NOT NULL
+        AND (first_partner_claim_at - user_created_at) > INTERVAL '30 minutes'
+      )
+  ) AS existing_users_claimed,
+  COUNT(*) FILTER (
+    WHERE NOT has_prior_self_trip
+      AND user_created_at IS NULL
+  ) AS orphan_unclassified
+FROM partner_claims;
+```

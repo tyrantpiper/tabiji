@@ -6,6 +6,7 @@ import {
   buildDirectCloudinaryOgUrl,
   getAllPartnerSlugs,
   getPartnerBySlug,
+  isPartnerIndexable,
 } from "@/lib/partners/registry"
 import type {
   PartnerConfig,
@@ -136,7 +137,7 @@ export async function generateMetadata({
   const customOgImageUrl = partner.ogImageUrl
     ? buildDirectCloudinaryOgUrl(partner.ogImageUrl)
     : null
-  const isIndexable = partner.status === "active" && partner.indexable
+  const isIndexable = isPartnerIndexable(partner)
 
   return {
     title,

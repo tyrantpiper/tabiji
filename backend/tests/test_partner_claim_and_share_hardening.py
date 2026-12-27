@@ -7,10 +7,13 @@ Security Sentinel & Functional Regression Tests for:
 """
 
 import asyncio
+import copy
 import json
+import logging
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -576,6 +579,168 @@ def test_claim_partner_linked_master_strips_private_secrets_and_cloudinary(monke
     res_fb = client2.post("/api/trips/claim-partner", json={"slug": "fumu"})
     assert res_fb.status_code == 200
     assert len(store_fallback["itinerary_items"]) == 5
+
+
+def test_claim_partner_dynamic_taipei_date_utc_rollover_multiday_and_logging(monkeypatch, caplog):
+    """Point 1 hardening: Asia/Taipei dynamic dates, UTC 16:30 day rollover, multi-day preservation,
+    already_claimed immutability, module constant immutability, and zero-PII structured backend logs.
+    """
+    template_snapshot = copy.deepcopy(partner_trips_router.PARTNER_TRIP_TEMPLATES)
+
+    # 1. UTC 16:30 -> Asia/Taipei (UTC+8) is 00:30 NEXT calendar day (2026-12-28)
+    monkeypatch.setattr(
+        partner_trips_router,
+        "_now_utc",
+        lambda: datetime(2026, 12, 27, 16, 30, 0, tzinfo=timezone.utc),
+    )
+
+    uid_rollover = "33333333-3333-4333-8333-333333333333"
+    store = _make_base_store()
+    store["users"].append({"id": uid_rollover, "name": "SecretNicknamePII", "avatar_url": None})
+    client, _ = _make_client(store, uid_rollover)
+
+    with caplog.at_level(logging.INFO, logger="ryan-travel-api"):
+        res_claim = client.post("/api/trips/claim-partner", json={"slug": "fumu", "lang": "en"})
+    assert res_claim.status_code == 200
+    body_claim = res_claim.json()
+    assert body_claim["status"] == "claimed"
+    assert len(store["itineraries"]) == 1
+    claimed_row = store["itineraries"][0]
+    assert claimed_row["start_date"] == "2026-12-28"
+    assert claimed_row["end_date"] == "2026-12-28"
+
+    # Verify structured zero-PII log for claimed outcome
+    claim_logs = [
+        json.loads(r.getMessage())
+        for r in caplog.records
+        if r.name == "ryan-travel-api" and '"partner_trip_claim"' in r.getMessage()
+    ]
+    assert len(claim_logs) == 1
+    assert claim_logs[0] == {
+        "event": "partner_trip_claim",
+        "partner_slug": "fumu",
+        "status": "claimed",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-28",
+        "lang": "en",
+    }
+    raw_log_text = "\n".join(r.getMessage() for r in caplog.records)
+    assert uid_rollover not in raw_log_text
+    assert "SecretNicknamePII" not in raw_log_text
+
+    # 2. already_claimed on a later date must NEVER overwrite the user's original claimed dates
+    monkeypatch.setattr(
+        partner_trips_router,
+        "_now_utc",
+        lambda: datetime(2027, 1, 10, 4, 0, 0, tzinfo=timezone.utc),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="ryan-travel-api"):
+        res_reclaim = client.post("/api/trips/claim-partner", json={"slug": "fumu", "lang": "ja"})
+    assert res_reclaim.status_code == 200
+    assert res_reclaim.json()["status"] == "already_claimed"
+    assert res_reclaim.json()["trip_id"] == body_claim["trip_id"]
+    assert store["itineraries"][0]["start_date"] == "2026-12-28"
+    assert store["itineraries"][0]["end_date"] == "2026-12-28"
+
+    reclaim_logs = [
+        json.loads(r.getMessage())
+        for r in caplog.records
+        if r.name == "ryan-travel-api" and '"partner_trip_claim"' in r.getMessage()
+    ]
+    assert len(reclaim_logs) == 1
+    assert reclaim_logs[0] == {
+        "event": "partner_trip_claim",
+        "partner_slug": "fumu",
+        "status": "already_claimed",
+        "start_date": "2026-12-28",
+        "end_date": "2026-12-28",
+        "lang": "ja",
+    }
+    assert uid_rollover not in "\n".join(r.getMessage() for r in caplog.records)
+
+    # 3. Linked master missing end_date with a Day 3 item preserves a full 3-day span (AD-297)
+    monkeypatch.setattr(
+        partner_trips_router,
+        "_now_utc",
+        lambda: datetime(2026, 12, 27, 16, 30, 0, tzinfo=timezone.utc),
+    )
+    uid_multiday = "44444444-4444-4444-8444-444444444444"
+    store_multi = _make_base_store()
+    store_multi["users"].append({"id": uid_multiday, "name": "MultiDayUser", "avatar_url": None})
+    master_id = "99999999-9999-4999-8999-999999999999"
+    store_multi["itineraries"].append(
+        {
+            "id": master_id,
+            "public_id": "pub_multi333",
+            "title": "高雄三日咖啡散步母版",
+            "creator_name": "Tabiji × 浮暮",
+            "created_by": USER_B,
+            "start_date": "2026-01-01",
+            "end_date": None,
+            "content": {"currency": "TWD", "daily_locations": {"1": {"name": "高雄"}}},
+        }
+    )
+    store_multi["itinerary_items"].extend(
+        [
+            {
+                "id": "md-1",
+                "itinerary_id": master_id,
+                "day_number": 1,
+                "sort_order": 0,
+                "time_slot": "19:30",
+                "place_name": "熱河一街",
+                "is_private": False,
+            },
+            {
+                "id": "md-3",
+                "itinerary_id": master_id,
+                "day_number": 3,
+                "sort_order": 1,
+                "time_slot": "20:15",
+                "place_name": "浮暮咖啡",
+                "is_private": False,
+            },
+        ]
+    )
+    monkeypatch.setenv("PARTNER_FUMU_LINKED_PUBLIC_ID", "pub_multi333")
+    client_multi, _ = _make_client(store_multi, uid_multiday)
+    res_multi = client_multi.post("/api/trips/claim-partner", json={"slug": "fumu"})
+    assert res_multi.status_code == 200
+    multi_claimed = next(t for t in store_multi["itineraries"] if t["id"] == res_multi.json()["trip_id"])
+    assert multi_claimed["start_date"] == "2026-12-28"
+    assert multi_claimed["end_date"] == "2026-12-30"
+
+    # 4. Explicit multi-day date span (even with only Day 1 items) & year-end rollover
+    monkeypatch.setattr(
+        partner_trips_router,
+        "_now_utc",
+        lambda: datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    start_span, end_span = partner_trips_router._compute_partner_claim_date_range(
+        {"start_date": "2026-05-01", "end_date": "2026-05-04", "content": {}},
+        [{"day_number": 1}],
+    )
+    assert start_span == "2026-12-30"
+    assert end_span == "2027-01-02"
+
+    # 5. Upper bound guard: >365-day item clamped to 365 days (AD-297)
+    monkeypatch.setattr(
+        partner_trips_router,
+        "_now_utc",
+        lambda: datetime(2026, 12, 27, 16, 30, 0, tzinfo=timezone.utc),
+    )
+    start_cap, end_cap = partner_trips_router._compute_partner_claim_date_range(
+        {"start_date": None, "end_date": None, "content": {}},
+        [{"day_number": 999}],
+    )
+    assert start_cap == "2026-12-28"
+    assert end_cap == "2027-12-27"
+
+    # 6. Module constant PARTNER_TRIP_TEMPLATES remains completely unmutated
+    assert partner_trips_router.PARTNER_TRIP_TEMPLATES == template_snapshot
+    assert partner_trips_router.PARTNER_TRIP_TEMPLATES["fumu"]["meta"]["start_date"] == "2026-12-25"
+    assert partner_trips_router.PARTNER_TRIP_TEMPLATES["fumu"]["meta"]["end_date"] == "2026-12-25"
 
 
 def test_claim_partner_rate_limit_per_user_and_cafe_wifi_benign_control():

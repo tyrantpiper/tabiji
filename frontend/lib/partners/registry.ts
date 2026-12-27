@@ -1,10 +1,13 @@
 import type { PartnerConfig } from "./types"
+import { getOptimizedImageUrl } from "@/lib/utils"
 
 export const DEFAULT_PARTNER_OG_IMAGE =
   "https://www.tabijiapp.com/images/tabiji-art-mask.png"
 
 const SLUG_REGEX = /^[a-z0-9-]{1,32}$/
 const PUBLIC_ID_REGEX = /^pub_[a-z0-9]{8}$/
+const STATIC_YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/
+const DEFAULT_PARTNER_LAST_MODIFIED = "2026-12-25"
 const CONTROL_OR_BACKSLASH_REGEX = /[\u0000-\u001f\u007f-\u009f\\]/
 const CLOUDINARY_UPLOAD_PATH_REGEX =
   /^\/([a-z0-9_-]{1,64})\/image\/upload\/(?:[a-zA-Z0-9_,.:-]+\/)?(v\d+\/[a-zA-Z0-9_./-]+\.(?:jpg|jpeg|png|webp|avif))$/i
@@ -92,9 +95,28 @@ function getSafeEnvLinkedPublicId(): string | undefined {
   return raw
 }
 
+/**
+ * Validate partner image URLs strictly as HTTPS-only before passing through
+ * getOptimizedImageUrl, preventing http: URLs from tripping CSP `img-src https:`.
+ */
+export function toSafePartnerImageUrl(
+  raw?: string | null,
+  width: 320 | 640 | 768 | 1024 | 1280 = 640
+): string | null {
+  const safeHref = toSafeExternalHref(raw)
+  if (!safeHref || !safeHref.startsWith("https://")) {
+    return null
+  }
+  const optimized = getOptimizedImageUrl(safeHref, width)
+  if (!optimized || !optimized.startsWith("https://")) {
+    return null
+  }
+  return optimized
+}
+
 function getSafeEnvCloudinaryAsset(raw?: string): string | undefined {
   const safe = toSafeExternalHref(raw)
-  return safe ?? undefined
+  return safe && safe.startsWith("https://") ? safe : undefined
 }
 
 export const PARTNER_PAGES: Record<string, PartnerConfig> = {
@@ -400,6 +422,68 @@ export function getPartnerBySlug(slug: string): PartnerConfig | null {
     return null
   }
   return PARTNER_PAGES[normalized]
+}
+
+function isValidStaticYmd(value: unknown): value is string {
+  if (typeof value !== "string" || !STATIC_YMD_REGEX.test(value)) {
+    return false
+  }
+  const [yearStr, monthStr, dayStr] = value.split("-")
+  const year = Number(yearStr)
+  const month = Number(monthStr)
+  const day = Number(dayStr)
+  if (year < 2020 || year > 2100 || month < 1 || month > 12 || day < 1) {
+    return false
+  }
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const daysInMonth = [
+    31,
+    isLeap ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ]
+  return day <= daysInMonth[month - 1]
+}
+
+export function isPartnerIndexable(
+  partner: PartnerConfig | null | undefined
+): boolean {
+  return Boolean(
+    partner &&
+      partner.status === "active" &&
+      partner.indexable === true
+  )
+}
+
+export function getIndexablePartners(
+  registry: Record<string, PartnerConfig> = PARTNER_PAGES
+): PartnerConfig[] {
+  const results: PartnerConfig[] = []
+  for (const key of Object.keys(registry)) {
+    if (!Object.prototype.hasOwnProperty.call(registry, key)) continue
+    if (key in Object.prototype) continue
+    const partner = registry[key]
+    if (!partner || typeof partner !== "object") continue
+    if (partner.slug !== key || !SLUG_REGEX.test(partner.slug)) continue
+    if (!isPartnerIndexable(partner)) continue
+    const safeLastModified = isValidStaticYmd(partner.lastModified)
+      ? partner.lastModified
+      : DEFAULT_PARTNER_LAST_MODIFIED
+    results.push(
+      safeLastModified === partner.lastModified
+        ? partner
+        : { ...partner, lastModified: safeLastModified }
+    )
+  }
+  return results
 }
 
 export function isPartnerClaimable(

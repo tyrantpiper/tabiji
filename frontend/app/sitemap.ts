@@ -1,7 +1,17 @@
 import type { MetadataRoute } from "next";
+import { getIndexablePartners } from "@/lib/partners/registry";
 
 // Static deterministic metadata only (compatible with Next.js 16 cacheComponents / PPR).
 export default function sitemap(): MetadataRoute.Sitemap {
+    const partnerEntries: MetadataRoute.Sitemap = getIndexablePartners().map(
+        (partner) => ({
+            url: `https://www.tabijiapp.com/pt/${partner.slug}`,
+            lastModified: partner.lastModified,
+            changeFrequency: "weekly",
+            priority: 0.7,
+        })
+    );
+
     return [
         {
             url: "https://www.tabijiapp.com/",
@@ -15,11 +25,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
             changeFrequency: "weekly",
             priority: 0.8,
         },
-        {
-            url: "https://www.tabijiapp.com/pt/fumu",
-            lastModified: "2026-12-25",
-            changeFrequency: "weekly",
-            priority: 0.7,
-        },
+        ...partnerEntries,
     ];
 }

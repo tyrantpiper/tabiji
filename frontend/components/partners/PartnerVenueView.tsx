@@ -5,7 +5,11 @@ import Link from "next/link"
 import { usePartnerLanguage } from "@/lib/partners/PartnerLanguageContext"
 import { savePendingPartnerClaim } from "@/lib/partners/claim-handoff"
 import { copyTextSafely } from "@/lib/partners/clipboard"
-import { isPartnerClaimable, toSafeExternalHref } from "@/lib/partners/registry"
+import {
+  isPartnerClaimable,
+  toSafeExternalHref,
+  toSafePartnerImageUrl,
+} from "@/lib/partners/registry"
 import { trackPartnerEvent } from "@/lib/partners/telemetry"
 import { formatTaipeiShortTime } from "@/lib/partners/time"
 import {
@@ -17,7 +21,6 @@ import {
   type RouteGeoJsonPayload,
 } from "@/lib/partners/types"
 import { partnerTranslations } from "@/lib/i18n/partner"
-import { getOptimizedImageUrl } from "@/lib/utils"
 import {
   PartnerSpatialMap,
   type PartnerMapFocusTarget,
@@ -77,6 +80,7 @@ export function PartnerVenueView({
   const [taxiOpen, setTaxiOpen] = useState(false)
   const [activeOrderItem, setActiveOrderItem] =
     useState<PartnerMenuItem | null>(null)
+  const [failedImageUrls, setFailedImageUrls] = useState<string[]>([])
   const [shareFeedback, setShareFeedback] = useState(false)
   const mapSectionRef = useRef<HTMLElement | null>(null)
   const shareTimerRef = useRef<number | null>(null)
@@ -212,6 +216,12 @@ export function PartnerVenueView({
     [language, partner.slug]
   )
 
+  const handleImageError = useCallback((safeUrl: string) => {
+    setFailedImageUrls((prev) =>
+      prev.includes(safeUrl) ? prev : [...prev, safeUrl]
+    )
+  }, [])
+
   const handleShare = useCallback(async () => {
     trackPartnerEvent(partner.slug, "share_click", language, "dock_share")
     const shareUrl = `https://www.tabijiapp.com/pt/${partner.slug}${
@@ -270,9 +280,10 @@ export function PartnerVenueView({
 
   const safeGoogleMapsHref = toSafeExternalHref(partner.googleMapsUrl)
   const safeIgHref = toSafeExternalHref(partner.instagramUrl)
-  const safeHeroImageUrl = partner.heroImageUrl
-    ? getOptimizedImageUrl(partner.heroImageUrl, 1024)
-    : ""
+  const safeHeroImageUrl = toSafePartnerImageUrl(partner.heroImageUrl, 1024)
+  const showHeroImage = Boolean(
+    safeHeroImageUrl && !failedImageUrls.includes(safeHeroImageUrl)
+  )
   const claimable = isPartnerClaimable(partner)
   const claimHref =
     language === "zh"
@@ -411,12 +422,15 @@ export function PartnerVenueView({
       <main className="max-w-2xl mx-auto px-5 pt-8 space-y-10">
         {/* Layer 1: Washi Editorial Hero + 3-Row Hairline Info Table */}
         <section className="space-y-6">
-          {safeHeroImageUrl && (
+          {showHeroImage && safeHeroImageUrl && (
             <div className="border border-[#1C1B18]/15 bg-[#EFECE2] overflow-hidden">
-              {/* eslint-disable-next-line @next/next/no-img-element -- Uses getOptimizedImageUrl edge proxy */}
+              {/* eslint-disable-next-line @next/next/no-img-element -- Uses toSafePartnerImageUrl edge proxy */}
               <img
                 src={safeHeroImageUrl}
                 alt={venueName}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => handleImageError(safeHeroImageUrl)}
                 className="w-full h-52 sm:h-64 object-cover block"
               />
             </div>
@@ -536,30 +550,56 @@ export function PartnerVenueView({
                   ja: step.titleJa,
                   ko: step.titleKo,
                 })
+                const safeStepImageUrl = toSafePartnerImageUrl(
+                  step.imageUrl,
+                  640
+                )
+                const showStepImage = Boolean(
+                  safeStepImageUrl &&
+                    !failedImageUrls.includes(safeStepImageUrl)
+                )
                 return (
                   <button
                     key={step.stepNumber}
                     type="button"
                     onClick={() => handleSelectStep(step.stepNumber)}
-                    className={`w-full py-3.5 px-2 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                    className={`w-full py-3.5 px-2 text-left block transition-colors cursor-pointer ${
                       isSelected ? "bg-[#EFECE2]/80" : "hover:bg-[#EFECE2]/45"
                     }`}
                   >
-                    <div className="flex items-baseline gap-3.5 min-w-0">
-                      <span
-                        className={`font-mono text-xs tabular-nums shrink-0 ${
-                          isSelected
-                            ? "text-[#0B3026] font-semibold"
-                            : "text-[#625E56]"
-                        }`}
-                      >
-                        {String(step.stepNumber).padStart(2, "0")}
+                    <span className="flex items-center justify-between gap-3">
+                      <span className="flex items-baseline gap-3.5 min-w-0">
+                        <span
+                          className={`font-mono text-xs tabular-nums shrink-0 ${
+                            isSelected
+                              ? "text-[#0B3026] font-semibold"
+                              : "text-[#625E56]"
+                          }`}
+                        >
+                          {String(step.stepNumber).padStart(2, "0")}
+                        </span>
+                        <span className="text-sm font-medium text-[#1C1B18] leading-snug">
+                          {stepTitle}
+                        </span>
                       </span>
-                      <span className="text-sm font-medium text-[#1C1B18] leading-snug">
-                        {stepTitle}
+                      <ChevronRight className="w-4 h-4 text-[#625E56] shrink-0" />
+                    </span>
+                    {showStepImage && safeStepImageUrl && (
+                      <span className="mt-2.5 pl-7 block">
+                        <span className="block aspect-[16/10] w-full overflow-hidden border border-[#1C1B18]/14 bg-[#EFECE2]">
+                          {/* eslint-disable-next-line @next/next/no-img-element -- Uses toSafePartnerImageUrl edge proxy */}
+                          <img
+                            src={safeStepImageUrl}
+                            alt={stepTitle}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() => handleImageError(safeStepImageUrl)}
+                            className="w-full h-full object-cover block"
+                          />
+                        </span>
                       </span>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-[#625E56] shrink-0" />
+                    )}
                   </button>
                 )
               })}
@@ -635,6 +675,7 @@ export function PartnerVenueView({
                       ko: item.noteKo,
                     })
                   : ""
+              const priceLabel = item.priceLabel?.trim() || ""
               return (
                 <button
                   key={item.id}
@@ -650,7 +691,14 @@ export function PartnerVenueView({
                       <div className="text-xs text-[#625E56]">{itemNote}</div>
                     )}
                   </div>
-                  <ChevronRight className="w-4 h-4 text-[#625E56] shrink-0" />
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {priceLabel && (
+                      <span className="font-mono text-xs tabular-nums text-[#625E56] shrink-0">
+                        {priceLabel}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 text-[#625E56] shrink-0" />
+                  </div>
                 </button>
               )
             })}

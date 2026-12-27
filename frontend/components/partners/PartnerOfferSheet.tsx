@@ -68,6 +68,12 @@ export function PartnerOfferSheet({
     ja: partner.offer.detailJa,
     ko: partner.offer.detailKo,
   })
+  const offerHint = pickPartnerText(language, {
+    zh: partner.offer.hintZh,
+    en: partner.offer.hintEn,
+    ja: partner.offer.hintJa,
+    ko: partner.offer.hintKo,
+  }).trim()
   const ruleLine =
     (language === "en"
       ? partner.offer.rulesEn[0]
@@ -158,9 +164,12 @@ export function PartnerOfferSheet({
         {/* Main body + bottom stub */}
         <div className="rounded-b-xs bg-[#FAF8F2] border-b border-x border-[#1C1B18] overflow-hidden">
           <div className="px-6 py-7 space-y-4">
-            {partner.offer.isPreviewNeutral && (
-              <span className="inline-block border border-[#0B3026] px-2 py-0.5 text-[10px] font-medium tracking-[0.18em] uppercase text-[#0B3026] rounded-none">
-                PREVIEW
+            {partner.offer.isPreviewNeutral && offerHint && (
+              <span
+                data-testid="offer-preview-hint"
+                className="inline-block border border-[#0B3026] px-2 py-0.5 text-[11px] font-medium tracking-[0.04em] text-[#0B3026] rounded-none"
+              >
+                {offerHint}
               </span>
             )}
 

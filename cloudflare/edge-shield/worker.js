@@ -36,9 +36,10 @@ const PT_ALLOWED_EVENTS = new Set([
 
 const PT_ALLOWED_LANGS = new Set(['zh', 'en', 'ja', 'ko']);
 
-const PT_ALLOWED_KEYS = new Set(['slug', 'event', 'lang', 'target']);
+const PT_ALLOWED_KEYS = new Set(['slug', 'event', 'lang', 'target', 'sid']);
 const PT_SLUG_REGEX = /^[a-z0-9-]{1,32}$/;
 const PT_TARGET_REGEX = /^[a-zA-Z0-9_-]{0,32}$/;
+const PT_SID_REGEX = /^[a-f0-9]{8,32}$/;
 const PT_PROTOTYPE_KEYS = new Set(['constructor', 'prototype', '__proto__', 'tostring', 'valueof', 'hasownproperty']);
 const PT_MAX_BODY_BYTES = 1024;
 
@@ -487,9 +488,21 @@ export default {
         target = rawTarget;
       }
 
+      const rawSid = parsed.sid;
+      let sid = '';
+      if (rawSid !== undefined && rawSid !== null && rawSid !== '') {
+        if (typeof rawSid !== 'string' || !PT_SID_REGEX.test(rawSid)) {
+          return new Response(JSON.stringify({ error: 'INVALID_SID' }), {
+            status: 400,
+            headers: { ...ptCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+        sid = rawSid;
+      }
+
       try {
         env?.PARTNER_ANALYTICS?.writeDataPoint?.({
-          blobs: [slug, event, lang, target],
+          blobs: [slug, event, lang, target, sid],
           doubles: [1],
           indexes: [slug],
         });

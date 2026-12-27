@@ -17,8 +17,10 @@ Key Invariants (PT-SEC-01 .. PT-SEC-06):
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
@@ -35,12 +37,14 @@ from routers.trips import (
     _strip_private_lines,
     resolve_trip_currency,
 )
+from services.temporal_service import safe_get_zoneinfo
 from utils.concurrency import trip_lock
 from utils.deps import get_supabase, get_verified_user
-from utils.helpers import ensure_user_exists, generate_public_id
+from utils.helpers import calculate_trip_days, ensure_user_exists, generate_public_id
 from utils.idempotency import get_idempotent_response, store_idempotent_response
 from utils.limiter import get_public_ip_rate_limit_key, limiter
 
+logger = logging.getLogger("ryan-travel-api")
 router = APIRouter(prefix="/api/trips", tags=["partner-trips"])
 
 _PARTNER_SLUG_RE = re.compile(r"^[a-z0-9-]{1,32}$")
@@ -658,8 +662,8 @@ def _resolve_partner_template_sync(
 
         resolved_meta: Dict[str, Any] = {
             "title": (clean_title or "").strip() or fallback_meta["title"],
-            "start_date": master_trip.get("start_date") or fallback_meta["start_date"],
-            "end_date": master_trip.get("end_date") or fallback_meta["end_date"],
+            "start_date": master_trip.get("start_date"),
+            "end_date": master_trip.get("end_date"),
             "status": "active",
             "creator_name": (clean_creator or "").strip() or fallback_meta["creator_name"],
             "created_by": "PARTNER",
@@ -677,6 +681,56 @@ def _resolve_partner_template_sync(
     except Exception as exc:
         print(f"⚠️ [Partner Trip] Linked master fetch fallback ({type(exc).__name__})")
         return fallback_meta, fallback_items
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _compute_partner_claim_date_range(
+    trip_meta: Dict[str, Any],
+    items_template: List[Dict[str, Any]],
+) -> tuple[str, str]:
+    """Compute Asia/Taipei claim start_date..end_date preserving multi-day template spans (AD-297)."""
+    taipei_tz = safe_get_zoneinfo("Asia/Taipei", fallback="Asia/Taipei")
+    start_date = _now_utc().astimezone(taipei_tz).date()
+    max_day = max(
+        (
+            it["day_number"]
+            for it in items_template
+            if isinstance(it, dict)
+            and isinstance(it.get("day_number"), int)
+            and not isinstance(it.get("day_number"), bool)
+            and it["day_number"] > 0
+        ),
+        default=0,
+    )
+    span_days = calculate_trip_days(trip_meta, max_item_day=max_day)
+    end_date = start_date + timedelta(days=span_days - 1)
+    return start_date.isoformat(), end_date.isoformat()
+
+
+def _log_partner_claim_outcome(
+    *,
+    partner_slug: str,
+    status: str,
+    start_date: Optional[str],
+    end_date: Optional[str],
+    lang: Optional[str],
+) -> None:
+    """Emit zero-PII structured backend telemetry log for partner trip claim verification."""
+    try:
+        payload = {
+            "event": "partner_trip_claim",
+            "partner_slug": partner_slug,
+            "status": status,
+            "start_date": str(start_date) if start_date is not None else None,
+            "end_date": str(end_date) if end_date is not None else None,
+            "lang": lang or "zh",
+        }
+        logger.info(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    except Exception:
+        pass
 
 
 def _find_user_partner_trips_sync(
@@ -710,7 +764,7 @@ def _find_user_partner_trips_sync(
         chunk = member_trip_ids[idx : idx + _PARTNER_DEDUP_CHUNK_SIZE]
         partner_res = (
             supabase.table("itineraries")
-            .select("id, title, created_by, created_at, content")
+            .select("id, title, start_date, end_date, created_by, created_at, content")
             .in_("id", chunk)
             .eq("created_by", "PARTNER")
             .order("created_at")
@@ -783,6 +837,13 @@ async def claim_partner_trip(
                 existing = _find_user_partner_trips_sync(supabase, user_id, slug)
                 if existing:
                     oldest = existing[0]
+                    _log_partner_claim_outcome(
+                        partner_slug=slug,
+                        status="already_claimed",
+                        start_date=oldest.get("start_date"),
+                        end_date=oldest.get("end_date"),
+                        lang=body.lang,
+                    )
                     return {
                         "status": "already_claimed",
                         "trip_id": oldest["id"],
@@ -793,7 +854,12 @@ async def claim_partner_trip(
                 trip_meta, items_template = _resolve_partner_template_sync(
                     supabase, slug, template, lang=body.lang
                 )
+                claim_start_date, claim_end_date = _compute_partner_claim_date_range(
+                    trip_meta, items_template
+                )
                 trip_payload = copy.deepcopy(trip_meta)
+                trip_payload["start_date"] = claim_start_date
+                trip_payload["end_date"] = claim_end_date
                 trip_payload["created_by"] = "PARTNER"
                 trip_payload["share_code"] = None
                 trip_payload["status"] = "active"
@@ -842,6 +908,13 @@ async def claim_partner_trip(
                     oldest = post_existing[0]
                     if oldest["id"] != new_trip_id:
                         _rollback_created_trip(supabase, new_trip_id)
+                        _log_partner_claim_outcome(
+                            partner_slug=slug,
+                            status="already_claimed",
+                            start_date=oldest.get("start_date"),
+                            end_date=oldest.get("end_date"),
+                            lang=body.lang,
+                        )
                         return {
                             "status": "already_claimed",
                             "trip_id": oldest["id"],
@@ -849,6 +922,13 @@ async def claim_partner_trip(
                             "title": oldest.get("title") or default_title,
                         }
 
+                _log_partner_claim_outcome(
+                    partner_slug=slug,
+                    status="claimed",
+                    start_date=claim_start_date,
+                    end_date=claim_end_date,
+                    lang=body.lang,
+                )
                 return {
                     "status": "claimed",
                     "trip_id": new_trip_id,

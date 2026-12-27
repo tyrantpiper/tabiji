@@ -180,6 +180,7 @@ import { TripProvider } from '@/lib/trip-context'
 import { useTripStore } from '@/lib/stores/tripStore'
 import { partnerTripsApi, sampleTripApi } from '@/lib/api'
 import {
+  getPartnerClaimDisplayMeta,
   isValidPartnerSlug,
   readPendingPartnerClaim,
   PARTNER_CLAIM_STORAGE_KEY,
@@ -187,9 +188,20 @@ import {
 import {
   buildDirectCloudinaryOgUrl,
   DEFAULT_PARTNER_OG_IMAGE,
+  getIndexablePartners,
   getPartnerBySlug,
+  isPartnerIndexable,
+  PARTNER_PAGES,
   toSafeExternalHref,
+  toSafePartnerImageUrl,
 } from '@/lib/partners/registry'
+import {
+  __resetPartnerTelemetryForTesting,
+  getPartnerSessionId,
+  PARTNER_TELEMETRY_SID_KEY,
+  trackPartnerEvent,
+} from '@/lib/partners/telemetry'
+import sitemap from '@/app/sitemap'
 import { LandingPage } from '@/components/views/landing-page'
 import PartnerRootPage from '@/app/pt/page'
 import { PartnerVenueView } from '@/components/partners/PartnerVenueView'
@@ -292,6 +304,7 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
 
   beforeEach(() => {
     vi.clearAllMocks()
+    __resetPartnerTelemetryForTesting()
     setMockPathname('/')
     setMockSearchParams('')
     resetCapturedMapProps()
@@ -762,6 +775,26 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
 
       expect(isValidPartnerSlug('fumu')).toBe(true)
       expect(getPartnerBySlug('fumu')?.slug).toBe('fumu')
+    })
+
+    it('getPartnerClaimDisplayMeta returns natural offline-map copy with zero quota jargon (zh & en)', () => {
+      const zhMeta = getPartnerClaimDisplayMeta('fumu', 'zh')
+      const enMeta = getPartnerClaimDisplayMeta('fumu', 'en')
+      expect(zhMeta).not.toBeNull()
+      expect(enMeta).not.toBeNull()
+
+      expect(zhMeta!.bannerText).toBe(
+        '即將為你免費收錄《浮暮咖啡・高醫深夜散步地圖》，輸入暱稱即可開啟離線地圖'
+      )
+      expect(enMeta!.bannerText).toBe(
+        'Ready to save "Fumu Coffee · Kaohsiung Night Walk" for free. Enter a nickname to open the offline map.'
+      )
+
+      for (const text of [zhMeta!.bannerText, enMeta!.bannerText, zhMeta!.badgeText, enMeta!.badgeText]) {
+        expect(text).not.toContain('不佔行程上限')
+        expect(text).not.toContain('3-trip limit')
+      }
+      expect(getPartnerClaimDisplayMeta('unknown', 'zh')).toBeNull()
     })
 
     it('readPendingPartnerClaim rejects expired, future-dated, and malformed JSON while retaining valid claims', () => {
@@ -1540,6 +1573,317 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
       expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' })
     })
 
+    it('PartnerVenueView renders https step/hero images safely, blocks http/javascript, hides onError cleanly, renders 0 placeholder when absent, and displays priceLabel conditionally', () => {
+      const fumu = getPartnerBySlug('fumu')!
+
+      // 1. toSafePartnerImageUrl enforces HTTPS-only and transforms Cloudinary URLs
+      expect(
+        toSafePartnerImageUrl('https://res.cloudinary.com/demo/image/upload/v123/step1.jpg', 640)
+      ).toMatch(/^https:\/\//)
+      expect(
+        toSafePartnerImageUrl('https://res.cloudinary.com/demo/image/upload/v123/step1.jpg', 640)
+      ).toContain('/w_640/v123/step1.jpg')
+      for (const badImg of [
+        'http://res.cloudinary.com/demo/image/upload/v123/step1.jpg',
+        'HTTP://example.com/step1.jpg',
+        'javascript:alert(1)',
+        'data:image/png;base64,AAAA',
+        'https://user:pass@res.cloudinary.com/demo/image/upload/v1/a.jpg',
+        '',
+        null,
+        undefined,
+      ]) {
+        expect(toSafePartnerImageUrl(badImg, 640)).toBeNull()
+      }
+
+      // 2. Default fumu without imageUrl or priceLabel renders zero <img>, zero aspect-[16/10] placeholder
+      const { container: emptyContainer, unmount: unmountEmpty } = render(
+        <PartnerLanguageProvider>
+          <PartnerVenueView partner={fumu} />
+        </PartnerLanguageProvider>
+      )
+      expect(emptyContainer.querySelectorAll('img')).toHaveLength(0)
+      expect(emptyContainer.innerHTML).not.toContain('aspect-[16/10]')
+      unmountEmpty()
+
+      // 3. Configured https step photo, blocked http/javascript step photos, and conditional priceLabel
+      const partnerWithMedia = {
+        ...fumu,
+        heroImageUrl: 'http://insecure.example.com/hero.jpg',
+        alleySteps: [
+          {
+            ...fumu.alleySteps[0],
+            imageUrl: 'https://res.cloudinary.com/demo/image/upload/v100/lane205-step1.jpg',
+          },
+          {
+            ...fumu.alleySteps[1],
+            imageUrl: 'http://res.cloudinary.com/demo/image/upload/v100/lane205-step2.jpg',
+          },
+          {
+            ...fumu.alleySteps[2],
+            imageUrl: 'javascript:alert(1)',
+          },
+        ],
+        menuHighlights: [
+          { ...fumu.menuHighlights[0], priceLabel: ' NT$160 ' },
+          { ...fumu.menuHighlights[1], priceLabel: '   ' },
+          { ...fumu.menuHighlights[2], priceLabel: undefined },
+        ],
+      }
+
+      const { container, rerender } = render(
+        <PartnerLanguageProvider>
+          <PartnerVenueView partner={partnerWithMedia} />
+        </PartnerLanguageProvider>
+      )
+
+      // Only the single HTTPS alley step photo is rendered (http hero/step2 & javascript step3 are blocked)
+      const imgs = container.querySelectorAll('img')
+      expect(imgs).toHaveLength(1)
+      const stepImg = imgs[0] as HTMLImageElement
+      expect(stepImg.getAttribute('src')).toMatch(/^https:\/\//)
+      expect(stepImg.getAttribute('src')).toContain('/w_640/v100/lane205-step1.jpg')
+      expect(stepImg.getAttribute('loading')).toBe('lazy')
+      expect(stepImg.getAttribute('decoding')).toBe('async')
+      expect(stepImg.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(stepImg.classList.contains('select-none')).toBe(false)
+      expect(stepImg.closest('.aspect-\\[16\\/10\\]')).not.toBeNull()
+      expect(container.innerHTML).not.toContain('shadow-2xl')
+
+      // Menu priceLabel: trimmed value rendered with tabular-nums, whitespace/undefined omitted
+      const priceEl = screen.getByText('NT$160')
+      expect(priceEl.className).toContain('font-mono')
+      expect(priceEl.className).toContain('tabular-nums')
+      expect(priceEl.className).toContain('text-[#625E56]')
+
+      // onError silently hides the failed image without leaving a broken placeholder box
+      fireEvent.error(stepImg)
+      expect(container.querySelectorAll('img')).toHaveLength(0)
+      expect(container.innerHTML).not.toContain('aspect-[16/10]')
+
+      // Switching to another partner with a different HTTPS hero + step URL renders cleanly (no stale failure key)
+      const otherPartner = {
+        ...fumu,
+        slug: 'other-cafe',
+        heroImageUrl: 'https://res.cloudinary.com/demo/image/upload/v200/other-hero.jpg',
+        alleySteps: [
+          {
+            ...fumu.alleySteps[0],
+            imageUrl: 'https://res.cloudinary.com/demo/image/upload/v200/other-step1.jpg',
+          },
+          ...fumu.alleySteps.slice(1),
+        ],
+      }
+      rerender(
+        <PartnerLanguageProvider>
+          <PartnerVenueView partner={otherPartner} />
+        </PartnerLanguageProvider>
+      )
+      const nextImgs = container.querySelectorAll('img')
+      expect(nextImgs).toHaveLength(2)
+      expect(nextImgs[0].getAttribute('src')).toContain('/w_1024/v200/other-hero.jpg')
+      expect(nextImgs[1].getAttribute('src')).toContain('/w_640/v200/other-step1.jpg')
+
+      // Hero image onError also hides cleanly without affecting the step image
+      fireEvent.error(nextImgs[0])
+      const remainingImgs = container.querySelectorAll('img')
+      expect(remainingImgs).toHaveLength(1)
+      expect(remainingImgs[0].getAttribute('src')).toContain('/w_640/v200/other-step1.jpg')
+    })
+
+    it('PartnerOfferSheet renders 4-language offerHint without hardcoded PREVIEW or uppercase/tracking-[0.18em], and hides when empty or non-preview', () => {
+      const fumu = getPartnerBySlug('fumu')!
+      const expectedByLang = [
+        ['zh', fumu.offer.hintZh],
+        ['en', fumu.offer.hintEn],
+        ['ja', fumu.offer.hintJa],
+        ['ko', fumu.offer.hintKo],
+      ] as const
+
+      for (const [lang, expectedHint] of expectedByLang) {
+        const { unmount } = render(
+          <PartnerOfferSheet
+            isOpen={true}
+            onClose={vi.fn()}
+            partner={fumu}
+            language={lang}
+          />
+        )
+        const hintEl = screen.getByTestId('offer-preview-hint')
+        expect(hintEl).toHaveTextContent(expectedHint)
+        expect(hintEl.textContent).not.toBe('PREVIEW')
+        expect(hintEl.className).not.toContain('uppercase')
+        expect(hintEl.className).not.toContain('tracking-[0.18em]')
+        expect(hintEl.className).toContain('tracking-[0.04em]')
+        expect(hintEl.className).toContain('text-[11px]')
+        expect(screen.queryByText('PREVIEW')).toBeNull()
+        unmount()
+      }
+
+      // Empty hint does not render an empty pill/box
+      const { unmount: unmountEmptyHint } = render(
+        <PartnerOfferSheet
+          isOpen={true}
+          onClose={vi.fn()}
+          partner={{
+            ...fumu,
+            offer: {
+              ...fumu.offer,
+              isPreviewNeutral: true,
+              hintZh: '   ',
+              hintEn: '',
+              hintJa: '',
+              hintKo: '',
+            },
+          }}
+          language="zh"
+        />
+      )
+      expect(screen.queryByTestId('offer-preview-hint')).toBeNull()
+      unmountEmptyHint()
+
+      // Non-preview offer hides hint badge
+      render(
+        <PartnerOfferSheet
+          isOpen={true}
+          onClose={vi.fn()}
+          partner={{
+            ...fumu,
+            offer: { ...fumu.offer, isPreviewNeutral: false },
+          }}
+          language="zh"
+        />
+      )
+      expect(screen.queryByTestId('offer-preview-hint')).toBeNull()
+    })
+
+    it('registry isPartnerIndexable/getIndexablePartners & sitemap.ts share single source of truth without Date calls', () => {
+      const fumu = getPartnerBySlug('fumu')!
+      expect(isPartnerIndexable(fumu)).toBe(true)
+      expect(isPartnerIndexable({ ...fumu, status: 'draft_demo' })).toBe(false)
+      expect(isPartnerIndexable({ ...fumu, status: 'ended' })).toBe(false)
+      expect(isPartnerIndexable({ ...fumu, indexable: false })).toBe(false)
+      expect(isPartnerIndexable(null)).toBe(false)
+
+      // Custom registry validation: filters draft/ended/noindex/mismatched slug/prototype key/invalid slug & falls back bad dates
+      const inheritedProto = { inherited: { ...fumu, slug: 'inherited' } }
+      const testRegistry = Object.assign(Object.create(inheritedProto), {
+        fumu: { ...fumu, lastModified: '2026-12-26' },
+        draft: { ...fumu, slug: 'draft', status: 'draft_demo' as const },
+        ended: { ...fumu, slug: 'ended', status: 'ended' as const },
+        hidden: { ...fumu, slug: 'hidden', indexable: false },
+        mismatch: { ...fumu, slug: 'wrong-slug' },
+        constructor: { ...fumu, slug: 'constructor' },
+        'BAD_SLUG': { ...fumu, slug: 'BAD_SLUG' },
+        'bad-date': { ...fumu, slug: 'bad-date', lastModified: '2026-02-30' },
+      }) as Record<string, typeof fumu>
+
+      const filtered = getIndexablePartners(testRegistry)
+      expect(filtered.map((p) => p.slug)).toEqual(['fumu', 'bad-date'])
+      expect(filtered[0].lastModified).toBe('2026-12-26')
+      expect(filtered[1].lastModified).toBe('2026-12-25')
+
+      // sitemap.ts static purity + dynamic linkage to PARTNER_PAGES
+      const sitemapSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'app', 'sitemap.ts'), 'utf8')
+      expect(sitemapSrc).not.toContain('new Date(')
+      expect(sitemapSrc).not.toContain('Date.now')
+      expect(sitemapSrc).toContain('getIndexablePartners')
+
+      const pageSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'app', 'pt', '[slug]', 'page.tsx'), 'utf8')
+      expect(pageSrc).toContain('isPartnerIndexable(partner)')
+
+      const initialEntries = sitemap()
+      expect(initialEntries.some((e) => e.url === 'https://www.tabijiapp.com/pt/fumu')).toBe(true)
+
+      const originalStatus = PARTNER_PAGES.fumu.status
+      let filteredEntries: ReturnType<typeof sitemap> = []
+      try {
+        PARTNER_PAGES.fumu.status = 'draft_demo'
+        filteredEntries = sitemap()
+      } finally {
+        PARTNER_PAGES.fumu.status = originalStatus
+      }
+      expect(filteredEntries.some((e) => e.url === 'https://www.tabijiapp.com/pt/fumu')).toBe(false)
+    })
+
+    it('telemetry.ts attaches stable 16-hex sid per session, recovers from dirty storage & IAB storage errors, falls back when crypto throws, and resets via __resetPartnerTelemetryForTesting', () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+
+      const originalLocation = window.location
+      try {
+        Object.defineProperty(window, 'location', {
+          configurable: true,
+          value: { ...originalLocation, hostname: 'www.tabijiapp.com' },
+        })
+
+        // 1. Same page shares one 16-char lowercase hex sid across events
+        trackPartnerEvent('fumu', 'page_view', 'zh')
+        trackPartnerEvent('fumu', 'nav_click', 'zh', 'gmaps')
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+        const body1 = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)) as { sid: string }
+        const body2 = JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body)) as { sid: string }
+        expect(body1.sid).toMatch(/^[a-f0-9]{16}$/)
+        expect(body2.sid).toBe(body1.sid)
+        expect(sessionStorage.getItem(PARTNER_TELEMETRY_SID_KEY)).toBe(body1.sid)
+
+        // 2. Dirty/tampered sessionStorage sid is rejected and regenerated cleanly
+        sessionStorage.setItem(PARTNER_TELEMETRY_SID_KEY, 'DIRTY_NOT_HEX!')
+        const regeneratedSid = getPartnerSessionId()
+        expect(regeneratedSid).toMatch(/^[a-f0-9]{16}$/)
+        expect(regeneratedSid).not.toBe('DIRTY_NOT_HEX!')
+        expect(sessionStorage.getItem(PARTNER_TELEMETRY_SID_KEY)).toBe(regeneratedSid)
+
+        // 3. __resetPartnerTelemetryForTesting resets module memory fallback & crypto fallback produces valid 16-hex sid
+        __resetPartnerTelemetryForTesting()
+        sessionStorage.clear()
+        const getRandomValuesSpy = vi
+          .spyOn(globalThis.crypto, 'getRandomValues')
+          .mockImplementationOnce(() => {
+            throw new Error('Entropy unavailable')
+          })
+        const fallbackSid = getPartnerSessionId()
+        getRandomValuesSpy.mockRestore()
+        expect(fallbackSid).toMatch(/^[a-f0-9]{16}$/)
+
+        // 4. IAB / Safari Private Mode where sessionStorage throws SecurityError falls back to in-memory sid consistently
+        __resetPartnerTelemetryForTesting()
+        const secErr = new DOMException('Storage disabled', 'SecurityError')
+        const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+          throw secErr
+        })
+        const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw secErr
+        })
+        fetchMock.mockClear()
+        expect(() => {
+          trackPartnerEvent('fumu', 'page_view', 'en')
+          trackPartnerEvent('fumu', 'offer_open', 'en', 'card')
+        }).not.toThrow()
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+        const iabBody1 = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)) as { sid: string }
+        const iabBody2 = JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body)) as { sid: string }
+        expect(iabBody1.sid).toMatch(/^[a-f0-9]{16}$/)
+        expect(iabBody2.sid).toBe(iabBody1.sid)
+        getSpy.mockRestore()
+        setSpy.mockRestore()
+
+        // 5. Non-production host skips network beacon cleanly
+        Object.defineProperty(window, 'location', {
+          configurable: true,
+          value: { ...originalLocation, hostname: 'localhost' },
+        })
+        fetchMock.mockClear()
+        trackPartnerEvent('fumu', 'page_view', 'zh')
+        expect(fetchMock).not.toHaveBeenCalled()
+      } finally {
+        Object.defineProperty(window, 'location', {
+          configurable: true,
+          value: originalLocation,
+        })
+      }
+    })
+
     it('partnerTranslations has 1:1 symmetric non-empty keys across all 4 languages (zh, en, ja, ko)', () => {
       const locales = ['en', 'zh', 'ja', 'ko'] as const
       const baseKeys = Object.keys(partnerTranslations.en).sort()
@@ -1601,7 +1945,7 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
         },
       }
 
-      // 1. Valid formatted JSON (with \n indentation) + production Origin -> 204 & 4 blobs, 0 PII, 0 upstream fetch
+      // 1. Valid formatted JSON (with \n indentation) + production Origin -> 204 & 5 blobs (backward-compatible empty sid), 0 PII, 0 upstream fetch
       const formattedJson = JSON.stringify(
         { slug: 'fumu', event: 'page_view', lang: 'zh', target: 'hero' },
         null,
@@ -1625,15 +1969,20 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
       expect(upstreamFetchSpy).not.toHaveBeenCalled()
       expect(writeDataPointSpy).toHaveBeenCalledTimes(1)
       expect(writeDataPointSpy).toHaveBeenCalledWith({
-        blobs: ['fumu', 'page_view', 'zh', 'hero'],
+        blobs: ['fumu', 'page_view', 'zh', 'hero', ''],
         doubles: [1],
         indexes: ['fumu'],
       })
 
-      // 1b. Four-language & new foreign-guest events (ja + taxi_open, ko + order_open) -> 204
+      // 1b. Four-language & new foreign-guest events (ja + taxi_open, ko + order_open) + optional sid (valid min/16/max / null / empty) -> 204
       for (const payload of [
         { slug: 'fumu', event: 'taxi_open', lang: 'ja', target: 'hero_address' },
         { slug: 'fumu', event: 'order_open', lang: 'ko', target: 'pour-over' },
+        { slug: 'fumu', event: 'nav_click', lang: 'en', target: 'gmaps', sid: 'a1b2c3d4e5f60718' },
+        { slug: 'fumu', event: 'alley_step', lang: 'zh', target: 'step_1', sid: '01234567' },
+        { slug: 'fumu', event: 'map_interact', lang: 'en', target: 'pin', sid: '0123456789abcdef0123456789abcdef' },
+        { slug: 'fumu', event: 'share_click', lang: 'zh', target: 'dock_share', sid: null },
+        { slug: 'fumu', event: 'ig_click', lang: 'zh', target: 'ig', sid: '' },
       ]) {
         const res = await workerFetch(
           new Request('https://www.tabijiapp.com/api/pt/event', {
@@ -1647,12 +1996,37 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
         expect(res.status).toBe(204)
       }
       expect(writeDataPointSpy).toHaveBeenCalledWith({
-        blobs: ['fumu', 'taxi_open', 'ja', 'hero_address'],
+        blobs: ['fumu', 'taxi_open', 'ja', 'hero_address', ''],
         doubles: [1],
         indexes: ['fumu'],
       })
       expect(writeDataPointSpy).toHaveBeenCalledWith({
-        blobs: ['fumu', 'order_open', 'ko', 'pour-over'],
+        blobs: ['fumu', 'order_open', 'ko', 'pour-over', ''],
+        doubles: [1],
+        indexes: ['fumu'],
+      })
+      expect(writeDataPointSpy).toHaveBeenCalledWith({
+        blobs: ['fumu', 'nav_click', 'en', 'gmaps', 'a1b2c3d4e5f60718'],
+        doubles: [1],
+        indexes: ['fumu'],
+      })
+      expect(writeDataPointSpy).toHaveBeenCalledWith({
+        blobs: ['fumu', 'alley_step', 'zh', 'step_1', '01234567'],
+        doubles: [1],
+        indexes: ['fumu'],
+      })
+      expect(writeDataPointSpy).toHaveBeenCalledWith({
+        blobs: ['fumu', 'map_interact', 'en', 'pin', '0123456789abcdef0123456789abcdef'],
+        doubles: [1],
+        indexes: ['fumu'],
+      })
+      expect(writeDataPointSpy).toHaveBeenCalledWith({
+        blobs: ['fumu', 'share_click', 'zh', 'dock_share', ''],
+        doubles: [1],
+        indexes: ['fumu'],
+      })
+      expect(writeDataPointSpy).toHaveBeenCalledWith({
+        blobs: ['fumu', 'ig_click', 'zh', 'ig', ''],
         doubles: [1],
         indexes: ['fumu'],
       })
@@ -1761,7 +2135,7 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
       )
       expect(abortRes.status).toBe(499)
 
-      // 7. Invalid slug, unknown event, invalid lang, or >6 keys -> 400
+      // 7. Invalid slug, unknown event, invalid lang, invalid sid, or >6 keys -> 400
       for (const invalidPayload of [
         { slug: 'constructor', event: 'page_view' },
         { slug: '../etc', event: 'page_view' },
@@ -1781,8 +2155,29 @@ describe('🛡️ Tabiji Partner Portal (/pt/[slug]), Scheme B & Edge Shield Sen
         expect(badSchemaRes.status).toBe(400)
       }
 
+      for (const badSid of [
+        '1234567',
+        '0123456789abcdef0123456789abcdef0',
+        'A1B2C3D4',
+        'g1234567',
+        'user@email.com',
+        12345678,
+      ]) {
+        const badSidRes = await workerFetch(
+          new Request('https://www.tabijiapp.com/api/pt/event', {
+            method: 'POST',
+            headers: { Origin: 'https://www.tabijiapp.com' },
+            body: JSON.stringify({ slug: 'fumu', event: 'page_view', sid: badSid }),
+          }),
+          env,
+          {}
+        )
+        expect(badSidRes.status).toBe(400)
+        expect(await badSidRes.json()).toEqual({ error: 'INVALID_SID' })
+      }
+
       expect(upstreamFetchSpy).not.toHaveBeenCalled()
-      expect(writeDataPointSpy).toHaveBeenCalledTimes(3)
+      expect(writeDataPointSpy).toHaveBeenCalledTimes(8)
     })
   })
 })

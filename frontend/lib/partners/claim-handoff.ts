@@ -153,8 +153,8 @@ export function getPartnerClaimDisplayMeta(
     const badgeText = lang === "en" ? "Partner Map · Free" : "聯名地圖 · 免費收錄"
     const bannerText =
         lang === "en"
-            ? `Ready to save "${title}" for free (won't count toward your 3-trip limit). Enter a nickname to begin.`
-            : `即將為你免費收錄《${title}》（不佔行程上限），輸入暱稱即可開啟`
+            ? `Ready to save "${title}" for free. Enter a nickname to open the offline map.`
+            : `即將為你免費收錄《${title}》，輸入暱稱即可開啟離線地圖`
 
     return {
         slug: entry.slug,
