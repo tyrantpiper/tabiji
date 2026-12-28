@@ -1,0 +1,62 @@
+[
+  {
+    "id": "backend/routers/partner_trips.py:pt_fix_01_dynamic_taipei_dates_and_zero_pii_log",
+    "file_path": "backend/routers/partner_trips.py",
+    "start_line": 650,
+    "end_line": 950,
+    "line_ranges": [[650, 950]],
+    "severity": "medium",
+    "attack_vector": "timezone_date_drift_multi_day_truncation_or_pii_logging",
+    "hypothesis": "Verify whether _compute_partner_claim_date_range(), _log_partner_claim_outcome(), and claim_partner_trip() have any unhandled timezone drift, multi-day template truncation, mutation of module-level templates, already_claimed date overwrite, or PII (user_id/user_name) leakage in structured logs."
+  },
+  {
+    "id": "cloudflare/edge-shield/worker.js:pt_fix_05_edge_sid_validation_and_vm_sandbox",
+    "file_path": "cloudflare/edge-shield/worker.js",
+    "start_line": 274,
+    "end_line": 525,
+    "line_ranges": [[274, 525]],
+    "severity": "high",
+    "attack_vector": "edge_beacon_sid_injection_dos_or_pii_leak",
+    "hypothesis": "Verify whether POST /api/pt/event with optional sid (validated against /^[a-f0-9]{8,32}$/ and written to blobs[4]) introduces any prototype pollution, oversized payload bypass (>1024B), TextDecoder/named-export VM sandbox breakage, 499 abort bypass, or PII write into PARTNER_ANALYTICS."
+  },
+  {
+    "id": "frontend/lib/partners/telemetry.ts:pt_fix_05_client_sid_storage_and_iab_resilience",
+    "file_path": "frontend/lib/partners/telemetry.ts",
+    "start_line": 1,
+    "end_line": 139,
+    "line_ranges": [[1, 139]],
+    "severity": "medium",
+    "attack_vector": "iab_storage_exception_or_corrupt_sid_persistence",
+    "hypothesis": "Verify whether getPartnerSessionId() and trackPartnerEvent() safely handle Safari/IAB blocked sessionStorage, tampered non-hex tabiji_pt_sid values, missing crypto.getRandomValues, React Compiler try/finally constraints, and non-production host gating."
+  },
+  {
+    "id": "frontend/lib/partners/registry.ts:pt_fix_03_04_https_image_gate_and_sitemap_ssot",
+    "file_path": "frontend/lib/partners/registry.ts",
+    "start_line": 1,
+    "end_line": 130,
+    "line_ranges": [[1, 130]],
+    "severity": "high",
+    "attack_vector": "csp_http_image_bypass_or_url_injection",
+    "hypothesis": "Verify whether toSafePartnerImageUrl() and getSafeEnvCloudinaryAsset() strictly reject javascript:/data:/http:/userinfo/control-char URLs so only valid HTTPS URLs reach <img> tags under CSP img-src https:."
+  },
+  {
+    "id": "frontend/components/partners/PartnerVenueView.tsx:pt_fix_03_image_rendering_and_error_isolation",
+    "file_path": "frontend/components/partners/PartnerVenueView.tsx",
+    "start_line": 215,
+    "end_line": 715,
+    "line_ranges": [[215, 715]],
+    "severity": "medium",
+    "attack_vector": "xss_broken_image_or_referer_leak",
+    "hypothesis": "Verify whether PartnerVenueView safely gates hero and alley step images via toSafePartnerImageUrl, isolates failed image URLs via failedImageUrls state, sets referrerPolicy='no-referrer', avoids select-none on images, and safely renders priceLabel without XSS or layout issues."
+  },
+  {
+    "id": "frontend/app/sitemap.ts:pt_fix_04_static_ppr_sitemap_ssot",
+    "file_path": "frontend/app/sitemap.ts",
+    "start_line": 1,
+    "end_line": 30,
+    "line_ranges": [[1, 30]],
+    "severity": "low",
+    "attack_vector": "ppr_dynamic_date_breakage_or_draft_leak",
+    "hypothesis": "Verify whether sitemap.ts avoids new Date()/Date.now() (Next.js 16 cacheComponents/PPR safety) and strictly delegates partner URL filtering to getIndexablePartners()."
+  }
+]

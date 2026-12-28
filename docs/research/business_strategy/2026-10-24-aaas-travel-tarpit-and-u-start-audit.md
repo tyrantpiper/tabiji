@@ -1,5 +1,8 @@
 # 2026 AI Agent as a Service (AaaS) 與 Travel Tarpit 深度調研報告
 
+> [!IMPORTANT]
+> **2026-12-27 教育部 U-start 116 年（2027）新規更新**：本文保留 2026-10-24 原始調研史料（當時援引 115 年一階 NT\$50 萬標準）；依 2026-12-27 最新法規核實，**116 年（2027）U-start 一階補助已升級至 NT\$80 萬（團隊 50 萬＋學校育成 30 萬）**，且**全體成員嚴禁為既有公司／行號負責人**（合作店家若具商號負責人身分禁入團，改簽 Living Lab 合作 MOU）。完整 6 大政府補助稽核與商業轉向決議請見 [2026-12-27-partner-pivot-and-gov-grant-addendum.md](file:///d:/Project/tabiji/travel-pwa/docs/research/business_strategy/2026-12-27-partner-pivot-and-gov-grant-addendum.md)。
+
 > **審計對象**: Tabiji (旅路) 技術架構、AaaS (Agent as a Service) 商業模型、教育部 U-start 計畫與未來巨頭生存率。  
 > **調研工具與資料來源**: GitHub MCP 原始碼檢索、NotebookLM 知識庫多輪追問、Y Combinator 焦油坑理論 (Dalton Caldwell)、Hacker News / Reddit 開發者論壇、Expedia / Azure / Cloudflare / Supabase 官方生態。
 

@@ -1,5 +1,8 @@
 # Tabiji Partner (`/pt/[slug]`) 商業模式、競品實證、台灣法規紅線與階段演進白皮書
 
+> [!IMPORTANT]
+> **2026-12-27 戰略修訂與政府補助增補**：本文保留 2026-12-26 原始調研史料與 14 天驗收 SQL；惟經 2026-12-27 二次商業壓力測試（CAFFÈCOIN 關站、財政部 2026 H1 高雄旅宿稅籍 NT\$124.7 億與四道免費牆、單店 8 處硬編碼耦合）與 6 大政府補助稽核，已正式決議**凍結單體咖啡 B2B 與預建 `hotel_map`**，改採 **Option A（`/pt/fumu` 14 天實證收網）＋ Option B（司機卡與點餐指讀卡反哺主站 C 端）**，並更新教育部 U-start 116 年（2027）一階為 **NT\$80 萬**與商號負責人禁入團改簽 MOU 紅線。最新決議請見 [2026-12-27-partner-pivot-and-gov-grant-addendum.md](file:///d:/Project/tabiji/travel-pwa/docs/research/business_strategy/2026-12-27-partner-pivot-and-gov-grant-addendum.md) 與 [in-trip-taxi-and-dining-card-spec.md](file:///d:/Project/tabiji/travel-pwa/docs/specs/ui/in-trip-taxi-and-dining-card-spec.md)。
+
 > **歸檔日期**: 2026-12-26  
 > **首發實驗標的**: Tabiji 旅路 × 浮暮咖啡（`/pt/fumu`，高雄市三民區復興一路 205 巷 18 號）  
 > **核心原則**: 所有競品、開源專案、政府旅宿統計、台灣法規與地理測距皆經 2026-12-25 實時查核與 API 實測；絕不以未驗證假設盲寫 B2B 多租戶後台。

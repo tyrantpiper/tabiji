@@ -3,11 +3,11 @@
   "last_audit_date": "2026-12-27T14:40:25Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 697,
-    "audited_targets": 697,
+    "total_targets": 703,
+    "audited_targets": 703,
     "verified_vulnerabilities": 0,
     "remediated_vulnerabilities": 408,
-    "dismissed_hypotheses": 289
+    "dismissed_hypotheses": 295
   },
   "targets": [
     {
@@ -9408,6 +9408,84 @@
       "remediated_at": "2026-12-27T14:40:25Z",
       "last_audited": "2026-12-27",
       "resolution": "Verified fail-closed across 19 Windows PowerShell 5.1 test cases in Round 2"
+    },
+    {
+      "id": "backend/routers/partner_trips.py:pt_fix_01_dynamic_taipei_dates_and_zero_pii_log",
+      "target_type": "backend_partner_claim_router",
+      "trust_boundary": "authenticated_to_internal",
+      "vectors_checked": [
+        "timezone_date_drift_multi_day_truncation_or_pii_logging"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_partner_portal_hardening.md",
+      "validator_details": "Verified UTC-aware _now_utc() converted via safe_get_zoneinfo('Asia/Taipei'), multi-day span preservation via calculate_trip_days(trip_meta, max_item_day=max_day), deep-copied template immutability, preservation of already_claimed dates without UPDATE, and zero-PII structured logging in _log_partner_claim_outcome().",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by backend/tests/test_partner_claim_and_share_hardening.py (34 passed)"
+    },
+    {
+      "id": "cloudflare/edge-shield/worker.js:pt_fix_05_edge_sid_validation_and_vm_sandbox",
+      "target_type": "edge_worker_telemetry_beacon",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "edge_beacon_sid_injection_dos_or_pii_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_partner_portal_hardening.md",
+      "validator_details": "Verified Object.prototype guard and PT_ALLOWED_KEYS own-key check, optional sid constrained to /^[a-f0-9]{8,32}$/ written to blobs[4], dual Content-Length + streaming reader.cancel() <=1024B cap (413), pure-ASCII byte decoding (zero TextDecoder / zero named exports), full 499 abort handling, and zero-PII edge termination (204).",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1 and live Five-Cloud probe on edge-shield v44c30ba0-52f1-426f-a0fd-e55ec0e7fdc0"
+    },
+    {
+      "id": "frontend/lib/partners/telemetry.ts:pt_fix_05_client_sid_storage_and_iab_resilience",
+      "target_type": "frontend_partner_telemetry_client",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "iab_storage_exception_or_corrupt_sid_persistence"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_partner_portal_hardening.md",
+      "validator_details": "Verified try/catch sessionStorage guards with inMemorySid fallback for Safari/IAB blocked storage, SID_REGEX (/^[a-f0-9]{16}$/) self-healing regeneration of tampered SIDs, crypto.getRandomValues fallback, zero try/finally blocks, and exact production host gating (normalized from bare path telemetry.ts in R1b retry).",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in R1b isolated retry; locked by frontend/__tests__/partner-portal-sentinel.test.tsx"
+    },
+    {
+      "id": "frontend/lib/partners/registry.ts:pt_fix_03_04_https_image_gate_and_sitemap_ssot",
+      "target_type": "frontend_partner_url_sanitizer",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "csp_http_image_bypass_or_url_injection"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_partner_portal_hardening.md",
+      "validator_details": "Verified toSafePartnerImageUrl() and getSafeEnvCloudinaryAsset() delegate to toSafeExternalHref() (blocking control chars, backslashes, javascript:/data://, and @ userinfo) and enforce explicit https:// post-condition before and after getOptimizedImageUrl() under CSP img-src https:.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by frontend/__tests__/partner-portal-sentinel.test.tsx"
+    },
+    {
+      "id": "frontend/components/partners/PartnerVenueView.tsx:pt_fix_03_image_rendering_and_error_isolation",
+      "target_type": "frontend_partner_view_component",
+      "trust_boundary": "browser_runtime",
+      "vectors_checked": [
+        "xss_broken_image_or_referer_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_partner_portal_hardening.md",
+      "validator_details": "Verified heroImageUrl and step.imageUrl gated via toSafePartnerImageUrl(), per-URL failedImageUrls error isolation with functional updater, explicit referrerPolicy='no-referrer', omission of select-none on images, and auto-escaped React text rendering for priceLabel.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by frontend/__tests__/partner-portal-sentinel.test.tsx"
+    },
+    {
+      "id": "frontend/app/sitemap.ts:pt_fix_04_static_ppr_sitemap_ssot",
+      "target_type": "frontend_ppr_sitemap",
+      "trust_boundary": "public_to_authenticated",
+      "vectors_checked": [
+        "ppr_dynamic_date_breakage_or_draft_leak"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-27_partner_portal_hardening.md",
+      "validator_details": "Verified zero new Date()/Date.now() calls for Next.js 16 cacheComponents/PPR determinism and strict delegation of partner routes to getIndexablePartners() SSOT shared with app/pt/[slug]/page.tsx.",
+      "last_audited": "2026-12-27",
+      "resolution": "Verified clean in Round 1; locked by frontend/__tests__/partner-portal-sentinel.test.tsx"
     }
   ],
   "known_design_intents": {

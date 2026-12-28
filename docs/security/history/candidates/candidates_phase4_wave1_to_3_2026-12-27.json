@@ -1,0 +1,116 @@
+[
+  {
+    "id": "backend/routers/cloudinary.py:phase4_cloudinary_uid_hash",
+    "file_path": "backend/routers/cloudinary.py",
+    "start_line": 130,
+    "end_line": 175,
+    "line_ranges": [[130, 175]],
+    "severity": "medium",
+    "rounds_audited": ["R1"],
+    "attack_vector": "pii_leakage_rate_limit_key_bypass",
+    "hypothesis": "Check whether _cloudinary_sign_rate_limit_key can leak raw user UUIDs into rate-limit logs/keys, allow case/whitespace bucket splitting, or collide/fail-open when verified_user_id is absent or spoofed."
+  },
+  {
+    "id": "backend/routers/capsules.py:phase4_capsules_public_bypass",
+    "file_path": "backend/routers/capsules.py",
+    "start_line": 55,
+    "end_line": 465,
+    "line_ranges": [[55, 115], [175, 200], [360, 385], [440, 465]],
+    "severity": "high",
+    "rounds_audited": ["R1"],
+    "attack_vector": "broken_access_control_idor",
+    "hypothesis": "Verify that removing status=='public' in check_trip_membership closes non-member write/unlock bypasses while preserving SYSTEM demo trip read/write isolation (no write bypass on SYSTEM trips)."
+  },
+  {
+    "id": "backend/main.py:phase4_main_decline_regex_helpers",
+    "file_path": "backend/main.py",
+    "related_files": ["backend/services/model_manager.py"],
+    "start_line": 205,
+    "end_line": 2326,
+    "line_ranges": [[205, 337], [2282, 2326]],
+    "severity": "high",
+    "rounds_audited": ["R1", "R2", "R2b"],
+    "attack_vector": "redos_zero_width_bypass_empty_tools_dangling_tool_config_and_image_decline_bypass",
+    "hypothesis": "Audit _DECLINE_ACTION_RE/_CLAUSE_NEGATION_RE/_SELF_DEFER_ADD_RE/_is_pure_decline_add_itinerary/_strip_tool_declarations, unconditional /api/chat non-stream decline stripping (even with validated_image_data), and model_manager.py _TOOLS_UNSET + sanitize_config_for_model empty tools=[] -> None and dangling tool_config cleanup on both unknown-model (not caps) and known-model paths."
+  },
+  {
+    "id": "backend/main.py:phase4_main_decline_stream_and_intercept",
+    "file_path": "backend/main.py",
+    "start_line": 3534,
+    "end_line": 4270,
+    "line_ranges": [[3534, 3580], [3677, 3721], [3932, 3954], [4230, 4270]],
+    "severity": "medium",
+    "rounds_audited": ["R1"],
+    "attack_vector": "prompt_injection_stream_tool_and_json_intercept_bypass",
+    "hypothesis": "Audit /api/chat/stream retain_place_card_tools, geo_prompt guidance guard, _strip_tool_declarations + tool_config=None normalization, and intercepted_json synthetic add_itinerary_item suppression for decline bypasses or Gemini 400 empty-tool errors."
+  },
+  {
+    "id": "frontend/lib/hooks/useTripRealtime.ts:phase4_realtime_queue_bounds",
+    "file_path": "frontend/lib/hooks/useTripRealtime.ts",
+    "start_line": 1,
+    "end_line": 608,
+    "line_ranges": [[1, 210], [476, 608]],
+    "severity": "high",
+    "rounds_audited": ["R1", "R2"],
+    "attack_vector": "resource_exhaustion_channel_leak_subscribe_detach_race_aba_listener_and_reentrant_drain",
+    "hypothesis": "Verify that deleting fallbackChannel and adding bounded TTL queueMap + monotonic epochMap + isAttachmentActive/isEffectActive eliminates Supabase channel leaks, statusMap leaks on late setSubscribed, zombie queue resurrection on in-flight broadcast()+detach(), ABA duplicate channel.on('broadcast') dispatch, and re-entrant detach races during queue draining."
+  },
+  {
+    "id": "frontend/app/share/[shareCode]/page.tsx:phase4_share_page_use_cache",
+    "file_path": "frontend/app/share/[shareCode]/page.tsx",
+    "related_files": ["frontend/app/share/[shareCode]/error.tsx"],
+    "start_line": 1,
+    "end_line": 128,
+    "line_ranges": [[1, 128]],
+    "severity": "high",
+    "rounds_audited": ["R1"],
+    "attack_vector": "cache_poisoning_ssrf_negative_caching_info_disclosure",
+    "hypothesis": "Audit share/[shareCode]/page.tsx and error.tsx for cache-key poisoning via invalid shareCode, SSRF via getServerApiHost/URL path interpolation, negative caching of 429/5xx/dirty payloads, INFINITE_CACHE retention, or error detail leakage to public users."
+  },
+  {
+    "id": "frontend/lib/citation-markdown.ts:phase4_citation_markdown_xss",
+    "file_path": "frontend/lib/citation-markdown.ts",
+    "start_line": 1,
+    "end_line": 311,
+    "line_ranges": [[1, 311]],
+    "severity": "high",
+    "rounds_audited": ["R1"],
+    "attack_vector": "xss_url_smuggling_redos_prototype_pollution",
+    "hypothesis": "Audit toSafeCitationUrl, buildCitationMap, remarkCitationChips, and CITATION_MARKDOWN_COMPONENTS for XSS (javascript:/data:/vbscript:), userinfo/@ phishing bypass (including scheme-relative or missing-slash WHATWG normalization), ReDoS on citation regex, nested link corruption, or unsafe tabnabbing/referrer leakage."
+  },
+  {
+    "id": "frontend/components/chat-widget.tsx:phase4_citation_wiring_components",
+    "file_path": "frontend/components/chat-widget.tsx",
+    "related_files": ["frontend/components/chat/DeepResearchCard.tsx", "frontend/lib/citation-markdown.ts"],
+    "start_line": 2057,
+    "end_line": 2117,
+    "line_ranges": [[2057, 2117]],
+    "severity": "medium",
+    "rounds_audited": ["R1", "R2"],
+    "attack_vector": "xss_markdown_injection_and_source_index_alignment",
+    "hypothesis": "Verify the actual JSX rendering sites of ReactMarkdown + getCitationRemarkPlugins + CITATION_MARKDOWN_COMPONENTS + SourceCitation in ChatWidget and DeepResearchCard (plus citation-markdown.ts anchor renderer) for raw HTML injection, unsafe link attributes, or citation index drift."
+  },
+  {
+    "id": "backend/scripts/eval_golden_chat.py:phase4_eval_golden_chat_cli",
+    "file_path": "backend/scripts/eval_golden_chat.py",
+    "start_line": 1,
+    "end_line": 360,
+    "line_ranges": [[1, 80], [115, 360]],
+    "severity": "low",
+    "rounds_audited": ["R1"],
+    "attack_vector": "secret_leakage_ssrf_cli_safety",
+    "hypothesis": "Audit manual CLI eval_golden_chat.py for hardcoded credentials, token leakage into stdout/JSONL output, unsafe file path writes, SSE parser crash/DoS, or accidental pytest collection."
+  },
+  {
+    "id": ".agents/skills/push/SKILL.md:phase4_dependabot_and_push_gate",
+    "file_path": ".agents/skills/push/SKILL.md",
+    "related_files": [".github/dependabot.yml"],
+    "start_line": 1,
+    "end_line": 75,
+    "line_ranges": [[1, 75]],
+    "severity": "medium",
+    "rounds_audited": ["R1", "R2"],
+    "attack_vector": "supply_chain_and_powershell51_gate_fail_open_bypass",
+    "hypothesis": "Audit .github/dependabot.yml react-map-gl exclusion and the upgraded AD-311 Windows PowerShell 5.1 CodeQL gate in .agents/skills/push/SKILL.md for unintentional security-update suppression or fail-open behavior when gh is missing, returns empty/null/non-ASCII/non-numeric/multiline output, exits non-zero, or has local $LASTEXITCODE shadowing."
+  }
+]
