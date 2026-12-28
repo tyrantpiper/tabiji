@@ -15,6 +15,33 @@ export const EXTERNAL_CDN_DOMAINS = [
 
 export const SUPABASE_AUTH_DOMAINS = ["supabase.co"] as const;
 
+export const OPENFREEMAP_TILE_HOST = "tiles.openfreemap.org";
+
+/**
+ * Matches immutable OpenFreeMap timestamped planet vector tile snapshots only:
+ * e.g. /planet/20261220_080001_pt/14/14552/6451.pbf (upstream max-age=315360000).
+ * Deliberately excludes mutable /planet TileJSON, query strings, and non-HTTPS/spoofed hosts.
+ */
+const IMMUTABLE_OPENFREEMAP_TILE_PATH_RE =
+  /^\/planet\/\d{8}_\d{6}(?:_[a-z0-9]{1,8})?\/\d{1,2}\/\d{1,7}\/\d{1,7}\.pbf$/;
+
+export function isImmutableOpenFreeMapTileRequest({
+  url,
+  request,
+  sameOrigin = false,
+}: {
+  url: Pick<URL, "protocol" | "hostname" | "port" | "pathname" | "search">;
+  request?: Pick<Request, "method">;
+  sameOrigin?: boolean;
+}): boolean {
+  if (sameOrigin) return false;
+  if (request && request.method !== "GET") return false;
+  if (url.protocol !== "https:") return false;
+  if (normalizeHostname(url.hostname) !== OPENFREEMAP_TILE_HOST) return false;
+  if (url.port !== "" || url.search !== "") return false;
+  return IMMUTABLE_OPENFREEMAP_TILE_PATH_RE.test(url.pathname);
+}
+
 export const LEGACY_API_CACHE_NAMES = ["trips-api-cache", "apis"] as const;
 
 export function normalizeHostname(hostname: string): string {

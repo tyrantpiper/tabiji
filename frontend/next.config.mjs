@@ -82,6 +82,13 @@ const nextConfig = {
                     { key: 'Content-Security-Policy-Report-Only', value: cspReportOnly },
                 ],
             },
+            {
+                // ⚡ 實體版號 MapLibre Worker（升版必換檔名）套用 1 年 immutable 快取；與上方規則合併，保留全部 5 條安全標頭且絕不波及 /sw.js 或無版號檔
+                source: '/maplibre/maplibre-gl-worker-:version([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z._-]+)?).mjs',
+                headers: [
+                    { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+                ],
+            },
         ];
     },
     // 🚀 本機開發與邊緣反向代理 (Local Development & Edge Reverse Proxy)

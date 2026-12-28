@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-28T04:28:43Z",
+  "last_audit_date": "2026-12-28T07:21:11Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 706,
-    "audited_targets": 706,
+    "total_targets": 710,
+    "audited_targets": 710,
     "verified_vulnerabilities": 0,
     "remediated_vulnerabilities": 408,
-    "dismissed_hypotheses": 298
+    "dismissed_hypotheses": 302
   },
   "targets": [
     {
@@ -9525,6 +9525,54 @@
       "validator_details": "Verified resolveMapLibreWorkerVersion() trims, enforces MAX_MAPLIBRE_VERSION_LEN=64, and strictly validates against structured anchored linear regex SAFE_MAPLIBRE_VERSION_RE plus !includes('..'), rejecting path traversal, query-string injection (?v=), trailing-dot '..mjs' synthesis ('6.23.1-rc.', '6.23.1-.'), malformed prerelease strings ('6.23.1-.rc', '6.23.1--rc', '6.23.1-rc?v=1'), oversized values, and empty/whitespace values to fallback '6.23.1' with zero maplibre-gl/package.json client bundle import.",
       "last_audited": "2026-12-28",
       "resolution": "Verified clean in Round 3 after prerelease/length hardening; locked by frontend/__tests__/maplibre-worker-and-touch-sentinel.test.tsx and sw-security-hygiene-sentinel.test.ts"
+    },
+    {
+      "id": "frontend/lib/sw-routing.ts:immutable_openfreemap_tile_matcher_and_redos_guard",
+      "target_type": "frontend_sw_routing",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "sw_matcher_spoofing_redos_and_mutable_tilejson_pinning"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-28_map_tile_perf.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast, post-edit): isImmutableOpenFreeMapTileRequest() 已完整防禦所有列舉之繞過向量：(1) 同源請求由 `if (sameOrigin) return false` 阻斷，且非預設情境亦受主機名稱精確比對保護；(2) 非 GET 方法由 `if (request && request.method !== \"GET\") return false` 拒絕（Fetch API 規範會將標準方法正規化為大寫）；(3) 非 HTTPS 協定由 `url.protocol !== \"https:\"` 拒絕；(4) 偽造主機名稱由 `normalizeHostname(url.hostname) !== OPENFREEMAP_TILE_HOST` 採嚴格全等比對（非子網域或子字串比對），僅允許 `...",
+      "audited_at": "2026-12-28T07:21:11Z"
+    },
+    {
+      "id": "frontend/app/sw.ts:priority0_api_networkonly_and_immutable_tile_cache_separation",
+      "target_type": "frontend_service_worker",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "sw_cache_poisoning_quota_exhaustion_and_api_isolation"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-28_map_tile_perf.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast, post-edit): 靜態審查確認 `runtimeCaching` 的路由優先順序、快取桶分離與配額防護皆符合防禦性架構要求：(1) 索引 0 以 `isSensitiveOrDynamicApiRequest({ url, sameOrigin })` 配對 `new NetworkOnly()`，置於所有快取規則之前，結構上阻斷任何後續規則（包含 `local-data` 或下游 `defaultCache`）搶先快取敏感同源 `/api/*` 與 Supabase Auth 回應，防止跨帳號資料洩漏；(2) OpenFreeMap 路由依序註冊為索引 2 `map-styles-and-assets`（`/(styles|fonts|sprites)/`，`CacheFirst`）、索引 3 `map-tiles-im...",
+      "audited_at": "2026-12-28T07:21:11Z"
+    },
+    {
+      "id": "frontend/next.config.mjs:versioned_maplibre_worker_immutable_header_and_security_merge",
+      "target_type": "frontend_next_config",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "cache_control_header_leak_to_sw_and_security_header_stripping"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-28_map_tile_perf.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast, post-edit): 經靜態檢查確認不存在所指缺陷：(1) 路徑隔離完整：第二條規則 `source` 為 `/maplibre/maplibre-gl-worker-:version([0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z._-]+)?).mjs`，經 Next.js `path-to-regexp` 編譯後強制要求字面前綴 `/maplibre/maplibre-gl-worker-`、必填語意化版號（`X.Y.Z` 與可選 prerelease，且字元集不含 `/` 無法跨層級）及字面結尾 `.mjs`，絕不會匹配 `/sw.js` 或缺少 `-<version>` 的無版號 `/maplibre/maplibre-gl-worker.mjs`。(2) 安全標頭合併正確：第一條規則 `/...",
+      "audited_at": "2026-12-28T07:21:11Z"
+    },
+    {
+      "id": "frontend/app/layout.tsx:openfreemap_anonymous_preconnect_order_and_privacy",
+      "target_type": "frontend_root_layout",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "cors_socket_mismatch_credential_leak_and_preload_contention"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-28_map_tile_perf.md",
+      "validator_details": "Verified safe by agy.exe --sandbox (fast, post-edit): 經靜態檢視，RootLayout 的 <head> 區段已完整滿足所有品質與資安要求：(1) preconnect 標籤（<link rel=\"preconnect\" href=\"https://tiles.openfreemap.org\" crossOrigin=\"anonymous\" />）正確使用 React 駝峰屬性 crossOrigin=\"anonymous\"，可建立無憑證（zero-cookie）的匿名 CORS Socket 連線池，供 MapLibre 預設的跨源 CORS fetch 直接複用，避免 Socket 池不匹配導致重複 TLS 交握或憑證外洩；(2) dns-prefetch 標籤（<link rel=\"dns-prefetch\" href=\"https://tiles.o...",
+      "audited_at": "2026-12-28T07:21:11Z"
     }
   ],
   "known_design_intents": {

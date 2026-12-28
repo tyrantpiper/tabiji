@@ -1,0 +1,38 @@
+[
+  {
+    "id": "frontend/lib/sw-routing.ts:immutable_openfreemap_tile_matcher_and_redos_guard",
+    "file_path": "frontend/lib/sw-routing.ts",
+    "start_line": 1,
+    "end_line": 60,
+    "severity": "medium",
+    "attack_vector": "sw_matcher_spoofing_redos_and_mutable_tilejson_pinning",
+    "hypothesis": "Verify whether isImmutableOpenFreeMapTileRequest() can be bypassed by spoofed hostnames, non-HTTPS protocols, non-default ports, query strings, non-GET methods, same-origin requests, mutable /planet TileJSON, or catastrophic regex backtracking (ReDoS)."
+  },
+  {
+    "id": "frontend/app/sw.ts:priority0_api_networkonly_and_immutable_tile_cache_separation",
+    "file_path": "frontend/app/sw.ts",
+    "start_line": 45,
+    "end_line": 140,
+    "severity": "medium",
+    "attack_vector": "sw_cache_poisoning_quota_exhaustion_and_api_isolation",
+    "hypothesis": "Verify whether runtimeCaching ordering in sw.ts enforces NetworkOnly on sensitive APIs/Auth at index 0 before all cache rules, cleanly separates map-tiles-immutable (CacheFirst, statuses:[200], purgeOnQuotaError) from mutable map-tiles (NetworkFirst, 4s timeout, statuses:[200]), and cannot pin 404/500/opaque responses or exhaust iOS WebKit storage."
+  },
+  {
+    "id": "frontend/next.config.mjs:versioned_maplibre_worker_immutable_header_and_security_merge",
+    "file_path": "frontend/next.config.mjs",
+    "start_line": 55,
+    "end_line": 95,
+    "severity": "medium",
+    "attack_vector": "cache_control_header_leak_to_sw_and_security_header_stripping",
+    "hypothesis": "Verify whether the new headers() rule for /maplibre/maplibre-gl-worker-:version(...).mjs can match /sw.js or unversioned /maplibre/maplibre-gl-worker.mjs, or strip/override any of the 5 global security headers on worker responses."
+  },
+  {
+    "id": "frontend/app/layout.tsx:openfreemap_anonymous_preconnect_order_and_privacy",
+    "file_path": "frontend/app/layout.tsx",
+    "start_line": 48,
+    "end_line": 85,
+    "severity": "low",
+    "attack_vector": "cors_socket_mismatch_credential_leak_and_preload_contention",
+    "hypothesis": "Verify whether the OpenFreeMap preconnect and dns-prefetch link tags in RootLayout <head> correctly enforce crossOrigin='anonymous' on preconnect (zero cookies, reusable by MapLibre CORS fetch), omit crossOrigin on dns-prefetch, and are ordered strictly after high-priority splash image preloads."
+  }
+]

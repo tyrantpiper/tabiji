@@ -1,9 +1,18 @@
 /// <reference lib="webworker" />
 import { defaultCache } from "@serwist/turbopack/worker";
 import type { SerwistGlobalConfig } from "serwist";
-import { Serwist, CacheFirst, NetworkFirst, NetworkOnly, StaleWhileRevalidate, ExpirationPlugin } from "serwist";
+import {
+  Serwist,
+  CacheFirst,
+  NetworkFirst,
+  NetworkOnly,
+  StaleWhileRevalidate,
+  CacheableResponsePlugin,
+  ExpirationPlugin,
+} from "serwist";
 import {
   isExternalCdnImageRequest,
+  isImmutableOpenFreeMapTileRequest,
   isSensitiveOrDynamicApiRequest,
   isNavigationFallbackRequest,
   isDocumentFallbackAllowed,
@@ -47,6 +56,12 @@ const serwist: Serwist = new Serwist({
   },
   runtimeCaching: [
     {
+      // 🔒 [Priority 0] 強制所有同源 /api/* 與 Supabase Auth 走 NetworkOnly，置於最頂層從結構上杜絕任何規則搶先快取（防跨帳號洩漏）
+      // ⚡ 離線讀取委任 L0/L1/L2 (idb-storage)；離線突變委任 IndexedDB SyncQueue (含動態 JWT 刷新與 401 Outbox 凍結)
+      matcher: ({ url, sameOrigin }) => isSensitiveOrDynamicApiRequest({ url, sameOrigin }),
+      handler: new NetworkOnly(),
+    },
+    {
       // 🏝️ 本地地理編碼資料 (離線優先)
       matcher: /\/data\/.*\.json$/,
       handler: new CacheFirst({
@@ -64,22 +79,44 @@ const serwist: Serwist = new Serwist({
       handler: new CacheFirst({
         cacheName: "map-styles-and-assets",
         plugins: [
+          new CacheableResponsePlugin({ statuses: [200] }),
           new ExpirationPlugin({
             maxEntries: 150,
             maxAgeSeconds: 60 * 60 * 24 * 30, // 30 days
+            purgeOnQuotaError: true,
           }),
         ],
       }),
     },
     {
-      // 🗺️ 地圖圖磚快取 (網路優先，離線備援)
+      // ⚡ 不可變 OpenFreeMap 版本快照向量瓦片 (/planet/YYYYMMDD_HHMMSS_pt/z/x/y.pbf，上游 max-age=10y)
+      // 獨立快取桶採 CacheFirst，避免每次重開仍越洋回源新加坡節點；嚴格排除可變 /planet TileJSON 與 query 字串
+      matcher: ({ url, request, sameOrigin }) =>
+        isImmutableOpenFreeMapTileRequest({ url, request, sameOrigin }),
+      handler: new CacheFirst({
+        cacheName: "map-tiles-immutable",
+        plugins: [
+          new CacheableResponsePlugin({ statuses: [200] }),
+          new ExpirationPlugin({
+            maxEntries: 500,
+            maxAgeSeconds: 60 * 60 * 24 * 30, // 30 days
+            purgeOnQuotaError: true,
+          }),
+        ],
+      }),
+    },
+    {
+      // 🗺️ 可變 OpenFreeMap 端點（如 /planet TileJSON 快照指針）維持網路優先並設 4s 逾時，確保每週圖資更新正常滾動
       matcher: /^https:\/\/tiles\.openfreemap\.org\/.*/,
       handler: new NetworkFirst({
         cacheName: "map-tiles",
+        networkTimeoutSeconds: 4,
         plugins: [
+          new CacheableResponsePlugin({ statuses: [200] }),
           new ExpirationPlugin({
-            maxEntries: 500,
+            maxEntries: 100,
             maxAgeSeconds: 60 * 60 * 24 * 7, // 7 days
+            purgeOnQuotaError: true,
           }),
         ],
       }),
@@ -96,12 +133,6 @@ const serwist: Serwist = new Serwist({
           }),
         ],
       }),
-    },
-    {
-      // 🔒 強制所有同源 /api/* 與 Supabase Auth 走 NetworkOnly，嚴禁落入 defaultCache "apis" (防跨帳號快取洩漏與舊資料中毒)
-      // ⚡ 離線讀取委任 L0/L1/L2 (idb-storage)；離線突變委任 IndexedDB SyncQueue (含動態 JWT 刷新與 401 Outbox 凍結)
-      matcher: ({ url, sameOrigin }) => isSensitiveOrDynamicApiRequest({ url, sameOrigin }),
-      handler: new NetworkOnly(),
     },
     {
       // 🖼️ 外部景點圖片與 Next.js 最佳化圖片快取 (嚴格根網域/子網域邊界比對)

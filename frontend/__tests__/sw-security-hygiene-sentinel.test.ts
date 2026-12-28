@@ -6,6 +6,7 @@ import {
   isAllowedDomainOrSubdomain,
   EXTERNAL_CDN_DOMAINS,
   isExternalCdnImageRequest,
+  isImmutableOpenFreeMapTileRequest,
   isSensitiveOrDynamicApiRequest,
   isNavigationFallbackRequest,
   sanitizePushLink,
@@ -290,6 +291,100 @@ describe("🛡️ Security Sentinel: Service Worker Routing, Cache Isolation & T
 
       const gitignore = fs.readFileSync(path.join(repoRoot, ".gitignore"), "utf-8");
       expect(gitignore).toContain("frontend/public/sw.js.map");
+    });
+  });
+
+  describe("Gate 6: Immutable OpenFreeMap Tile CacheFirst, Worker Immutable Header & Preconnect", () => {
+    it("matches only immutable HTTPS timestamped OpenFreeMap .pbf tiles and rejects mutable /planet, queries, spoofed hosts, and non-GET", () => {
+      // Benign immutable snapshot tiles
+      expect(
+        isImmutableOpenFreeMapTileRequest({
+          url: new URL("https://tiles.openfreemap.org/planet/20261220_080001_pt/14/14552/6451.pbf"),
+          request: { method: "GET" },
+          sameOrigin: false,
+        })
+      ).toBe(true);
+      expect(
+        isImmutableOpenFreeMapTileRequest({
+          url: new URL("https://tiles.openfreemap.org./planet/20261220_080001/0/0/0.pbf"),
+          request: { method: "GET" },
+          sameOrigin: false,
+        })
+      ).toBe(true);
+
+      // Mutable pointer, non-tile assets, spoofed hosts, queries, non-HTTPS, non-default ports, POST, sameOrigin
+      const rejectedCases: Array<{
+        rawUrl: string;
+        method?: string;
+        sameOrigin?: boolean;
+      }> = [
+        { rawUrl: "https://tiles.openfreemap.org/planet" },
+        { rawUrl: "https://tiles.openfreemap.org/planet/" },
+        { rawUrl: "https://tiles.openfreemap.org/styles/liberty" },
+        { rawUrl: "https://tiles.openfreemap.org/planet/20261220_080001_pt/14/14552/6451.pbf?v=1" },
+        { rawUrl: "http://tiles.openfreemap.org/planet/20261220_080001_pt/14/14552/6451.pbf" },
+        { rawUrl: "https://tiles.openfreemap.org:8443/planet/20261220_080001_pt/14/14552/6451.pbf" },
+        { rawUrl: "https://tiles.openfreemap.org.evil.com/planet/20261220_080001_pt/14/14552/6451.pbf" },
+        { rawUrl: "https://evil-tiles.openfreemap.org/planet/20261220_080001_pt/14/14552/6451.pbf" },
+        { rawUrl: "https://tiles.openfreemap.org/planet/latest/14/14552/6451.pbf" },
+        { rawUrl: "https://tiles.openfreemap.org/planet/20261220_080001_pt/14/14552/6451.json" },
+        { rawUrl: "https://tiles.openfreemap.org/planet/20261220_080001_pt/14/14552/6451.pbf", method: "POST" },
+        { rawUrl: "https://tiles.openfreemap.org/planet/20261220_080001_pt/14/14552/6451.pbf", sameOrigin: true },
+      ];
+      for (const tc of rejectedCases) {
+        expect(
+          isImmutableOpenFreeMapTileRequest({
+            url: new URL(tc.rawUrl),
+            request: { method: tc.method ?? "GET" },
+            sameOrigin: tc.sameOrigin ?? false,
+          }),
+          `expected reject for ${tc.rawUrl}`
+        ).toBe(false);
+      }
+    });
+
+    it("places NetworkOnly API/Auth guard at index 0 of runtimeCaching and separates map-tiles-immutable ahead of map-tiles", () => {
+      const swSrc = fs.readFileSync(path.join(frontendDir, "app", "sw.ts"), "utf-8");
+      const rcIdx = swSrc.indexOf("runtimeCaching:");
+      const apiGuardIdx = swSrc.indexOf("isSensitiveOrDynamicApiRequest({ url, sameOrigin })", rcIdx);
+      const localDataIdx = swSrc.indexOf('cacheName: "local-data"', rcIdx);
+      const immutableIdx = swSrc.indexOf('cacheName: "map-tiles-immutable"', rcIdx);
+      const mutableIdx = swSrc.indexOf('cacheName: "map-tiles"', rcIdx);
+
+      expect(rcIdx).toBeGreaterThan(-1);
+      expect(apiGuardIdx).toBeGreaterThan(rcIdx);
+      expect(apiGuardIdx).toBeLessThan(localDataIdx);
+      expect(immutableIdx).toBeGreaterThan(localDataIdx);
+      expect(immutableIdx).toBeLessThan(mutableIdx);
+      expect(swSrc).toContain("new CacheableResponsePlugin({ statuses: [200] })");
+      expect(swSrc).toContain("purgeOnQuotaError: true");
+      expect(swSrc).toContain("networkTimeoutSeconds: 4");
+
+      const swBuilt = fs.readFileSync(path.join(frontendDir, "public", "sw.js"), "utf-8");
+      expect(swBuilt).toContain("map-tiles-immutable");
+    });
+
+    it("scopes immutable Cache-Control strictly to versioned MapLibre workers while preserving 5 global security headers and /sw.js exclusion", () => {
+      const nextConfigSrc = fs.readFileSync(path.join(frontendDir, "next.config.mjs"), "utf-8");
+      expect(nextConfigSrc).toContain("source: '/((?!api(?:/|$)|sw\\\\.js$).*)'");
+      expect(nextConfigSrc).toContain(
+        "source: '/maplibre/maplibre-gl-worker-:version([0-9]+\\\\.[0-9]+\\\\.[0-9]+(?:-[0-9A-Za-z._-]+)?).mjs'"
+      );
+      expect(nextConfigSrc).toContain("value: 'public, max-age=31536000, immutable'");
+    });
+
+    it("places anonymous CORS preconnect for tiles.openfreemap.org strictly after high-priority splash preloads in RootLayout", () => {
+      const layoutSrc = fs.readFileSync(path.join(frontendDir, "app", "layout.tsx"), "utf-8");
+      const preloadPlaneIdx = layoutSrc.indexOf('href="/images/tabiji-paper-plane.png"');
+      const preconnectIdx = layoutSrc.indexOf(
+        '<link rel="preconnect" href="https://tiles.openfreemap.org" crossOrigin="anonymous" />'
+      );
+      const dnsPrefetchIdx = layoutSrc.indexOf(
+        '<link rel="dns-prefetch" href="https://tiles.openfreemap.org" />'
+      );
+      expect(preloadPlaneIdx).toBeGreaterThan(-1);
+      expect(preconnectIdx).toBeGreaterThan(preloadPlaneIdx);
+      expect(dnsPrefetchIdx).toBeGreaterThan(preconnectIdx);
     });
   });
 });

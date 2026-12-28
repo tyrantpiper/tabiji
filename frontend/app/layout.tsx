@@ -64,6 +64,9 @@ export default function RootLayout({
         {/* 🚀 開場動畫黑線立繪與紙飛機原生高優先級預載入 (Preload)，杜絕首幀卡頓等待 */}
         <link rel="preload" href="/images/tabiji-art-mask.png" as="image" type="image/png" fetchPriority="high" />
         <link rel="preload" href="/images/tabiji-paper-plane.png" as="image" type="image/png" fetchPriority="high" />
+        {/* 🗺️ 地圖向量瓦片源預連線（嚴格置於首幀高優 Preload 之後，且帶 anonymous 確保複用 MapLibre CORS Socket、零 Cookie 外洩） */}
+        <link rel="preconnect" href="https://tiles.openfreemap.org" crossOrigin="anonymous" />
+        <link rel="dns-prefetch" href="https://tiles.openfreemap.org" />
         {/* 🚀 Zero-FOUC Font Scale Pre-Hydration Sync */}
         <script
           dangerouslySetInnerHTML={{
