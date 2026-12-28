@@ -372,7 +372,7 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
         expect(sitemapRes.some((e) => e.url === 'https://www.tabijiapp.com/official')).toBe(true)
     })
 
-    it('package-lock.json locks Wave 3 maplibre-gl@6.22.0, tailwind-merge@3.7.3, next@16.5.1 and clears all 12 security floors without breaking eslint/tailwind', async () => {
+    it('package-lock.json locks Wave C maplibre-gl@6.23.1, tailwind-merge@3.7.3, next@16.5.1 and clears all security floors (incl. semver@6/7 & parse5@8) without breaking eslint/tailwind', async () => {
         const semverGte = (actual: string | undefined, min: string): boolean => {
             if (!actual) return false
             const a = actual.split('-')[0].split('.').map(Number)
@@ -390,9 +390,11 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
         ) as { packages?: Record<string, { version?: string }> }
         const pkgs = lock.packages || {}
 
-        // Core Wave 3 upgrades & preserved pins
+        // Core Wave C upgrades & preserved pins
         expect(semverGte(pkgs['node_modules/cross-spawn']?.version, '7.1.0')).toBe(true)
-        expect(pkgs['node_modules/maplibre-gl']?.version).toBe('6.22.0')
+        expect(pkgs['node_modules/maplibre-gl']?.version).toBe('6.23.1')
+        expect(pkgs['node_modules/react-map-gl']?.version).toBe('8.1.3')
+        expect(pkgs['node_modules/@vis.gl/react-maplibre']?.version).toBe('8.1.3')
         expect(pkgs['node_modules/tailwind-merge']?.version).toBe('3.7.3')
         expect(semverGte(pkgs['node_modules/next']?.version, '16.5.1')).toBe(true)
         expect(semverGte(pkgs['node_modules/eslint-config-next']?.version, '16.5.1')).toBe(true)
@@ -422,10 +424,77 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
             expect(semverGte(meta.version, '11.0.12'), `${pkgPath} was ${meta.version}`).toBe(true)
         }
 
-        // Physical versioned MapLibre worker URL (no ?v= query) wired across all 4 map components
+        // Wave B1 dev advisory closures: dual-scoped semver@6 (>=6.3.2) & semver@7 (>=7.8.6), parse5@8 (>=8.1.1), orphan dotenv removed
+        const semver6Entries = Object.entries(pkgs).filter(
+            ([k, v]) => k.endsWith('node_modules/semver') && (v.version || '').startsWith('6.'),
+        )
+        expect(semver6Entries.length).toBeGreaterThan(0)
+        for (const [pkgPath, meta] of semver6Entries) {
+            expect(semverGte(meta.version, '6.3.2'), `${pkgPath} was ${meta.version}`).toBe(true)
+        }
+
+        const semver7Entries = Object.entries(pkgs).filter(
+            ([k, v]) => k.endsWith('node_modules/semver') && (v.version || '').startsWith('7.'),
+        )
+        expect(semver7Entries.length).toBeGreaterThan(0)
+        for (const [pkgPath, meta] of semver7Entries) {
+            expect(semverGte(meta.version, '7.8.6'), `${pkgPath} was ${meta.version}`).toBe(true)
+        }
+
+        const parse5Entries = Object.entries(pkgs).filter(([k]) => k.endsWith('node_modules/parse5'))
+        expect(parse5Entries.length).toBeGreaterThan(0)
+        for (const [pkgPath, meta] of parse5Entries) {
+            expect(semverGte(meta.version, '8.1.1'), `${pkgPath} was ${meta.version}`).toBe(true)
+        }
+
+        const frontendPkg = JSON.parse(
+            fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf-8'),
+        ) as {
+            dependencies?: Record<string, string>
+            devDependencies?: Record<string, string>
+            overrides?: Record<string, string>
+        }
+        expect(frontendPkg.dependencies?.dotenv).toBeUndefined()
+        expect(frontendPkg.devDependencies?.dotenv).toBeUndefined()
+        expect(pkgs['node_modules/dotenv']).toBeUndefined()
+
+        // Exact manifest pin & disjoint version-scoped overrides (forbid unscoped semver/parse5 overrides)
+        expect(frontendPkg.dependencies?.['maplibre-gl']).toBe('6.23.1')
+        expect(frontendPkg.overrides?.['semver@^6.0.0']).toBe('^6.3.2')
+        expect(frontendPkg.overrides?.['semver@^7.0.0']).toBe('^7.8.6')
+        expect(frontendPkg.overrides?.['parse5@^8.0.0']).toBe('^8.1.1')
+        expect(frontendPkg.overrides?.['eslint-plugin-react-hooks']).toBe('7.0.1')
+        expect(frontendPkg.overrides?.semver).toBeUndefined()
+        expect(frontendPkg.overrides?.parse5).toBeUndefined()
+
+        // Wave A1 Dependabot safety-net: /frontend ignore uses update-types WITHOUT any versions: key (preserves Security Updates)
+        const dependabotSrc = fs.readFileSync(
+            path.resolve(__dirname, '../../.github/dependabot.yml'),
+            'utf-8',
+        )
+        const dependabotNoComments = dependabotSrc.replace(/#[^\r\n]*/g, '')
+        // Block versions: regardless of block key, YAML sequence item (- versions:), or flow mapping ({ versions: })
+        expect(dependabotNoComments).not.toMatch(/(?:^|[\s,{[-])["']?versions["']?\s*:/m)
+
+        const frontendStart = dependabotNoComments.indexOf('directory: "/frontend"')
+        const backendStart = dependabotNoComments.indexOf('directory: "/backend"')
+        expect(frontendStart).toBeGreaterThan(-1)
+        expect(backendStart).toBeGreaterThan(frontendStart)
+        const frontendBlock = dependabotNoComments.slice(frontendStart, backendStart)
+        expect(frontendBlock).toMatch(
+            /ignore:\s*[\r\n]+\s*-\s*dependency-name:\s*"\*"\s*[\r\n]+\s*update-types:\s*[\r\n]+\s*-\s*"version-update:semver-major"/,
+        )
+        expect(frontendBlock).toMatch(
+            /-\s*dependency-name:\s*"lucide-react"\s*[\r\n]+\s*update-types:\s*[\r\n]+\s*-\s*"version-update:semver-minor"/,
+        )
+        expect(frontendBlock).toMatch(
+            /exclude-patterns:\s*[\r\n]+\s*-\s*"maplibre-gl"\s*[\r\n]+\s*-\s*"react-map-gl"/,
+        )
+
+        // Physical versioned MapLibre worker URL (no ?v= query) wired across all 5 map components
         const { MAPLIBRE_WORKER_URL, MAPLIBRE_WORKER_VERSION } = await import('@/lib/maplibre-worker')
-        expect(MAPLIBRE_WORKER_VERSION).toBe('6.22.0')
-        expect(MAPLIBRE_WORKER_URL).toBe('/maplibre/maplibre-gl-worker-6.22.0.mjs')
+        expect(MAPLIBRE_WORKER_VERSION).toBe('6.23.1')
+        expect(MAPLIBRE_WORKER_URL).toBe('/maplibre/maplibre-gl-worker-6.23.1.mjs')
         expect(MAPLIBRE_WORKER_URL).not.toContain('?')
 
         const mapFiles = [

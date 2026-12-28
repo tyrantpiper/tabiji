@@ -265,6 +265,13 @@ describe("🛡️ Security Sentinel: Service Worker Routing, Cache Isolation & T
       }>;
       expect(manifest.some((entry) => entry.url === "/sw.js" || entry.url === "/sw.js.map")).toBe(false);
       expect(manifest.some((entry) => entry.url === "/")).toBe(true);
+      const installedMapLibre = JSON.parse(
+        fs.readFileSync(path.join(frontendDir, "node_modules", "maplibre-gl", "package.json"), "utf-8")
+      ) as { version: string };
+      const maplibreWorkerEntries = manifest
+        .map((entry) => entry.url)
+        .filter((url) => url.startsWith("/maplibre/maplibre-gl-worker"));
+      expect(maplibreWorkerEntries).toEqual([`/maplibre/maplibre-gl-worker-${installedMapLibre.version}.mjs`]);
       expect(swBuilt).toContain("trips-api-cache");
       expect(swBuilt).toContain("tabiji.invalid");
       expect(fs.existsSync(path.join(repoRoot, ".gitignore"))).toBe(true);

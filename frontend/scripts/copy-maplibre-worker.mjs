@@ -50,7 +50,7 @@ const rawWorkerCode = readFileSync(workerSrc, 'utf-8');
 const cleanWorkerCode = rawWorkerCode.replace(/\r?\n?\/\/[#@]\s*sourceMappingURL=[^\r\n]*/g, '');
 writeFileSync(path.join(dest, versionedWorkerFile), cleanWorkerCode, 'utf-8');
 
-// MapLibre v6.22.0 inlines shared code and ships a 0-byte maplibre-gl-shared.mjs stub; skip 0-byte stubs
+// MapLibre v6.22+ inlines shared code and ships a 0-byte maplibre-gl-shared.mjs stub; skip 0-byte stubs
 const sharedSrc = path.join(dist, 'maplibre-gl-shared.mjs');
 if (existsSync(sharedSrc) && statSync(sharedSrc).size > 0) {
     copyFileSync(sharedSrc, path.join(dest, 'maplibre-gl-shared.mjs'));

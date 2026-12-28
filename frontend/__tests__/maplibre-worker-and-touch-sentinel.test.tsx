@@ -133,13 +133,18 @@ vi.mock("sonner", () => ({
     toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 
-import { MAPLIBRE_WORKER_URL, MAPLIBRE_WORKER_VERSION, configureMapLibreWorker } from "@/lib/maplibre-worker"
+import {
+    MAPLIBRE_WORKER_URL,
+    MAPLIBRE_WORKER_VERSION,
+    configureMapLibreWorker,
+    resolveMapLibreWorkerVersion,
+} from "@/lib/maplibre-worker"
 import DayMap from "@/components/day-map"
 import FullscreenMapModal from "@/components/FullscreenMapModal"
 import { MultiDayMasterMap } from "@/components/itinerary/MultiDayMasterMap"
 import type { Trip } from "@/lib/itinerary-types"
 
-describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sentinel", () => {
+describe("Wave 3 MapLibre v6.23.1 Versioned Worker & Mobile Touch Long-Press Sentinel", () => {
     beforeEach(() => {
         resetCapturedMapProps()
         vi.useFakeTimers()
@@ -153,8 +158,25 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         mockSetWorkerUrl.mockClear()
         configureMapLibreWorker()
         expect(mockSetWorkerUrl).toHaveBeenCalledTimes(1)
-        expect(mockSetWorkerUrl).toHaveBeenCalledWith("/maplibre/maplibre-gl-worker-6.22.0.mjs")
-        expect(MAPLIBRE_WORKER_URL).toBe("/maplibre/maplibre-gl-worker-6.22.0.mjs")
+        expect(mockSetWorkerUrl).toHaveBeenCalledWith("/maplibre/maplibre-gl-worker-6.23.1.mjs")
+        expect(MAPLIBRE_WORKER_URL).toBe("/maplibre/maplibre-gl-worker-6.23.1.mjs")
+
+        // Edge cases: empty/whitespace/malformed/path-traversal/oversized env inputs must safely fall back
+        expect(resolveMapLibreWorkerVersion(undefined)).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("   !@# ")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("../6.23.1")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.23.1..evil")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.23.1-rc?v=1")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.23.1-rc.")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.23.1-.")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.23.1-.rc")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.23.1--rc")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.23.1-")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion(`6.23.1-${"a".repeat(65)}`)).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion(" 6.23.1 ")).toBe("6.23.1")
+        expect(resolveMapLibreWorkerVersion("6.24.0-rc.1")).toBe("6.24.0-rc.1")
+        expect(resolveMapLibreWorkerVersion("6.24.0-alpha-1.2")).toBe("6.24.0-alpha-1.2")
 
         const frontendDir = path.resolve(__dirname, "..")
         const installedPkg = JSON.parse(
@@ -182,8 +204,8 @@ describe("Wave 3 MapLibre v6.22.0 Versioned Worker & Mobile Touch Long-Press Sen
         })
 
         const files = fs.readdirSync(maplibrePublicDir)
-        expect(files).toEqual(["maplibre-gl-worker-6.22.0.mjs"])
-        const workerOutPath = path.join(maplibrePublicDir, "maplibre-gl-worker-6.22.0.mjs")
+        expect(files).toEqual(["maplibre-gl-worker-6.23.1.mjs"])
+        const workerOutPath = path.join(maplibrePublicDir, "maplibre-gl-worker-6.23.1.mjs")
         expect(fs.statSync(workerOutPath).size).toBeGreaterThan(500_000)
         expect(fs.readFileSync(workerOutPath, "utf-8")).not.toMatch(/sourceMappingURL/i)
     })

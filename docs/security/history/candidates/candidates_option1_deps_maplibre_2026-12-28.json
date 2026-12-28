@@ -1,0 +1,20 @@
+[
+  {
+    "id": ".github/dependabot.yml:option1_wave_a_semver_major_ignore_preserves_security_updates",
+    "file_path": ".github/dependabot.yml",
+    "attack_vector": "supply_chain_security_update_suppression",
+    "hypothesis": "Verify whether the newly added ignore rules in .github/dependabot.yml accidentally suppress Dependabot Security Updates (such as using a versions: constraint), use invalid update-types syntax, or break group exclusions for maplibre-gl and react-map-gl."
+  },
+  {
+    "id": "frontend/package.json:option1_wave_b1_c_scoped_overrides_dotenv_removal_maplibre_6231",
+    "file_path": "frontend/package.json",
+    "attack_vector": "dependency_override_scope_and_pin_drift",
+    "hypothesis": "Verify whether adding dual version-scoped overrides (semver@^6.0.0: ^6.3.2, semver@^7.0.0: ^7.8.6, parse5@^8.0.0: ^8.1.1), removing unused devDependency dotenv, and upgrading maplibre-gl to 6.23.1 causes override collisions, removes eslint-plugin-react-hooks@7.0.1 protection, or introduces supply-chain regressions."
+  },
+  {
+    "id": "frontend/lib/maplibre-worker.ts:option1_wave_c_versioned_worker_6231_fallback_sanitization",
+    "file_path": "frontend/lib/maplibre-worker.ts",
+    "attack_vector": "csp_worker_path_traversal_and_version_mismatch",
+    "hypothesis": "Verify whether resolveMapLibreWorkerVersion() and MAPLIBRE_WORKER_URL in frontend/lib/maplibre-worker.ts allow path traversal (../), query-string injection (?v= breaking Serwist PrecacheRoute), empty/whitespace fallback failures, or client-bundle leakage of maplibre-gl/package.json."
+  }
+]

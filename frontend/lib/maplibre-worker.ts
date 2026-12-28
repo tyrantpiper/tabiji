@@ -8,11 +8,23 @@ import { setWorkerUrl } from "maplibre-gl"
  * - Guarantees 100% Serwist PrecacheRoute offline hits (Serwist only ignores utm_* / fbclid queries)
  * - Inlined via next.config.mjs env (NEXT_PUBLIC_MAPLIBRE_VERSION) so maplibre-gl/package.json is never bundled into client chunks
  */
-const FALLBACK_MAPLIBRE_VERSION = "6.22.0"
+const FALLBACK_MAPLIBRE_VERSION = "6.23.1"
+const MAX_MAPLIBRE_VERSION_LEN = 64
+const SAFE_MAPLIBRE_VERSION_RE =
+    /^[0-9]+(?:\.[0-9]+){1,2}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/
 
-export const MAPLIBRE_WORKER_VERSION = String(
-    process.env.NEXT_PUBLIC_MAPLIBRE_VERSION || FALLBACK_MAPLIBRE_VERSION
-).replace(/[^0-9A-Za-z._-]/g, "")
+export function resolveMapLibreWorkerVersion(rawVersion: string | undefined): string {
+    const trimmed = String(rawVersion ?? "").trim()
+    return trimmed.length <= MAX_MAPLIBRE_VERSION_LEN &&
+        SAFE_MAPLIBRE_VERSION_RE.test(trimmed) &&
+        !trimmed.includes("..")
+        ? trimmed
+        : FALLBACK_MAPLIBRE_VERSION
+}
+
+export const MAPLIBRE_WORKER_VERSION = resolveMapLibreWorkerVersion(
+    process.env.NEXT_PUBLIC_MAPLIBRE_VERSION
+)
 export const MAPLIBRE_WORKER_FILENAME = `maplibre-gl-worker-${MAPLIBRE_WORKER_VERSION}.mjs`
 export const MAPLIBRE_WORKER_URL = `/maplibre/${MAPLIBRE_WORKER_FILENAME}`
 
