@@ -32,6 +32,10 @@ const {
         addLayer: ReturnType<typeof vi.fn>
         getLayer: ReturnType<typeof vi.fn>
         setLayoutProperty: ReturnType<typeof vi.fn>
+        setPaintProperty: ReturnType<typeof vi.fn>
+        getPitch: ReturnType<typeof vi.fn>
+        getTerrain: ReturnType<typeof vi.fn>
+        setTerrain: ReturnType<typeof vi.fn>
         getStyle: ReturnType<typeof vi.fn>
         getGlobalState: ReturnType<typeof vi.fn>
         setGlobalStateProperty: ReturnType<typeof vi.fn>
@@ -66,6 +70,10 @@ const {
                     existing.layout = { ...(existing.layout as Record<string, unknown> | undefined), [prop]: val }
                 }
             }),
+            setPaintProperty: vi.fn(),
+            getPitch: vi.fn(() => 0),
+            getTerrain: vi.fn(() => null),
+            setTerrain: vi.fn(),
             getStyle: vi.fn(() => ({
                 version: 8,
                 sources: {},
@@ -277,7 +285,8 @@ describe("DayMap cross-region & straight-line route-line styling regression", ()
         expect(paint).toEqual({
             "line-color": "#94a3b8",
             "line-width": 3,
-            "line-opacity": 0.6,
+            "line-opacity": 1,
+            "line-layer-opacity": 0.6,
             "line-dasharray": [2, 2],
         })
     })
@@ -315,7 +324,8 @@ describe("DayMap cross-region & straight-line route-line styling regression", ()
         expect(getCapturedLayer("route-line")?.paint).toEqual({
             "line-color": "#94a3b8",
             "line-width": 3,
-            "line-opacity": 0.6,
+            "line-opacity": 1,
+            "line-layer-opacity": 0.6,
             "line-dasharray": [2, 2],
         })
 
@@ -355,7 +365,8 @@ describe("DayMap cross-region & straight-line route-line styling regression", ()
         expect(getCapturedLayer("route-line")?.paint).toEqual({
             "line-color": "#22c55e",
             "line-width": 5,
-            "line-opacity": 0.8,
+            "line-opacity": 1,
+            "line-layer-opacity": 0.8,
             "line-dasharray": [1, 0],
         })
     })
@@ -391,7 +402,8 @@ describe("DayMap cross-region & straight-line route-line styling regression", ()
             expect(getCapturedLayer("route-line")?.paint).toEqual({
                 "line-color": "#94a3b8",
                 "line-width": 3,
-                "line-opacity": 0.6,
+                "line-opacity": 1,
+                "line-layer-opacity": 0.6,
                 "line-dasharray": [2, 2],
             })
         })
@@ -406,7 +418,8 @@ describe("DayMap cross-region & straight-line route-line styling regression", ()
         expect(getCapturedLayer("route-line")?.paint).toEqual({
             "line-color": "#94a3b8",
             "line-width": 3,
-            "line-opacity": 0.6,
+            "line-opacity": 1,
+            "line-layer-opacity": 0.6,
             "line-dasharray": [2, 2],
         })
 
@@ -424,10 +437,45 @@ describe("DayMap cross-region & straight-line route-line styling regression", ()
             expect(getCapturedLayer("route-line")?.paint).toEqual({
                 "line-color": "#3b82f6",
                 "line-width": 5,
-                "line-opacity": 0.8,
+                "line-opacity": 1,
+                "line-layer-opacity": 0.8,
                 "line-dasharray": [1, 0],
             })
         })
+    })
+
+    it("synchronously reconciles stale satellite layers and unloads leftover 3D terrain on reuseMaps={true} onLoad", () => {
+        render(<DayMap activities={[]} />)
+
+        const mapInst = getCreatedMaps()[0]
+        // Simulate a reused MapLibre instance that was unmounted while in satellite mode with 3D terrain ON
+        mapInst.sources.add("satellite")
+        mapInst.sources.add("mapterhorn-terrain")
+        mapInst.layers.set("background", { id: "background", type: "background", layout: { visibility: "none" } })
+        mapInst.layers.set("satellite-layer", { id: "satellite-layer", type: "raster", layout: { visibility: "visible" } })
+        mapInst.layers.set("terrain-hillshade", { id: "terrain-hillshade", type: "hillshade", layout: { visibility: "none" } })
+        mapInst.getStyle.mockReturnValue({
+            version: 8,
+            sources: {},
+            layers: [
+                { id: "satellite-layer", type: "raster" },
+                { id: "background", type: "background" },
+                { id: "terrain-hillshade", type: "hillshade" },
+                { id: "waterway_line_label", type: "symbol", layout: { "text-field": ["get", "name"] } },
+            ],
+        })
+        mapInst.getPitch.mockReturnValue(0)
+        mapInst.getTerrain.mockReturnValue({ source: "mapterhorn-terrain", exaggeration: 1.2 })
+
+        act(() => {
+            triggerLatestMapLoad()
+        })
+
+        // All stale satellite/background/hillshade/terrain states must be reconciled synchronously on load
+        expect(mapInst.setLayoutProperty).toHaveBeenCalledWith("background", "visibility", "visible")
+        expect(mapInst.setLayoutProperty).toHaveBeenCalledWith("satellite-layer", "visibility", "none")
+        expect(mapInst.setLayoutProperty).toHaveBeenCalledWith("terrain-hillshade", "visibility", "visible")
+        expect(mapInst.setTerrain).toHaveBeenCalledWith(null)
     })
 })
 
@@ -571,5 +619,73 @@ describe("FullscreenMapModal close/reopen mapMode & mapLoaded sync regression", 
             }),
             "waterway_line_label"
         )
+    })
+
+    it("anchors satellite-layer before building-3d when present and hides terrain-hillshade in satellite mode", () => {
+        const { container } = render(
+            <FullscreenMapModal
+                isOpen={true}
+                onClose={vi.fn()}
+                initialViewState={{ latitude: 35.6812, longitude: 139.7671, zoom: 12 }}
+                activities={[
+                    { id: "p1", place: "Shinjuku", lat: 35.68, lng: 139.7 },
+                    { id: "p2", place: "Tokyo Tower", lat: 35.66, lng: 139.75 },
+                ]}
+            />
+        )
+
+        const mapInst = getCreatedMaps()[0]
+        mapInst.layers.set("terrain-hillshade", { id: "terrain-hillshade", type: "hillshade", layout: { visibility: "visible" } })
+        mapInst.getStyle.mockReturnValue({
+            version: 8,
+            sources: {},
+            layers: [
+                { id: "background", type: "background" },
+                { id: "terrain-hillshade", type: "hillshade" },
+                { id: "building-3d", type: "fill-extrusion" },
+                { id: "waterway_line_label", type: "symbol", layout: { "text-field": ["get", "name"] } },
+            ],
+        })
+
+        act(() => {
+            triggerLatestMapLoad()
+        })
+
+        expect(mapInst.addLayer).toHaveBeenCalledWith(
+            expect.objectContaining({
+                id: "satellite-layer",
+                layout: { visibility: "none" },
+            }),
+            "building-3d"
+        )
+        expect(mapInst.setLayoutProperty).toHaveBeenCalledWith("terrain-hillshade", "visibility", "visible")
+
+        // Route layer uses line-layer-opacity
+        expect(getCapturedLayer("route")?.paint).toEqual({
+            "line-color": "#6366f1",
+            "line-width": 4,
+            "line-opacity": 1,
+            "line-layer-opacity": 0.8,
+        })
+
+        // Switching to satellite hides terrain-hillshade
+        const satelliteBtn = container.querySelector("button.bottom-24.right-4") as HTMLButtonElement
+        fireEvent.click(satelliteBtn)
+        expect(mapInst.setLayoutProperty).toHaveBeenCalledWith("satellite-layer", "visibility", "visible")
+        expect(mapInst.setLayoutProperty).toHaveBeenCalledWith("terrain-hillshade", "visibility", "none")
+
+        // Mid-style-swap safety: if setLayoutProperty('satellite-layer', ...) throws 'Style is not done loading',
+        // toggleMapMode must NOT crash and must still invoke syncHillshadeVisibility for the new mode
+        mapInst.setLayoutProperty.mockImplementation((layerId: string, prop: string, val: unknown) => {
+            if (layerId === "satellite-layer") {
+                throw new Error("Style is not done loading")
+            }
+            const existing = mapInst.layers.get(layerId)
+            if (existing) {
+                existing.layout = { ...(existing.layout as Record<string, unknown> | undefined), [prop]: val }
+            }
+        })
+        expect(() => fireEvent.click(satelliteBtn)).not.toThrow()
+        expect(mapInst.layers.get("terrain-hillshade")?.layout).toEqual({ visibility: "visible" })
     })
 })

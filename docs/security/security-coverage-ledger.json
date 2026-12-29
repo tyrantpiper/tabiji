@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-28T07:21:11Z",
+  "last_audit_date": "2026-12-29T10:19:08Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 710,
-    "audited_targets": 710,
+    "total_targets": 715,
+    "audited_targets": 715,
     "verified_vulnerabilities": 0,
     "remediated_vulnerabilities": 408,
-    "dismissed_hypotheses": 302
+    "dismissed_hypotheses": 307
   },
   "targets": [
     {
@@ -9573,6 +9573,77 @@
       "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-28_map_tile_perf.md",
       "validator_details": "Verified safe by agy.exe --sandbox (fast, post-edit): 經靜態檢視，RootLayout 的 <head> 區段已完整滿足所有品質與資安要求：(1) preconnect 標籤（<link rel=\"preconnect\" href=\"https://tiles.openfreemap.org\" crossOrigin=\"anonymous\" />）正確使用 React 駝峰屬性 crossOrigin=\"anonymous\"，可建立無憑證（zero-cookie）的匿名 CORS Socket 連線池，供 MapLibre 預設的跨源 CORS fetch 直接複用，避免 Socket 池不匹配導致重複 TLS 交握或憑證外洩；(2) dns-prefetch 標籤（<link rel=\"dns-prefetch\" href=\"https://tiles.o...",
       "audited_at": "2026-12-28T07:21:11Z"
+    },
+    {
+      "id": "frontend/lib/map-visual-enhancement.ts:style_transform_immutability_dual_dem_404_and_resolver_hardening",
+      "target_type": "frontend_map_style_engine",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "style_mutation_dos_and_tile_404_bypass",
+        "shared_arraybuffer_worker_detachment",
+        "reuse_maps_resolver_duplicate_registration"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-29_map_visual_upgrade.md",
+      "validator_details": "Verified by isolated agy.exe --sandbox (findings_map_visual_upgrade_2026-12-29.json, 5/5 DISMISSED): enhanceItineraryMapStyle immutably clones sources/layers/light/sky/building-3d, places terrain-hillshade strictly below water and above opaque background layers, gates fallback building-3d on nextSources.openmaptiles && !hasAnyBuilding3dId (zero duplicate IDs), separates mapterhorn-hillshade (maxzoom:12) from mapterhorn-terrain (TileJSON default for JP z14-z16 3D terrain) eliminating both z13 404s under roundZoom/allowVariableZoom and MapLibre shared-source warnings, and attachMissingStyleImageResolver enforces non-empty string guard, fresh 4-byte .slice() RGBA buffer, WeakSet idempotency, and __resetVisualEnhancementRegistryForTesting().",
+      "audited_at": "2026-12-29T10:19:08Z",
+      "resolution": "Enforced in frontend/__tests__/map-visual-enhancement-sentinel.test.ts and frontend/__tests__/map-route-and-modal-regression.test.tsx"
+    },
+    {
+      "id": "frontend/components/day-map.tsx:visual_upgrade_satellite_stale_closure_and_layer_regression",
+      "target_type": "frontend_map_component",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "state_desync_and_uncaught_style_exception",
+        "reuse_maps_stale_closure",
+        "duplicate_3d_building_layer_zfighting"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-29_map_visual_upgrade.md",
+      "validator_details": "Verified by isolated agy.exe --sandbox (findings_map_visual_upgrade_2026-12-29.json, 5/5 DISMISSED): updateLayerVisibility uses getStyle?.() with per-layer getLayer?.() + try/catch guards (FP-173) and accepts optional targetMap for atomic onLoad reconciliation; handleMapLoad reads mapModeRef.current/langRef.current and e?.target fallback and calls updateLayerVisibility(isSatellite, map) + syncDynamicTerrainByPitch(map), while initialViewState explicitly resets pitch:0/bearing:0 preventing stuck 3D terrain/pitch across reuseMaps=true remounts; eliminates duplicate 3d-buildings and deprecated styleimagemissing listener; upgrades route-line and mapillary-sequences to line-layer-opacity.",
+      "audited_at": "2026-12-29T10:19:08Z",
+      "resolution": "Enforced in frontend/__tests__/map-visual-enhancement-sentinel.test.ts and frontend/__tests__/map-route-and-modal-regression.test.tsx"
+    },
+    {
+      "id": "frontend/components/FullscreenMapModal.tsx:visual_upgrade_satellite_anchor_pitch_and_close_reopen_sync",
+      "target_type": "frontend_map_component",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "layer_topology_inversion_and_lifecycle_race",
+        "pitch_setstate_frame_drop"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-29_map_visual_upgrade.md",
+      "validator_details": "Verified by isolated agy.exe --sandbox (findings_map_visual_upgrade_2026-12-29.json, 5/5 DISMISSED after remediating mid-style-swap toggleMapMode setLayoutProperty throw): preserves render-phase close/reopen mapLoaded/mapMode reset and mapModeRef sync, adds © Esri satellite attribution, anchors satellite-layer strictly below building-3d via getSatelliteAnchorLayerId (FP-172 fallback to text-field symbol), wraps setLayoutProperty('satellite-layer', ...) in try/catch in both handleMapLoad and toggleMapMode so mid-style-swap exceptions never abort syncHillshadeVisibility, delegates onLoad/onPitch/onMoveEnd imperatively to syncDynamicTerrainByPitch with 0 React setState calls (FP-003), and upgrades route layer to line-layer-opacity.",
+      "audited_at": "2026-12-29T10:19:08Z",
+      "resolution": "Enforced in frontend/__tests__/map-visual-enhancement-sentinel.test.ts and frontend/__tests__/map-route-and-modal-regression.test.tsx"
+    },
+    {
+      "id": "frontend/components/itinerary/MultiDayMasterMap.tsx:visual_upgrade_imperative_satellite_split_routes_and_tour_pitch",
+      "target_type": "frontend_map_component",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "declarative_layer_regression_and_race_condition",
+        "satellite_occluding_labels_and_3d_buildings"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-29_map_visual_upgrade.md",
+      "validator_details": "Verified by isolated agy.exe --sandbox (findings_map_visual_upgrade_2026-12-29.json, 5/5 DISMISSED): moves satellite-layer to imperative onLoad (with © Esri attribution) anchored before building-3d with mapModeRef + [mapMode, mapLoaded] effect sync and minimal-mock typeof/try-catch guards, splits dimmed/focus routes cleanly preserving line-offset and transit line-dasharray while eliminating overlap darkening via line-layer-opacity, preserves setIsMapMoving(false) in onMoveEnd, and syncs 3D terrain on load/pitch/3D tour >=30deg.",
+      "audited_at": "2026-12-29T10:19:08Z",
+      "resolution": "Enforced in frontend/__tests__/map-visual-enhancement-sentinel.test.ts and frontend/__tests__/map-route-and-modal-regression.test.tsx"
+    },
+    {
+      "id": "frontend/components/poi/PoiPoolMap.tsx:visual_upgrade_flat_isolation_and_resolver_lifecycle",
+      "target_type": "frontend_map_component",
+      "trust_boundary": "browser_to_edge",
+      "vectors_checked": [
+        "scope_creep_and_partner_isolation_breach"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-29_map_visual_upgrade.md",
+      "validator_details": "Verified by isolated agy.exe --sandbox (findings_map_visual_upgrade_2026-12-29.json, 5/5 DISMISSED): mounts enhanceItineraryMapStyle and attachMissingStyleImageResolver on onLoad/onStyleData while keeping PoiPoolMap strictly flat 2D (zero setTerrain/pitch handlers), preserving useMapLanguageSync/syncMapLanguage, and keeping PartnerSpatialMap.tsx 100% isolated on pure localizeOpenFreeMapStyle (AD-321/325).",
+      "audited_at": "2026-12-29T10:19:08Z",
+      "resolution": "Enforced in frontend/__tests__/map-visual-enhancement-sentinel.test.ts and frontend/__tests__/map-route-and-modal-regression.test.tsx"
     }
   ],
   "known_design_intents": {

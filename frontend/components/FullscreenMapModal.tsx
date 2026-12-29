@@ -12,12 +12,18 @@ configureMapLibreWorker()
 import { Input } from "@/components/ui/input"
 import { MAP_STYLES } from "@/lib/constants"
 import {
-    localizeOpenFreeMapStyle,
     syncMapLanguage,
     useMapLanguageSync,
     isLocalizableNameLayer,
     extractLocalizedFeatureName,
 } from "@/lib/map-localization"
+import {
+    enhanceItineraryMapStyle,
+    attachMissingStyleImageResolver,
+    syncDynamicTerrainByPitch,
+    syncHillshadeVisibility,
+    getSatelliteAnchorLayerId,
+} from "@/lib/map-visual-enhancement"
 import { geocodeApi } from "@/lib/api"
 import POIDetailDrawer, { POIBasicData } from "@/components/POIDetailDrawer"
 import { useLocalGeocode } from "@/hooks/useLocalGeocode"
@@ -401,37 +407,49 @@ export default function FullscreenMapModal({
         if (!map) return
 
         syncMapLanguage(map, langRef.current)
+        attachMissingStyleImageResolver(map)
 
         if (!map.getSource('satellite')) {
             map.addSource('satellite', {
                 type: 'raster',
                 tiles: [MAP_STYLES.SATELLITE],
-                tileSize: 256
+                tileSize: 256,
+                attribution: '© Esri'
             })
         }
-        const satelliteVisibility = mapModeRef.current === 'satellite' ? 'visible' : 'none'
+        const isSatellite = mapModeRef.current === 'satellite'
+        const satelliteVisibility = isSatellite ? 'visible' : 'none'
         if (!map.getLayer('satellite-layer')) {
-            // 插於首個具 text-field 的 symbol 層之前（例如 waterway_line_label，嚴禁插於 road_one_way_arrow 之前）
-            const layers = map.getStyle()?.layers || []
-            const firstLabelLayerId = layers.find(
-                (layer) => layer.type === 'symbol' && 'layout' in layer && Boolean(layer.layout?.['text-field'])
-            )?.id
+            // 錨定於 building-3d 之前（保留半透明 3D 建築與地名標籤；無 building-3d 則回退首個 text-field symbol 層，守住 FP-172）
+            const anchorLayerId = getSatelliteAnchorLayerId(map)
             map.addLayer({
                 id: 'satellite-layer',
                 type: 'raster',
                 source: 'satellite',
                 layout: { visibility: satelliteVisibility }
-            }, firstLabelLayerId)
+            }, anchorLayerId)
         } else {
-            map.setLayoutProperty('satellite-layer', 'visibility', satelliteVisibility)
+            try {
+                map.setLayoutProperty('satellite-layer', 'visibility', satelliteVisibility)
+            } catch {
+                // 樣式重載中略過
+            }
         }
+        syncHillshadeVisibility(map, isSatellite)
+        syncDynamicTerrainByPitch(map)
     }, [])
 
     const handleStyleData = useCallback((e?: MapStyleDataEvent) => {
         const map = e?.target ?? mapRef.current?.getMap()
         if (map) {
+            attachMissingStyleImageResolver(map)
             syncMapLanguage(map, langRef.current)
         }
+    }, [])
+
+    // 🏔️ 動態 3D 地形傾斜聯動 (pitch >= 30° 啟用 1.2x 3D 地形，<= 15° 歸零維持 60 FPS)
+    const handlePitchCheck = useCallback(() => {
+        syncDynamicTerrainByPitch(mapRef.current?.getMap())
     }, [])
 
     // 切換衛星模式
@@ -442,9 +460,15 @@ export default function FullscreenMapModal({
         const newMode = mapModeRef.current === 'standard' ? 'satellite' : 'standard'
         mapModeRef.current = newMode
         setMapMode(newMode)
+        const isSatellite = newMode === 'satellite'
         if (map.getLayer('satellite-layer')) {
-            map.setLayoutProperty('satellite-layer', 'visibility', newMode === 'satellite' ? 'visible' : 'none')
+            try {
+                map.setLayoutProperty('satellite-layer', 'visibility', isSatellite ? 'visible' : 'none')
+            } catch {
+                // 樣式重載中略過
+            }
         }
+        syncHillshadeVisibility(map, isSatellite)
     }, [mapLoaded])
 
     // POI 點擊（採單一真相過濾名稱層並依當前語系提取名稱）
@@ -601,11 +625,13 @@ export default function FullscreenMapModal({
                     initialViewState={initialViewState}
                     style={{ width: "100%", height: "100%" }}
                     mapStyle={MAP_STYLES.VECTOR}
-                    transformStyle={localizeOpenFreeMapStyle}
+                    transformStyle={enhanceItineraryMapStyle}
                     globalState={initialGlobalState}
                     onLoad={handleMapLoad}
                     onStyleData={handleStyleData}
                     onMoveStart={handleMapMoveStart}
+                    onMoveEnd={handlePitchCheck}
+                    onPitch={handlePitchCheck}
                     onMouseDown={handlePointerStart}
                     onMouseMove={handlePointerMove}
                     onMouseUp={handlePointerEnd}
@@ -647,7 +673,8 @@ export default function FullscreenMapModal({
                                 paint={{
                                     "line-color": "#6366f1",
                                     "line-width": 4,
-                                    "line-opacity": 0.8
+                                    "line-opacity": 1,
+                                    "line-layer-opacity": 0.8
                                 }}
                             />
                         </Source>

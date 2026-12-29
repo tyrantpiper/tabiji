@@ -12,12 +12,18 @@ configureMapLibreWorker()
 import { Trip, Activity } from "@/lib/itinerary-types"
 import { MAP_STYLES, MAPILLARY } from "@/lib/constants"
 import {
-    localizeOpenFreeMapStyle,
     syncMapLanguage,
     useMapLanguageSync,
     isLocalizableNameLayer,
     extractLocalizedFeatureName,
 } from "@/lib/map-localization"
+import {
+    enhanceItineraryMapStyle,
+    attachMissingStyleImageResolver,
+    syncDynamicTerrainByPitch,
+    syncHillshadeVisibility,
+    getSatelliteAnchorLayerId,
+} from "@/lib/map-visual-enhancement"
 import { resolveTripTotalDays } from "@/lib/trip-days"
 import { useLanguage } from "@/lib/LanguageContext"
 import POIDetailDrawer, { POIBasicData } from "@/components/POIDetailDrawer"
@@ -104,6 +110,10 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
 
     const [activeDay, setActiveDay] = useState<number>(0) // 0 = ALL (全天高亮)
     const [mapMode, setMapMode] = useState<'standard' | 'satellite'>('standard')
+    const mapModeRef = useRef(mapMode)
+    useEffect(() => {
+        mapModeRef.current = mapMode
+    }, [mapMode])
 
     // POI 抽屜狀態
     const [selectedPOI, setSelectedPOI] = useState<POIBasicData | null>(null)
@@ -162,6 +172,27 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
 
     const mapRef = useRef<MapRef>(null)
     const bindMapRef = useMapLanguageSync(mapRef, lang, mapLoaded)
+
+    // 🛰️ 同步衛星底圖與山脈陰影可見性（避開 isStyleLoaded() 載磚誤判 FP-173）
+    useEffect(() => {
+        if (!mapLoaded) return
+        const map = mapRef.current?.getMap?.()
+        if (!map || !map.getStyle?.()) return
+        const isSatellite = mapMode === 'satellite'
+        if (map.getLayer?.('satellite-layer')) {
+            try {
+                map.setLayoutProperty('satellite-layer', 'visibility', isSatellite ? 'visible' : 'none')
+            } catch {
+                // 樣式重載中略過
+            }
+        }
+        syncHillshadeVisibility(map, isSatellite)
+    }, [mapMode, mapLoaded])
+
+    // 🏔️ 動態 3D 地形傾斜聯動（含 3D 巡航導覽 CRUISE_PITCH=60° 與手動傾斜）
+    const handlePitchCheck = useCallback(() => {
+        syncDynamicTerrainByPitch(mapRef.current?.getMap?.())
+    }, [])
 
     // 🌐 2026 神經地圖雙向聯動監聽器 (接收 ChatWidget / POIPreviewCard 運鏡信號)
     useEffect(() => {
@@ -964,19 +995,48 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                         ref={bindMapRef}
                         initialViewState={initialCenter}
                         mapStyle={MAP_STYLES.VECTOR}
-                        transformStyle={localizeOpenFreeMapStyle}
+                        transformStyle={enhanceItineraryMapStyle}
                         globalState={initialGlobalState}
                         onLoad={(e: MapEvent) => {
                             setMapLoaded(true)
                             const map = e?.target ?? mapRef.current?.getMap()
                             if (map) {
                                 syncMapLanguage(map, langRef.current)
+                                attachMissingStyleImageResolver(map)
+                                const isSatellite = mapModeRef.current === 'satellite'
+                                const satelliteVisibility = isSatellite ? 'visible' : 'none'
+                                try {
+                                    if (typeof map.getSource === 'function' && typeof map.addSource === 'function' && !map.getSource('satellite')) {
+                                        map.addSource('satellite', {
+                                            type: 'raster',
+                                            tiles: [MAP_STYLES.SATELLITE],
+                                            tileSize: 256,
+                                            attribution: '© Esri',
+                                        })
+                                    }
+                                    if (typeof map.getLayer === 'function' && typeof map.addLayer === 'function' && !map.getLayer('satellite-layer')) {
+                                        const anchorLayerId = getSatelliteAnchorLayerId(map)
+                                        map.addLayer({
+                                            id: 'satellite-layer',
+                                            type: 'raster',
+                                            source: 'satellite',
+                                            layout: { visibility: satelliteVisibility },
+                                        }, anchorLayerId)
+                                    } else if (typeof map.setLayoutProperty === 'function' && map.getLayer?.('satellite-layer')) {
+                                        map.setLayoutProperty('satellite-layer', 'visibility', satelliteVisibility)
+                                    }
+                                } catch {
+                                    // 安全降級：避免樣式切換中斷或極簡 mock 拋錯
+                                }
+                                syncHillshadeVisibility(map, isSatellite)
+                                syncDynamicTerrainByPitch(map)
                             }
                             fitMapToBounds(mapRef.current)
                         }}
                         onStyleData={(e: MapStyleDataEvent) => {
                             const map = e?.target ?? mapRef.current?.getMap()
                             if (map) {
+                                attachMissingStyleImageResolver(map)
                                 syncMapLanguage(map, langRef.current)
                             }
                         }}
@@ -986,7 +1046,9 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                         }}
                         onMoveEnd={() => {
                             setIsMapMoving(false)
+                            handlePitchCheck()
                         }}
+                        onPitch={handlePitchCheck}
                         onMouseDown={handlePointerStart}
                         onMouseMove={handlePointerMove}
                         onMouseUp={handlePointerEnd}
@@ -1002,16 +1064,7 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                         attributionControl={false}
                         style={{ width: "100%", height: "100%" }}
                     >
-                        {/* 衛星影像 Source & Layer (底層) */}
-                        <Source id="satellite-source" type="raster" tiles={[MAP_STYLES.SATELLITE]} tileSize={256}>
-                            <Layer
-                                id="satellite-layer"
-                                type="raster"
-                                layout={{ visibility: mapMode === 'satellite' ? 'visible' : 'none' }}
-                            />
-                        </Source>
-
-                        {/* 📸 Mapillary 街景覆蓋向量圖層 (宣告式拓撲，在彩帶之下) */}
+                        {/* 📸 Mapillary 街景覆蓋向量圖層 (宣告式拓撲，在彩帶之下；衛星圖層於 onLoad 錨定於 building-3d 之前) */}
                         {isMapillaryAvailable() && MAPILLARY.TOKEN && (
                             <Source
                                 id="mapillary-coverage"
@@ -1028,7 +1081,8 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                                     paint={{
                                         'line-color': '#05CB63',
                                         'line-width': 2,
-                                        'line-opacity': 0.7,
+                                        'line-opacity': 1,
+                                        'line-layer-opacity': 0.7,
                                     }}
                                 />
                                 <Layer
@@ -1047,55 +1101,84 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                             </Source>
                         )}
 
-                        {/* 路線渲染 Source */}
+                        {/* 路線渲染 Source（拆分淡化底層與焦點上層，全數升級 line-layer-opacity 消滅交叉折返疊色暗塊） */}
                         <Source id="multi-day-route-source" type="geojson" data={featureCollection}>
-                            {/* 1. 當日發光柔光層 (Glow Layer) - 提供微霓虹立體質感 */}
+                            {/* 1a. 非焦點天柔光層 (下層，activeDay === 0 時隱藏零無效繪製) */}
                             <Layer
-                                id="multi-day-glow-layer"
+                                id="multi-day-glow-dimmed-layer"
                                 type="line"
-                                filter={["==", ["get", "isInterDay"], false]}
-                                layout={{ "line-cap": "round", "line-join": "round" }}
+                                filter={["all", ["==", ["get", "isInterDay"], false], ["!=", ["get", "day"], activeDay]]}
+                                layout={{
+                                    "line-cap": "round",
+                                    "line-join": "round",
+                                    visibility: activeDay === 0 ? "none" : "visible",
+                                }}
                                 paint={{
                                     "line-color": ["get", "color"],
-                                    "line-width": [
-                                        "case",
-                                        ["==", ["get", "day"], activeDay],
-                                        9,
-                                        ["case", ["==", activeDay, 0], 7.5, 3]
-                                    ],
-                                    "line-opacity": [
-                                        "case",
-                                        ["==", ["get", "day"], activeDay],
-                                        0.38,
-                                        ["case", ["==", activeDay, 0], 0.24, 0.05]
-                                    ],
-                                    "line-blur": 3
+                                    "line-width": 3,
+                                    "line-opacity": 1,
+                                    "line-layer-opacity": 0.05,
+                                    "line-blur": 3,
                                 }}
                             />
 
-                            {/* 2. 當日核心軌跡彩帶 (Daily Core Route) */}
+                            {/* 1b. 非焦點天核心彩帶 (下層，activeDay === 0 時隱藏零無效繪製) */}
                             <Layer
-                                id="multi-day-core-layer"
+                                id="multi-day-core-dimmed-layer"
                                 type="line"
-                                filter={["==", ["get", "isInterDay"], false]}
+                                filter={["all", ["==", ["get", "isInterDay"], false], ["!=", ["get", "day"], activeDay]]}
+                                layout={{
+                                    "line-cap": "round",
+                                    "line-join": "round",
+                                    visibility: activeDay === 0 ? "none" : "visible",
+                                }}
+                                paint={{
+                                    "line-color": ["get", "color"],
+                                    "line-width": 1.8,
+                                    "line-opacity": 1,
+                                    "line-layer-opacity": 0.2,
+                                    "line-offset": ["*", ["-", ["get", "day"], 1], 1.2],
+                                    ...(mode === 'transit' ? { "line-dasharray": [2, 2] } : {}),
+                                }}
+                            />
+
+                            {/* 2a. 全覽或當日焦點柔光層 (上層) */}
+                            <Layer
+                                id="multi-day-glow-focus-layer"
+                                type="line"
+                                filter={
+                                    activeDay === 0
+                                        ? ["==", ["get", "isInterDay"], false]
+                                        : ["all", ["==", ["get", "isInterDay"], false], ["==", ["get", "day"], activeDay]]
+                                }
                                 layout={{ "line-cap": "round", "line-join": "round" }}
                                 paint={{
                                     "line-color": ["get", "color"],
-                                    "line-width": [
-                                        "case",
-                                        ["==", ["get", "day"], activeDay],
-                                        5.5,
-                                        ["case", ["==", activeDay, 0], 4, 1.8]
-                                    ],
-                                    "line-opacity": [
-                                        "case",
-                                        ["==", ["get", "day"], activeDay],
-                                        1.0,
-                                        ["case", ["==", activeDay, 0], 0.92, 0.2]
-                                    ],
+                                    "line-width": activeDay === 0 ? 7.5 : 9,
+                                    "line-opacity": 1,
+                                    "line-layer-opacity": activeDay === 0 ? 0.24 : 0.38,
+                                    "line-blur": 3,
+                                }}
+                            />
+
+                            {/* 2b. 全覽或當日焦點核心彩帶 (最上層) */}
+                            <Layer
+                                id="multi-day-core-focus-layer"
+                                type="line"
+                                filter={
+                                    activeDay === 0
+                                        ? ["==", ["get", "isInterDay"], false]
+                                        : ["all", ["==", ["get", "isInterDay"], false], ["==", ["get", "day"], activeDay]]
+                                }
+                                layout={{ "line-cap": "round", "line-join": "round" }}
+                                paint={{
+                                    "line-color": ["get", "color"],
+                                    "line-width": activeDay === 0 ? 4 : 5.5,
+                                    "line-opacity": 1,
+                                    "line-layer-opacity": activeDay === 0 ? 0.92 : 1.0,
                                     // 依天數做輕量平行側移，避免相同幹道路段重疊覆蓋
                                     "line-offset": ["*", ["-", ["get", "day"], 1], 1.2],
-                                    ...(mode === 'transit' ? { "line-dasharray": [2, 2] } : {})
+                                    ...(mode === 'transit' ? { "line-dasharray": [2, 2] } : {}),
                                 }}
                             />
 
@@ -1109,12 +1192,8 @@ function MultiDayMasterMapComponent({ trip, selectedDay, onSelectDay, onScrollTo
                                     "line-color": "#94A3B8",
                                     "line-width": 2.2,
                                     "line-dasharray": ["literal", [2, 3]],
-                                    "line-opacity": [
-                                        "case",
-                                        ["==", activeDay, 0],
-                                        0.65,
-                                        0.15
-                                    ]
+                                    "line-opacity": 1,
+                                    "line-layer-opacity": activeDay === 0 ? 0.65 : 0.15,
                                 }}
                             />
                         </Source>

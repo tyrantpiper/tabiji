@@ -18,13 +18,18 @@ import { usePoiPool } from "@/lib/hooks/usePoiPool"
 import { POIItem } from "@/lib/poi-types"
 import { MAP_STYLES, MAPILLARY } from "@/lib/constants"
 import {
-    localizeOpenFreeMapStyle,
     syncMapLanguage,
     useMapLanguageSync,
     isLocalizableNameLayer,
     extractLocalizedFeatureName,
     formatLocalizedRouteMetric,
 } from "@/lib/map-localization"
+import {
+    enhanceItineraryMapStyle,
+    attachMissingStyleImageResolver,
+    syncDynamicTerrainByPitch,
+    syncHillshadeVisibility,
+} from "@/lib/map-visual-enhancement"
 import MapillaryViewer from "@/components/MapillaryViewer"
 import { isMapillaryAvailable } from "@/lib/mapillary"
 import { useFlyoverController } from "@/hooks/useFlyoverController"
@@ -111,7 +116,6 @@ function useSearchHistory() {
 const DAY_ROUTE_MEMORY_CACHE = new globalThis.Map<string, { route: GeoJSON.Feature; routeInfo: { distance: string; duration: string; source?: string } }>()
 const DAY_ROUTE_CACHE_MAX = 64
 const CURSOR_BOUND_MAPS = new WeakSet<object>()
-const STYLE_MISSING_BOUND_MAPS = new WeakSet<object>()
 
 export function __resetDayRouteCacheForTesting() {
     DAY_ROUTE_MEMORY_CACHE.clear()
@@ -270,6 +274,10 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
 
     // 🆕 Terra-Cognita: 底圖模式 (標準/衛星)
     const [mapMode, setMapMode] = useState<'standard' | 'satellite'>('standard')
+    const mapModeRef = useRef(mapMode)
+    useEffect(() => {
+        mapModeRef.current = mapMode
+    }, [mapMode])
 
     // 🆕 POI Detail Drawer 狀態
     const [poiDrawerOpen, setPoiDrawerOpen] = useState(false)
@@ -695,10 +703,13 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
         return () => window.removeEventListener('tabidachi-focus-map-activity', handleFocusActivity)
     }, [markers])
 
-    // 🆕 Terra-Cognita: 切換圖層可見性
-    const updateLayerVisibility = useCallback((isSatellite: boolean) => {
-        const map = mapRef.current?.getMap()
-        if (!map || !map.isStyleLoaded()) return
+    // 🆕 Terra-Cognita: 切換圖層可見性（改驗 getStyle() 避免載磚期 isStyleLoaded() 誤判早退 FP-173）
+    const updateLayerVisibility = useCallback((
+        isSatellite: boolean,
+        targetMap?: ReturnType<MapRef["getMap"]>
+    ) => {
+        const map = targetMap ?? mapRef.current?.getMap()
+        if (!map || !map.getStyle?.()) return
 
         const layers = map.getStyle()?.layers || []
 
@@ -707,12 +718,18 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
 
             // 衛星模式：隱藏背景類圖層
             if (MAP_STYLES.LAYERS_HIDE_ON_SATELLITE.some(hide => layerId.includes(hide))) {
-                map.setLayoutProperty(layer.id, 'visibility', isSatellite ? 'none' : 'visible')
+                if (map.getLayer?.(layer.id)) {
+                    try {
+                        map.setLayoutProperty(layer.id, 'visibility', isSatellite ? 'none' : 'visible')
+                    } catch {
+                        // 樣式重載中略過
+                    }
+                }
             }
 
             // 衛星模式：調整道路透明度
             if (MAP_STYLES.LAYERS_TRANSPARENT_ON_SATELLITE.some(road => layerId.includes(road))) {
-                if (layer.type === 'line') {
+                if (layer.type === 'line' && map.getLayer?.(layer.id)) {
                     try {
                         map.setPaintProperty(
                             layer.id,
@@ -726,10 +743,15 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             }
         })
 
-        // 切換衛星圖層可見性
-        if (map.getLayer('satellite-layer')) {
-            map.setLayoutProperty('satellite-layer', 'visibility', isSatellite ? 'visible' : 'none')
+        // 切換衛星圖層可見性並同步隱藏/恢復地形陰影
+        if (map.getLayer?.('satellite-layer')) {
+            try {
+                map.setLayoutProperty('satellite-layer', 'visibility', isSatellite ? 'visible' : 'none')
+            } catch {
+                // 樣式重載中略過
+            }
         }
+        syncHillshadeVisibility(map, isSatellite)
     }, [])
 
     // 模式切換時更新圖層
@@ -799,29 +821,7 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
         if (!map) return
 
         syncMapLanguage(map, langRef.current)
-
-        // 🆕 處理缺失的圖標（靜默替換為空圖片，避免 console 錯誤；WeakSet 防 reuseMaps 重複註冊）
-        if (!STYLE_MISSING_BOUND_MAPS.has(map)) {
-            STYLE_MISSING_BOUND_MAPS.add(map)
-            map.on('styleimagemissing', (ev) => {
-                const id = ev.id
-                // 建立 1x1 透明圖片作為 fallback
-                if (!map.hasImage(id)) {
-                    map.addImage(id, { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) })
-                }
-            })
-        }
-
-        // 🏔️ Mapterhorn 3D DEM Terrain Elevation
-        // ⚠️ 關鍵防禦：Mapterhorn 使用 Terrarium 編碼，必須明確宣告 encoding: 'terrarium'，否則 MapLibre 預設 mapbox 解碼會導致 Mt. Fuji 高程暴衝破 90 萬米！
-        if (!map.getSource(MAP_STYLES.TERRAIN_3D.SOURCE_ID)) {
-            map.addSource(MAP_STYLES.TERRAIN_3D.SOURCE_ID, {
-                type: 'raster-dem',
-                url: MAP_STYLES.TERRAIN_3D.URL,
-                tileSize: MAP_STYLES.TERRAIN_3D.TILE_SIZE,
-                encoding: 'terrarium'
-            })
-        }
+        attachMissingStyleImageResolver(map)
 
         // 添加 Esri 衛星 Source
         if (!map.getSource('satellite')) {
@@ -833,62 +833,26 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             })
         }
 
-        // 添加衛星圖層 (最底層，預設隱藏)
+        // 添加衛星圖層 (最底層，與當前 mapModeRef 同步；reuseMaps={true} 掛載當幀即原子還原背景/道路/山影與 3D 地形狀態)
+        const isSatellite = mapModeRef.current === 'satellite'
         if (!map.getLayer('satellite-layer')) {
             const firstLayerId = map.getStyle()?.layers?.[0]?.id
             map.addLayer({
                 id: 'satellite-layer',
                 type: 'raster',
                 source: 'satellite',
-                layout: { visibility: 'none' },
+                layout: { visibility: isSatellite ? 'visible' : 'none' },
                 paint: { 'raster-opacity': 1 }
             }, firstLayerId)
         }
+        updateLayerVisibility(isSatellite, map)
+        syncDynamicTerrainByPitch(map)
 
-        // 找出文字標籤層的 ID (確保 3D 建築與軌跡插在文字下面)
+        // 找出文字標籤層的 ID (確保 Mapillary 覆蓋層插在文字下面；3D 建築與 DEM 由 enhanceItineraryMapStyle 首幀原地升級)
         const layers = map.getStyle()?.layers || []
         const labelLayerId = layers.find(
             (layer) => layer.type === 'symbol' && 'layout' in layer && layer.layout?.['text-field']
         )?.id
-
-        // 🆕 3D 建築層 (OpenMapTiles Schema)
-        if (!map.getLayer('3d-buildings')) {
-
-            map.addLayer({
-                id: '3d-buildings',
-                source: 'openmaptiles',
-                'source-layer': 'building',
-                filter: ['==', 'extrude', 'true'],
-                type: 'fill-extrusion',
-                minzoom: MAP_STYLES.BUILDING_3D.MIN_ZOOM,
-                paint: {
-                    'fill-extrusion-color': MAP_STYLES.BUILDING_3D.COLOR,
-                    // 🆕 Terra-Cognita v3: PLOD Rendering (Progressive Level of Detail)
-                    // Fix: Expected value to be of type number, but found null instead.
-                    'fill-extrusion-height': [
-                        'interpolate',
-                        ['linear'],
-                        ['zoom'],
-                        MAP_STYLES.BUILDING_3D.MIN_ZOOM, 0,
-                        MAP_STYLES.BUILDING_3D.MIN_ZOOM + 0.5, ['coalesce', ['get', 'render_height'], 0]
-                    ],
-                    'fill-extrusion-base': [
-                        'interpolate',
-                        ['linear'],
-                        ['zoom'],
-                        MAP_STYLES.BUILDING_3D.MIN_ZOOM, 0,
-                        MAP_STYLES.BUILDING_3D.MIN_ZOOM + 0.5, ['coalesce', ['get', 'render_min_height'], 0]
-                    ],
-                    'fill-extrusion-opacity': [
-                        'interpolate',
-                        ['linear'],
-                        ['zoom'],
-                        MAP_STYLES.BUILDING_3D.MIN_ZOOM, 0,
-                        MAP_STYLES.BUILDING_3D.MIN_ZOOM + 0.5, MAP_STYLES.BUILDING_3D.OPACITY
-                    ]
-                }
-            }, labelLayerId)
-        }
 
         // 📸 Mapillary Coverage Tiles (帶 token 的 Vector Tiles URL)
         if (MAPILLARY.TOKEN && !map.getSource('mapillary-coverage')) {
@@ -900,7 +864,7 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             })
         }
 
-        // Mapillary 軌跡線 (綠色)
+        // Mapillary 軌跡線 (綠色，升級 line-layer-opacity 避免交疊變深)
         if (MAPILLARY.TOKEN && !map.getLayer('mapillary-sequences')) {
             map.addLayer({
                 id: 'mapillary-sequences',
@@ -911,7 +875,8 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                 paint: {
                     'line-color': '#05CB63',
                     'line-width': 2,
-                    'line-opacity': 0.7,
+                    'line-opacity': 1,
+                    'line-layer-opacity': 0.7,
                 }
             }, labelLayerId)
         }
@@ -952,29 +917,19 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
             })
         }
         updateCursor(map)
-    }, [])
+    }, [updateLayerVisibility])
 
     const handleStyleData = useCallback((e?: MapStyleDataEvent) => {
         const map = e?.target ?? mapRef.current?.getMap()
         if (map) {
+            attachMissingStyleImageResolver(map)
             syncMapLanguage(map, langRef.current)
         }
     }, [])
 
-    // 🏔️ 動態 3D 地形傾斜聯動 (當相機傾斜 pitch > 30° 時自動啟用 1.2 倍真實地貌，恢復小於 15° 時卸載歸零以維持 60 FPS)
+    // 🏔️ 動態 3D 地形傾斜聯動 (當相機傾斜 pitch >= 30° 時自動啟用 1.2 倍真實地貌，恢復 <= 15° 時卸載歸零以維持 60 FPS)
     const handlePitchCheck = useCallback(() => {
-        const map = mapRef.current?.getMap()
-        if (!map || !map.getSource(MAP_STYLES.TERRAIN_3D.SOURCE_ID)) return
-        const pitch = map.getPitch()
-        const hasTerrain = Boolean(map.getTerrain())
-        if (pitch >= MAP_STYLES.TERRAIN_3D.PITCH_TRIGGER_THRESHOLD && !hasTerrain) {
-            map.setTerrain({
-                source: MAP_STYLES.TERRAIN_3D.SOURCE_ID,
-                exaggeration: MAP_STYLES.TERRAIN_3D.EXAGGERATION
-            })
-        } else if (pitch <= MAP_STYLES.TERRAIN_3D.PITCH_RELEASE_THRESHOLD && hasTerrain) {
-            map.setTerrain(null)
-        }
+        syncDynamicTerrainByPitch(mapRef.current?.getMap())
     }, [])
 
     // 🆕 2026 Logic: 統一地圖點擊處理 (Base Map POIs)
@@ -1542,11 +1497,13 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                     initialViewState={{
                         longitude: center.longitude,
                         latitude: center.latitude,
-                        zoom: defaultZoom
+                        zoom: defaultZoom,
+                        pitch: 0,
+                        bearing: 0,
                     }}
                     style={{ width: "100%", height: "100%" }}
                     mapStyle={MAP_STYLES.VECTOR}
-                    transformStyle={localizeOpenFreeMapStyle}
+                    transformStyle={enhanceItineraryMapStyle}
                     globalState={initialGlobalState}
                     onLoad={handleMapLoad}
                     onStyleData={handleStyleData}
@@ -1609,7 +1566,8 @@ export default function DayMap({ activities, onAddPOI, dailyLoc, tripTitle }: Da
                                 paint={{
                                     "line-color": isStraightLine ? '#94a3b8' : routeColors[mode],
                                     "line-width": isStraightLine ? 3 : 5,
-                                    "line-opacity": isStraightLine ? 0.6 : 0.8,
+                                    "line-opacity": 1,
+                                    "line-layer-opacity": isStraightLine ? 0.6 : 0.8,
                                     "line-dasharray": isStraightLine || mode === 'transit' ? [2, 2] : [1, 0]
                                 }}
                             />

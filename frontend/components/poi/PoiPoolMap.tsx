@@ -8,7 +8,8 @@ import { configureMapLibreWorker } from "@/lib/maplibre-worker"
 import { POIItem } from "@/lib/poi-types"
 import { parseCategory } from "@/lib/poi-category-protocol"
 import { MAP_STYLES } from "@/lib/constants"
-import { localizeOpenFreeMapStyle, syncMapLanguage, useMapLanguageSync } from "@/lib/map-localization"
+import { syncMapLanguage, useMapLanguageSync } from "@/lib/map-localization"
+import { enhanceItineraryMapStyle, attachMissingStyleImageResolver } from "@/lib/map-visual-enhancement"
 import { MapPin, Plus, ExternalLink, Compass } from "lucide-react"
 import { cn, openExternalLink } from "@/lib/utils"
 import { useLanguage } from "@/lib/LanguageContext"
@@ -125,18 +126,20 @@ export default function PoiPoolMap({
                 ref={bindMapRef}
                 initialViewState={initialViewState}
                 mapStyle={MAP_STYLES.VECTOR}
-                transformStyle={localizeOpenFreeMapStyle}
+                transformStyle={enhanceItineraryMapStyle}
                 globalState={initialGlobalState}
                 onLoad={(e: MapEvent) => {
                     setMapLoaded(true)
                     const map = e?.target ?? mapRef.current?.getMap()
                     if (map) {
                         syncMapLanguage(map, langRef.current)
+                        attachMissingStyleImageResolver(map)
                     }
                 }}
                 onStyleData={(e: MapStyleDataEvent) => {
                     const map = e?.target ?? mapRef.current?.getMap()
                     if (map) {
+                        attachMissingStyleImageResolver(map)
                         syncMapLanguage(map, langRef.current)
                     }
                 }}

@@ -1,0 +1,47 @@
+[
+  {
+    "id": "frontend/lib/map-visual-enhancement.ts:style_transform_immutability_dual_dem_404_and_resolver_hardening",
+    "file_path": "frontend/lib/map-visual-enhancement.ts",
+    "start_line": 1,
+    "end_line": 376,
+    "severity": "medium",
+    "attack_vector": "style_mutation_dos_and_tile_404_bypass",
+    "hypothesis": "Verify whether enhanceItineraryMapStyle can mutate caller style/layers, bury terrain-hillshade beneath opaque background layers, emit duplicate building-3d layer IDs or invalid source references without openmaptiles, share mapterhorn-terrain with hillshade (triggering z13 Mapterhorn 404s or MapLibre shared-source warnings), or allow attachMissingStyleImageResolver to crash on empty IDs, detach shared Uint8Array buffers, or double-register across reuseMaps mounts."
+  },
+  {
+    "id": "frontend/components/day-map.tsx:visual_upgrade_satellite_stale_closure_and_layer_regression",
+    "file_path": "frontend/components/day-map.tsx",
+    "start_line": 700,
+    "end_line": 945,
+    "severity": "medium",
+    "attack_vector": "state_desync_and_uncaught_style_exception",
+    "hypothesis": "Verify whether removing isStyleLoaded() in updateLayerVisibility and migrating handleMapLoad to enhanceItineraryMapStyle / attachMissingStyleImageResolver / syncDynamicTerrainByPitch can cause uncaught setLayoutProperty throws mid-style-swap, stale mapMode/terrain state under reuseMaps=true remounts, or accidental deletion of Mapillary/cursor/localization guards."
+  },
+  {
+    "id": "frontend/components/FullscreenMapModal.tsx:visual_upgrade_satellite_anchor_pitch_and_close_reopen_sync",
+    "file_path": "frontend/components/FullscreenMapModal.tsx",
+    "start_line": 400,
+    "end_line": 485,
+    "severity": "medium",
+    "attack_vector": "layer_topology_inversion_and_lifecycle_race",
+    "hypothesis": "Verify whether FullscreenMapModal handleMapLoad, toggleMapMode, and handlePitchCheck can mis-anchor satellite-layer above building-3d or text labels (FP-172), throw uncaught setLayoutProperty errors mid-style-swap, leave terrain-hillshade or 3D terrain desynced on load/toggle, or trigger React setState during onPitch (FP-003)."
+  },
+  {
+    "id": "frontend/components/itinerary/MultiDayMasterMap.tsx:visual_upgrade_imperative_satellite_split_routes_and_tour_pitch",
+    "file_path": "frontend/components/itinerary/MultiDayMasterMap.tsx",
+    "start_line": 990,
+    "end_line": 1210,
+    "severity": "medium",
+    "attack_vector": "declarative_layer_regression_and_race_condition",
+    "hypothesis": "Verify whether moving satellite-layer to imperative onLoad with getSatelliteAnchorLayerId and splitting dimmed/focus route layers into 4 layers with line-layer-opacity can crash on minimal mocks, drop line-offset or transit line-dasharray, break setIsMapMoving(false) in onMoveEnd, or fail to sync hillshade/3D terrain on load and pitch."
+  },
+  {
+    "id": "frontend/components/poi/PoiPoolMap.tsx:visual_upgrade_flat_isolation_and_resolver_lifecycle",
+    "file_path": "frontend/components/poi/PoiPoolMap.tsx",
+    "start_line": 1,
+    "end_line": 175,
+    "severity": "low",
+    "attack_vector": "scope_creep_and_partner_isolation_breach",
+    "hypothesis": "Verify whether upgrading PoiPoolMap to enhanceItineraryMapStyle and attachMissingStyleImageResolver accidentally activates 3D terrain on tilt, regresses useMapLanguageSync/syncMapLanguage, or leaks into isolated PartnerSpatialMap."
+  }
+]

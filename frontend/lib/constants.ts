@@ -41,12 +41,61 @@ export const MAP_STYLES = {
     // Monthly 2M requests free: https://location.arcgis.com/
     SATELLITE_V2: (token: string) => `https://basemapstyles-api.arcgis.com/arcgis/rest/services/styles/v2/styles/arcgis/imagery?token=${token}`,
 
-    // 3D 建築設定
+    // 3D 建築設定 (Apple Maps 柔光清透風 + 牆角 AO + 微圓角)
     BUILDING_3D: {
-        MIN_ZOOM: 15,           // 只在 zoom >= 15 時渲染 3D
-        MAX_HEIGHT: 200,        // 最大高度限制 (米)
-        OPACITY: 0.8,
-        COLOR: "#dcdcdc",
+        LAYER_ID: "building-3d",
+        MIN_ZOOM: 14,                  // zoom >= 14 平滑長高 (PLOD)
+        MAX_HEIGHT: 200,               // 保留向後相容高度常數 (米)
+        OPACITY: 0.85,
+        COLOR: "#e6e4df",
+        AO_WALL_INTENSITY: 0.38,
+        AO_WALL_RADIUS: 4,
+        ROUNDED_CORNER_DISTANCE: 1,
+    },
+
+    // ⛰️ 俯視多向山脈立體陰影設定（與 3D 地形分離獨立 source 並鎖定 source maxzoom: 12，同時消除 MapLibre 共源警告並根絕 z12.5..12.99 roundZoom 誤觸 z13 404）
+    HILLSHADE: {
+        SOURCE_ID: "mapterhorn-hillshade",
+        SOURCE_MAX_ZOOM: 12,
+        LAYER_ID: "terrain-hillshade",
+        MIN_ZOOM: 5,
+        MAX_ZOOM: 13,
+        FADE_OUT_ZOOM: 12.9,
+        ILLUMINATION_DIRECTIONS: [270, 315, 0, 45] as [number, number, number, number],
+        ILLUMINATION_ALTITUDES: [30, 30, 30, 30] as [number, number, number, number],
+        SHADOW_COLOR: "#6b7c93",
+        HIGHLIGHT_COLOR: "#ffffff",
+    },
+
+    // ☀️ Apple Maps 柔光清透風環境與方向光 SSOT
+    LIGHT: {
+        anchor: "viewport" as const,
+        color: "#fff8ef",
+        intensity: 0.42,
+        position: [1.15, 210, 35] as [number, number, number],
+        "ambient-color": "#dfe8f5",
+        "ambient-intensity": 0.52,
+    },
+
+    // 🌤️ 傾斜 3D 與地球儀遠景天空霧氣 SSOT
+    SKY: {
+        "sky-color": "#7db9f0",
+        "sky-horizon-blend": 0.55,
+        "horizon-color": "#e8f1fb",
+        "horizon-fog-blend": 0.65,
+        "fog-color": "#eef4fa",
+        "fog-ground-blend": 0.55,
+        "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.85, 5, 0.65, 7, 0.15] as [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+        ],
     },
 
     // 衛星模式下需隱藏的圖層 (背景類)
