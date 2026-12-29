@@ -62,6 +62,8 @@
 - **Framer Motion 一次性動畫遞增 key 重播**: 鈴鐺動畫以 key={ringCount} 重播，取代布林狀態重設，消除快速連點卡死。
 
 ## 🛡️ 踩坑記錄 (Failed Paths)
+- **react-zoom-pan-pinch@4.4.0 PR #65 CI 假綠但線上燈箱滾輪 100 倍爆衝陷阱 (FP-223)**: 因前端測試全數 mock 圖片燈箱，Dependabot PR #65 (react-zoom-pan-pinch@4.4.0) CI 呈假綠，但實讀上游原始碼發現 v4 移除 smoothStep 改以 wheel.step * |deltaY| 計算，搭 frontend/components/ui/zoomable-image.tsx#L97 wheel={{ step: 0.1 }} 會導致滾輪一格從 1x 炸至 5x（100 倍爆衝）波及全站 6 處燈箱。凡測試高度 mock 之 UI/PDF 大版套件（含 html2canvas-pro@2）嚴禁憑 CI 綠燈盲合。
+
 - **訪客本地時區假營業綠燈、390px 韓文孤字換行與 not-found.tsx 硬編碼死碼陷阱 (FP-211)**: 前端以 new Date().getHours() 與未核實週四公休亮「營業中」綠燈會誤導海外時區旅客（必統一 Asia/Taipei 並對未確認營業規則誠實導向 IG）；單行四語並排 Barista 按鈕於 390px 視窗會把韓文折斷成孤字（아이/스，改雙層 zh · en + 母語排版）；app/pt/[slug]/not-found.tsx 曾硬編碼深藍中文導致 pt_not_found_* 翻譯鍵成為死碼。
 
 - **openExternalLink() IAB 遭封、假灰圓穿孔穿幫、1.25MB 肥圖與第二代 AI 垃圾陷阱 (FP-205)**: openExternalLink() 在非 standalone 行動端走 window.open() 會在 IG/Threads/LINE IAB 靜默失敗（必改原生 <a>）；實心灰圓偽造穿孔缺口在深色按鈕上顯露色塊接縫（改真透明 SVG 缺口）；900x1200 雙層漸層 Canvas PNG 膨脹至 1.25MB 且同步阻塞 396ms（改 0ms SVG 預覽＋按需 60.2KB 扁平紙底 PNG）；重構視覺時不可盲用奶油紙＋Cormorant 細襯線＋全大寫 Kicker，否則掉入 kill-ai-slop #08/#35 第二代 AI 垃圾。
