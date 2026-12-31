@@ -1,6 +1,7 @@
 ---
 name: "test"
-description: "Unified testing and verification gateway (Static Quality, Full Regression, and Git Bisect)"
+description: "Unified testing, regression guarding, neural seam verification, and Git bisect gateway (Windows PowerShell 5.1 & ESLint v9 compliant)"
+version: "2.1.0"
 triggers:
   - "/test"
   - "測試"
@@ -8,13 +9,15 @@ triggers:
   - "驗證"
   - "verify"
   - "回歸測試"
+  - "regression"
   - "bisect"
 ---
 
-# Unified Testing Gateway (/test)
+# Unified Testing & Regression Gateway (/test)
 
 > **Role**: Quality & Regression Guardian.
-> **Standard**: Zero compromise on type safety (`tsc --noEmit` 0 errors) and backend test passing.
+> **Standard**: Zero compromise on type safety (`tsc --noEmit` 0 errors), ESLint v9 (`npm run lint` 0 errors/warnings), Vitest, and Pytest.
+> **Shell Policy**: Windows PowerShell 5.1 ONLY — use `; if ($LASTEXITCODE -ne 0) { exit 1 }` (never `&&`).
 
 ---
 
@@ -22,66 +25,62 @@ triggers:
 
 ### Mode 1: Standard Static Quality Gate (Default)
 Run before every commit or pull request:
-1. **Frontend Type & Lint Check**:
-   ```bash
-   cd frontend
-   npx tsc --noEmit
-   npx eslint . --ext .ts,.tsx --quiet
-   cd ..
-   ```
-2. **Backend Unit & API Test**:
-   ```bash
-   pytest backend/tests/
-   ```
+```powershell
+# 1. Frontend Type & ESLint v9 Check (flat config via npm run lint; never use deprecated --ext)
+Push-Location frontend
+npx tsc --noEmit; if ($LASTEXITCODE -ne 0) { Pop-Location; exit 1 }
+npm run lint; if ($LASTEXITCODE -ne 0) { Pop-Location; exit 1 }
+Pop-Location
+
+# 2. Backend Unit & API Test
+pytest backend/tests/ -q; if ($LASTEXITCODE -ne 0) { exit 1 }
+```
 
 ---
 
 ### Mode 2: Deep Regression Check (`/test --regression`)
-Triggered after major backend/frontend architectural refactors:
-1. **Read & Execute Regression Guardian**:
-   - Inspect `.agents/skills/regression-guardian/SKILL.md`.
-2. **Execute Full Suite**:
-   ```bash
-   pytest backend/tests/ -v
-   cd frontend; npm test; cd ..
+Triggered after backend router/model changes or cross-stack refactors:
+
+1. **Backend Module & Import Health Check**:
+   ```powershell
+   python backend/scripts/health_check.py; if ($LASTEXITCODE -ne 0) { exit 1 }
    ```
-3. **Verify Critical Seams**:
-   - POI Lifespan & CJK search
-   - Currency & Expense calculation
-   - Supabase Auth & RLS token exchange
+2. **Full Cross-Stack Test Suite**:
+   ```powershell
+   pytest backend/tests/ -v; if ($LASTEXITCODE -ne 0) { exit 1 }
+   Push-Location frontend
+   npx vitest run; if ($LASTEXITCODE -ne 0) { Pop-Location; exit 1 }
+   Pop-Location
+   ```
+3. **Critical Seam Regression Checklist (關鍵縫隙回歸防線)**:
+   - [ ] **Deep Linking & Filter Penetration**: `frontend/__tests__/deep-link-router.test.ts`
+   - [ ] **SWR 404 Silent Self-Healing**: `frontend/__tests__/self-healing-simulation.test.tsx`
+   - [ ] **Multi-Day Map & Great-Circle Geometry**: `frontend/__tests__/multi-day-map.test.ts`
+   - [ ] **POI Lifespan & Backend Geocoding**: `backend/tests/test_poi_lifespan.py`
+   - [ ] **Root Hygiene & Ledger Conservation**: `frontend/__tests__/root-hygiene-sentinel.test.ts` & `backend/tests/test_root_hygiene_sentinel.py`
+   - [ ] **Memory & Harness Sentinel**: `backend/tests/test_trinity_harness_sentinel.py`
+   - [ ] **Decoupled Button DOM**: Verify cards never nest `<button>` inside `<button>`.
 
 ---
 
 ### Mode 3: Automated Bisect Debugging (`/test --bisect`)
-Triggered when hunting when a specific bug was introduced:
+Triggered when hunting the exact commit that introduced a regression:
 1. **Flakiness Pre-check**: Run target test command 3 times at `HEAD` to confirm determinism.
 2. **Initialize Git Bisect**:
-   ```bash
+   ```powershell
    git bisect start
    git bisect bad HEAD
    git bisect good <known_good_commit>
    git bisect run <test_command>
    ```
 3. **Report Culprit & Reset**:
-   - Show first-bad commit summary.
-   - Run `git bisect reset`.
+   - Report the first-bad commit summary and always run `git bisect reset`.
 
 ---
 
 ### Mode 4: Neural Seam & Micro-Delta Diagnostics (`/test --seam`)
-Triggered to detect subtle surgical sequelae and cross-module invariant drift:
-1. **Execute Neural Seam Diagnostic Harness**:
-   ```bash
-   python scripts/neural_seam_harness.py
-   ```
-2. **Review Clinical Complication Report**:
-   - Inspect `docs/security/reports/latest_neural_complication_report.md`.
-   - Any P1 complication immediately halts deployment.
-
----
-
-## [NEURAL] Neural Linkage
-Execute telemetry signal:
-```bash
-python backend/scripts/telemetry.py --source "Test Gateway" --message "Test suite executed" --level "INFO"
+Triggered to detect surgical sequelae and cross-module invariant drift:
+```powershell
+python scripts/neural_seam_harness.py; if ($LASTEXITCODE -ne 0) { exit 1 }
 ```
+Inspect `docs/security/reports/latest_neural_complication_report.md`; any P1 complication halts release.

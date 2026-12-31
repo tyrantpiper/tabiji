@@ -6,15 +6,16 @@
 > **必讀**: `.agents/CONSTITUTION.md`
 > 定義核心原則：安全第一、人類主權、資料完整性。
 
-## 🧠 記憶掛載 (Memory Mount - 3-Tier Architecture)
-- 每次對話開始時，優先讀取 `.agents/memory.md`（Tier 1 微核心憲法，包含最高鐵律、領域路由表與全域詞彙）。
-- **領域延遲載入 (On-Demand Domain Ingestion)**：當任務涉及具體業務領域時，必須依 `memory.md` 路由表按需讀取對應的領域知識庫：
-  - 🌐 圖形、地圖、WebGL、手勢、CSP Worker ➔ `.agents/domains/map_webgl.md`
-  - ⚡ SWR、快取、自癒、路由、深層連結 ➔ `.agents/domains/state_cache.md`
+## 🧠 記憶掛載 (Memory Mount - O(1) 3-Tier Hot/Cold Architecture)
+- 每次對話開始時，優先讀取 `.agents/memory.md`（Tier 1 微核心憲法，CI 硬限 `<= 4,000` UTF-8 bytes）。
+- **領域延遲載入 (On-Demand Tier 2 Active Domains，每檔 `<= 15,000` bytes)**：當任務涉及具體業務領域時，必須依 `memory.md` 路由表按需讀取對應的活躍領域庫：
+  - 🌐 圖形、地圖、WebGL、MapLibre 6.23.1、手勢 ➔ `.agents/domains/map_webgl.md`
+  - ⚡ SWR、快取、自癒、Realtime、深層連結 ➔ `.agents/domains/state_cache.md`
   - 🎨 動畫、觸控、iOS UI、WebKit 防衛 ➔ `.agents/domains/ios_ui.md`
   - 📱 Service Worker、IndexedDB、離線 PWA ➔ `.agents/domains/offline_pwa.md`
   - 🚀 FastAPI、Cloudflare D1、Supabase、探針 ➔ `.agents/domains/backend_concurrency.md`
   - 🛡️ CI/CD、PowerShell 熔斷、Sentinel 攻防 ➔ `.agents/domains/devops_security.md`
+- **冷層歷史與安全台帳 O(1) 檢索 (Tier 3 SQLite FTS5 + Mantis CP-4)**：完整封存歷史（`.agents/domains/archive/*_archive.md`）、日誌（`docs/journals/`）與 678 KB 台帳（`security-coverage-ledger.json`）一律透過 `python scripts/memory_index.py --query "<關鍵字>" --top 5` 或 `--ledger-lookup "<file_path>"` 毫秒檢索，禁止直接整檔讀入 678 KB JSON。
 
 ## 🛡️ Graph 狀態與停滯偵測 (防護機制)
 
@@ -73,16 +74,19 @@
 ### 2. 效能與國際化 (i18n)
 - **國際化**: 支援 `zh-TW` 與 `en`。UI 所有字串必須使用 i18n 翻譯檔。
 
-## 🚨 8 大核心工作流與專精技能路由 (Core Workflows & Specialized Skills)
+## 🚨 核心工作流與專精技能路由 (Core Workflows & Specialized Skills)
+- **除錯與自癒**: `/fix` (單一假說 RCA、呼叫圖追蹤、Mantis Block G 雙測、回滾防堆疊與 3-Strike `BLOCKED.md`)
 - **代碼審核**: `/audit` (架構分析、React Compiler 深度審查與 AST 語意品質)
-- **測試守門**: `/test` (標準測試、`--regression` 回歸檢查、`--bisect` 二分除錯)
-- **E2E 與效能**: `/verify-e2e` (Playwright 全端邏輯整合 ✕ Lighthouse 效能剖析)
-- **測試驅動**: `/tdd` (TDD 紅綠重構循環)
-- **契約守護**: `/contract-check` (Supabase ⇄ FastAPI ⇄ Next.js 型別同步)
-- **UI 與重構**: `/ui-optimize` (Tailwind v4、Radix a11y、Framer Motion 與 Dry-Run 重構)
-- **地圖與圖形**: `webgl-map-guardian` (MapLibre 圖層宣告拓撲、CSP Worker 靜態管線、大圓航線插值與 GPU 雙向隔離)
-- **資安與對抗審計**: `/security-audit` (快速依賴掃描，或 `--deep`/`--sentinel` 啟動 Security Sentinel 物理對抗審核)
-- **發布與記憶**: `/push` (全棧品質關卡與神經發布), `/daily-report` (每日報告與記憶融合)
+- **測試守門**: `/test` (靜態門禁、`--regression` 關鍵縫隙回歸、`--bisect` 二分除錯、`--seam` 神經縫隙)
+- **E2E 與效能**: `/verify-e2e` (Playwright 全端邏輯整合 ✕ Chrome DevTools CDP 效能剖析)
+- **測試驅動**: `/tdd` (TDD 紅綠重構循環、Vitest/Pytest 自動生測與 Mantis Block G)
+- **契約守護**: `/contract-check` (Supabase `supabase/migrations/` ⇄ FastAPI Pydantic ⇄ Next.js TypeScript 型別同步)
+- **UI 與重構**: `/ui-optimize` (Tailwind v4、Dark Mode、44px 觸控、Radix a11y、元件建構與 Dry-Run 重構)
+- **地圖與圖形**: `webgl-map-guardian` (MapLibre `6.23.1` 實體版號 Worker、圖層拓撲、視覺增強引擎與 GPU 雙向隔離)
+- **邊緣運算**: `cloudflare-wrangler` (Cloudflare Code Mode MCP、Wrangler v3+ CLI 與零成本搜尋代理)
+- **規格與全端**: `/pwa-spec` / `/grill-me` (Tabidachi 雙軌規格)、`fullstack-builder` (前後端端對端建構)
+- **資安與對抗審計**: `/security-audit` (快速依賴與密鑰掃描)、`/sentinel` (Security Sentinel `--settings` 隔離沙盒、`--self-test` Canary 與 `--mode duel` 實體對抗)
+- **發布與記憶**: `/push` (全棧品質關卡與 Fail-Closed CodeQL)、`/daily-report` (雙軌日報與 Auto Dream 3.0 Mem0 生命週期分流)
 
 ## 🛡️ Token 最佳化 (延遲載入)
 - SKILL 僅在需要時讀取參考文件 (references)，而非預先載入。

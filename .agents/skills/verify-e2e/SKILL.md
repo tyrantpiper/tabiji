@@ -19,7 +19,7 @@ triggers:
 ## Phase 1: Pre-Flight & Test Environment Reset
 
 1. **Environment Check**:
-   - Verify Frontend (`http://localhost:3000`) and Backend (`http://localhost:8008`) are accessible.
+   - Verify Frontend (`http://localhost:3000`) and Backend (`http://localhost:8000`) are accessible.
    - Verify Chrome DevTools MCP connection readiness:
      ```json
      call_mcp_tool("chrome-devtools-mcp", "list_pages", {})
@@ -104,7 +104,7 @@ triggers:
      ```json
      call_mcp_tool("chrome-devtools-mcp", "take_heapsnapshot", {
        "pageId": targetPageId,
-       "filePath": "C:\\Users\\Ryan su\\.gemini\\antigravity-ide\\brain\\a652e647-ca3a-473e-9f2b-9d8d5e5b51eb\\scratch\\heap_check.heapsnapshot"
+       "filePath": "<artifact_dir>/scratch/heap_check.heapsnapshot"
      })
      ```
      Inspect for detached DOM elements and dangling closures.
@@ -144,11 +144,3 @@ triggers:
 
 13. **Generate Consolidated Report**:
     - Create artifact `e2e_perf_report_{date}.md` with Playwright results, Console/Network log audit, Memory Delta / Detached DOM findings, and Core Web Vitals score card.
-
----
-
-## [NEURAL] Neural Linkage
-Execute telemetry signal:
-```bash
-python backend/scripts/telemetry.py --source "Verify E2E" --message "E2E and Chrome DevTools Profiling completed" --level "INFO"
-```

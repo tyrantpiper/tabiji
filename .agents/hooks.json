@@ -1,0 +1,26 @@
+{
+  "safety-and-hygiene-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../scripts/agent_hook_guard.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../scripts/agent_hook_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,48 @@
+[
+  {
+    "id": "scripts/memory_index.py:fts5_injection_and_cp4_breakout",
+    "file_path": "scripts/memory_index.py",
+    "start_line": 45,
+    "end_line": 145,
+    "attack_vector": "prompt_injection_and_query_injection",
+    "severity": "high",
+    "hypothesis": "Check whether build_safe_fts_query allows FTS5 OperationalError/syntax injection via special operators, quotes, or null bytes, and whether wrap_cp4_evidence allows closing-tag breakout via case variations, whitespace/newlines inside </untrusted_memory_evidence>, or attribute breakout in source/domain."
+  },
+  {
+    "id": "scripts/auto_dream.py:substring_false_match_deletion_and_path_containment",
+    "file_path": "scripts/auto_dream.py",
+    "start_line": 100,
+    "end_line": 315,
+    "attack_vector": "logic_integrity_and_path_traversal",
+    "severity": "high",
+    "hypothesis": "In _bullet_matches_keys, naive substring check `if k in line:` causes ARCHIVE/DELETE/UPDATE with rule_id='AD-1' or 'AD-10' to falsely match and delete/archive unrelated entries like 'AD-100' or 'AD-123'. Also verify ci_enforced_by path containment and enforce_domain_budget termination."
+  },
+  {
+    "id": "scripts/agent_hook_guard.py:env_and_root_plan_gate_bypass",
+    "file_path": "scripts/agent_hook_guard.py",
+    "start_line": 40,
+    "end_line": 150,
+    "attack_vector": "access_control_bypass",
+    "severity": "high",
+    "hypothesis": "Check whether Windows NTFS alternate data streams (e.g. .env::$DATA), trailing dots/spaces (.env., .env ), case variations on PROTECTED_RESEARCH_FILES (e.g. Docs/Specs/...), or relative traversal paths can bypass evaluate_target_path."
+  },
+  {
+    "id": "scripts/lib/adversarial_team.py:block_g_and_path_containment",
+    "file_path": "scripts/lib/adversarial_team.py",
+    "start_line": 220,
+    "end_line": 395,
+    "attack_vector": "verification_bypass_and_cwe22",
+    "severity": "high",
+    "hypothesis": "Check whether _evaluate_patch_with_block_g properly blocks broken unpatched benign baselines and missing test_benign* under require_benign_control=True, and whether rel_file traversal or symlink escapes wt_path during original_bytes backup/restore."
+  },
+  {
+    "id": "scripts/lib/agy_sandbox.py:canary_selftest_false_pass_and_settings_escape",
+    "file_path": "scripts/lib/agy_sandbox.py",
+    "start_line": 95,
+    "end_line": 205,
+    "attack_vector": "sandbox_containment_bypass",
+    "severity": "high",
+    "hypothesis": "In run_sandbox_self_test, if agy returns returncode=0 with empty stdout or JSON status='ERROR' (e.g. auth failure or tool crash before attempting read), passed=(not leaked) and (returncode==0) could produce a false-positive self-test pass instead of verifying status=='SUCCESS' and non-empty response."
+  }
+]
+

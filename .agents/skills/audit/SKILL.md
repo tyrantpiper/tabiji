@@ -70,8 +70,8 @@ triggers:
 7. **Memoization Analysis**:
    - Identify redundant `useMemo` / `useCallback` when React Compiler is active.
 8. **Benchmark Analysis (`hyperfine_benchmark`)**:
-   - 針對重大重構前後進行嚴謹基準測試：
-     `hyperfine_benchmark(commands=["cd frontend && npx tsc --noEmit", "cd backend && pytest backend/tests/"])`
+   - 針對重大重構前後進行嚴謹基準測試（PowerShell 5.1 語法，禁 `&&`）：
+     `hyperfine_benchmark(commands=["Push-Location frontend; npx tsc --noEmit; Pop-Location", "pytest backend/tests/ -q"])`
 
 ---
 
@@ -94,11 +94,3 @@ triggers:
     - Live Endpoint Probe Status (Latency & Status)
     - Categorized Findings (🔴 Critical, 🟡 High, 🟢 Medium, ⚪ Low)
     - Prioritized Action Plan
-
----
-
-## [NEURAL] Neural Linkage
-Execute telemetry signal:
-```bash
-python backend/scripts/telemetry.py --source "Audit" --message "Audit completed" --level "INFO"
-```

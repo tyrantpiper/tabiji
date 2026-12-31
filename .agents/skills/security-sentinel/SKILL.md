@@ -1,7 +1,7 @@
 ---
 name: "security-sentinel"
 description: "Master-level adversarial security auditor integrating Cloudflare 6-Phase Ledger, Google Mantis Patch synthesis (Block G Benign Control), and Harness^2 Conservation Identity with agy CLI physical multi-agent isolation."
-version: "2.3.0"
+version: "2.6.0"
 triggers:
   - "/sentinel"
   - "/security-audit --deep"
@@ -19,7 +19,7 @@ triggers:
 
 ## 🏛️ L0 Constitution & Human Gate
 1. **Human Sovereignty**: `@security` (Sentinel) ONLY inspects, proves, and proposes. **NEVER modify codebase files directly.**
-2. **Physical Context Separation**: The Validator agent MUST be executed in an independent, clean OS process via `runner.py` dispatching `agy.exe -p --sandbox` (Zero Prompt Contamination).
+2. **Physical Context Separation & Zero-Tool Sandbox**: The Validator agent MUST be executed in an independent, clean OS process via `runner.py` dispatching `agy` (dynamically resolved via `AGY_BIN`/`shutil.which`) with `--sandbox --disable-slash-commands --settings <readonly_json> --json-schema <schema_json>` and startup serialization lock (Zero Prompt Contamination). Run `python .agents/skills/security-sentinel/scripts/runner.py --self-test` to verify Canary isolation (exits 5 on breach).
 3. **In-Memory PoC Standard**: All exploits MUST be demonstrated via in-memory unit tests (`pytest` with `FastAPI TestClient` or pure function assertions). **NEVER rely on live servers or external network requests.**
 4. **Windows Path & Line-Ending Defense**: All diffs MUST be accompanied by exact block replacement instructions (`target_content` / `replacement_content`) to prevent Windows CRLF / Git Apply corruption.
 5. **Chesterton's Fence & Code Archaeology (切斯特頓圍欄三問)**: Any finding or patch proposing code deletion or behavior change MUST pass the three-question archaeology protocol:
@@ -39,9 +39,9 @@ Sentinel 不僅在程式碼完工後執行防禦審查，**更能在開工前進
   2. 鏡像目標檔案並編寫 in-memory 測試驗證假說或極端情況（紅燈證明）。
   3. 驗證原型補丁能順利轉綠且無迴歸破壞後，再輸出至執行計畫，做到開工前 100% 確定性。
 
-### Phase 1: Reconnaissance & Ledger Delta (Mantis-Advise)
-- Read `docs/security/security-coverage-ledger.json` to load existing attack surface state.
-- **Mantis-Advise Intent Ingestion**: Automatically extract `known_design_intents` and previous `DISMISSED` targets into the validator context. Pre-verified deliberate architectural patterns (such as SSOT calculations, trip switch chat resets, and 2nd-pass tool unloading) are shielded from redundant scrutiny.
+### Phase 1: Reconnaissance & Ledger Delta (Mantis-Advise + O(1) FTS5)
+- Query existing attack surface, `known_design_intents`, and prior `DISMISSED` targets via `python scripts/memory_index.py --ledger-lookup "<target_file>"` (Mantis CP-4 fenced; **never** load the raw 678 KB `docs/security/security-coverage-ledger.json` directly into LLM context). Run `python scripts/validate_security_ledger.py` to confirm conservation.
+- **Mantis-Advise Intent Ingestion**: `runner.py` caches `known_design_intents` and prior `DISMISSED` entries in-memory per file mtime, shielding pre-verified intentional architectural patterns from redundant scrutiny.
 - Identify new or modified files via `git status` or `git diff HEAD~1`.
 - Categorize targets by Trust Boundaries:
   - `public_to_authenticated` (e.g. Login, JWT verification)
@@ -83,8 +83,11 @@ Sentinel 不僅在程式碼完工後執行防禦審查，**更能在開工前進
      靜態審查所有候選目標，僅對 `high`/`critical` 或 `escalate_teamwork` 目標自動啟用 Worktree 實體紅綠驗證。
   3. **`--mode fast` (快速審查模式)**：
      純靜態驗證，跳過 Worktree 建立與實體 pytest 執行。
-- **Tier 2 (IDE Native Red-vs-Blue Subagent Confrontation — 對話式互動)**:
-  在 IDE 交談環境中，亦可手動透過 `define_subagent` 與 `invoke_subagent` 動態調度 `sentinel-attacker` 與 `sentinel-defender` 進行人機協同審核。
+- **Tier 2 (IDE Native Red-vs-Blue Subagent Confrontation — v2.6.0+)**:
+  For high-severity or subtle architectural targets inside the IDE, dynamically register and spawn parallel native subagents via `define_subagent` and `invoke_subagent`:
+  1. `sentinel-attacker` (Red Team, `.agents/agents/sentinel-attacker/agent.md`): Construct deterministic in-memory `pytest` PoC inputs with a REQUIRED companion `test_benign_control` test.
+  2. `sentinel-defender` (Blue Team, `.agents/agents/sentinel-defender/agent.md`, `EnableWriteTools=False`): Independently audit existing guards via Chesterton's Fence to disprove (`DISMISSED`) or confirm (`CONFIRMED`).
+  3. Cleanly terminate subagents via `manage_subagents(Action="kill_all")` once reports are collected.
 - Results are recorded as `CONFIRMED`, `DISMISSED`, or `INCONCLUSIVE` (enforcing strict `pytest` `exit code == 1` for Red confirmation).
 - **Cloudflare Action-Binding Blockers**: If an external dependency blocks immediate confirmation, the verdict MUST be `INCONCLUSIVE` with explicit `validation_blocker` and `validation_plan`.
 - **Mantis Marginal Capability Defense**: Issues confined strictly to self-impact or requiring impossible preconditions are capped to Low or `DISMISSED`.
@@ -92,10 +95,10 @@ Sentinel 不僅在程式碼完工後執行防禦審查，**更能在開工前進
 ### Phase 4: Mantis Patch & Block Replacement Synthesis (Block G Benign Control)
 For any `CONFIRMED` vulnerability:
 1. Synthesize an in-memory PoC reproducing the failure before patch.
-2. **Mantis Block G Benign Control (良性對照防閹割)**:
-   - PoC 必須包含 `test_benign*` 測試以驗證正常輸入。
-   - 補丁套用後，必須同時通過攻擊測試與良性對照測試 (`benign_control_passed == True`)。
-   - 任何藉由直接返回 `None`、`0` 或關閉功能來消除攻擊的「閹割補丁」一律自動阻斷並復原原始代碼。
+2. **Mantis Block G Benign Control (嚴格良性對照防閹割)**:
+   - PoC **必須**包含 `test_benign*` 測試以驗證正常輸入，且未修補基線下 `test_benign*` 必須先行通過 (`returncode == 0`)。
+   - 若缺 `test_benign*` 或未修補基線良性測試失敗，系統強制標記 `verification_status = "VERIFICATION_INCOMPLETE"` 並禁止判定 `patch_test_passed = True`。
+   - 補丁套用後，必須同時通過攻擊測試與良性對照測試 (`benign_control_passed == True`, `verification_status == "VERIFIED"`)；任何「閹割補丁」一律自動阻斷並復原原始代碼。
 3. Formulate a minimal-invasive candidate fix:
    - Provide RFC unified diff (`docs/security/history/patches/patch_candidate_{topic}_{YYYY-MM-DD}.diff`).
    - Provide exact block replacement mapping:
@@ -124,11 +127,7 @@ For any `CONFIRMED` vulnerability:
 ---
 
 ## ⚡ Quick Direct Auditing Example
-To audit a single suspect file immediately:
-```bash
-python .agents/skills/security-sentinel/scripts/runner.py \
-  --target-file "backend/services/intent_router.py" \
-  --vector "prompt_injection" \
-  --hypothesis "Sanitizer allows bypassing system instructions via unicode control characters" \
-  --output "docs/security/history/findings/findings.json"
+To audit a single suspect file immediately (Windows PowerShell 5.1):
+```powershell
+python .agents/skills/security-sentinel/scripts/runner.py --target-file "backend/services/intent_router.py" --vector "prompt_injection" --hypothesis "Sanitizer allows bypassing system instructions via unicode control characters" --output "docs/security/history/findings/findings.json"
 ```

@@ -20,6 +20,14 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .agy_sandbox import (
+    build_agy_prompt_command,
+    build_readonly_agy_settings,
+    extract_stream_json_result,
+    resolve_agy_bin,
+    stagger_agy_startup,
+    temp_json_file,
+)
 from .safe_subprocess import ProcessResult, run_streaming_process
 
 DEFAULT_CODE_ARCHAEOLOGY: Dict[str, Optional[str]] = {
@@ -29,32 +37,52 @@ DEFAULT_CODE_ARCHAEOLOGY: Dict[str, Optional[str]] = {
 }
 
 
+VALID_VERDICTS = {"CONFIRMED", "DISMISSED", "INCONCLUSIVE"}
+
+
+def _has_valid_verdict(obj: Any) -> bool:
+    return (
+        isinstance(obj, dict)
+        and isinstance(obj.get("verdict"), str)
+        and obj["verdict"].strip().upper() in VALID_VERDICTS
+    )
+
+
 def extract_json_payload(raw_output: str) -> Optional[Dict[str, Any]]:
-    """Extract JSON object from stdout, ignoring any leading/trailing CLI banners."""
+    """Extract JSON verdict object from stdout (json or stream-json NDJSON), ignoring CLI envelopes and echoed --json-schema blocks."""
     if not raw_output or not raw_output.strip():
         return None
+
+    stream_res = extract_stream_json_result(raw_output)
+    if stream_res is not None:
+        resp = stream_res.get("response")
+        return extract_json_payload(resp) if isinstance(resp, str) else None
+
     try:
         data = json.loads(raw_output.strip())
         if isinstance(data, dict):
             if "response" in data and isinstance(data["response"], str):
-                inner = extract_json_payload(data["response"])
-                if inner:
-                    return inner
-            if "verdict" in data:
+                return extract_json_payload(data["response"])
+            if _has_valid_verdict(data):
+                data["verdict"] = data["verdict"].strip().upper()
                 return data
+            if "conversation_id" in data or "json_schema" in data or "event" in data:
+                return None
     except json.JSONDecodeError:
         pass
 
     decoder = json.JSONDecoder()
     fallback_dict: Optional[Dict[str, Any]] = None
+    _envelope_keys = ("verdict", "properties", "event", "conversation_id", "json_schema")
     for idx, ch in enumerate(raw_output):
         if ch == "{":
             try:
                 cand, _ = decoder.raw_decode(raw_output[idx:])
                 if isinstance(cand, dict):
-                    if "verdict" in cand:
+                    if _has_valid_verdict(cand):
+                        cand["verdict"] = cand["verdict"].strip().upper()
                         return cand
-                    if fallback_dict is None:
+                    if fallback_dict is None and not any(k in cand for k in _envelope_keys):
                         fallback_dict = cand
             except json.JSONDecodeError:
                 continue
@@ -105,16 +133,17 @@ def _split_poc_test_names(poc_code: str) -> Tuple[List[str], List[str]]:
 
 
 TEAMWORK_ATTACKER_PROMPT = """
-You are Sentinel-Attacker (Red Team) in a strictly isolated Git Worktree.
-Your mission is to evaluate the target file and construct a self-contained, deterministic Python `pytest` test function (`def test_sentinel_poc(): ...`) that empirically proves the hypothesized flaw via an `AssertionError`.
+You are Sentinel-Attacker (Red Team) evaluating code for an isolated Git Worktree runner.
+Your mission is to evaluate the provided inline target code and construct a self-contained, deterministic Python `pytest` test function (`def test_sentinel_poc(): ...`) that empirically proves the hypothesized flaw via an `AssertionError`.
 
 Strict Rules:
-1. Do NOT use network calls or external servers.
+0. Do NOT execute any external tools, bash/shell commands, file readers, or subagents. Rely SOLELY on static inspection of the inline code snippet provided below and reply concisely in 1 turn.
+1. Do NOT use network calls or external servers in generated PoCs.
 2. Import modules relative to `backend/` (e.g., `from services.intent_router import _fast_path_classify`).
 3. If the code already defends against the hypothesis or is an intentional design pattern, set `"verdict": "DISMISSED"`.
 4. If vulnerable, provide `"poc_script"` (valid python pytest code) and `"block_replacement"` (`{"target_content": "...", "replacement_content": "..."}`) to remediate it.
 5. If proposing block replacement that deletes or alters lines, provide `"code_archaeology"` fulfilling Chesterton's Fence protocol.
-6. (Mantis Block G): When possible, include a companion `def test_benign_control():` in `poc_script` verifying normal expected inputs continue to work properly.
+6. REQUIRED (Mantis Block G): You MUST include a companion `def test_benign_control():` in `poc_script` verifying normal expected inputs pass on unpatched code and continue to pass after patch. Submissions missing `test_benign*` or with a failing unpatched benign baseline are rejected as `VERIFICATION_INCOMPLETE`.
 
 Output strictly valid JSON:
 {
@@ -137,6 +166,7 @@ Output strictly valid JSON:
 
 TEAMWORK_DEFENDER_PROMPT = """
 You are Sentinel-Defender (Blue Team) in an isolated, read-only environment.
+Do NOT execute any external tools, shell commands, or file readers; inspect ONLY the inline code provided below and reply concisely in 1 turn.
 Your mission is to defend the codebase against false-positive vulnerability reports by executing the Chesterton's Fence & Code Archaeology Protocol:
 
 1. Legacy Function: What exact business capability or architectural boundary does the flagged code fulfill?
@@ -247,11 +277,66 @@ def apply_block_replacement_in_worktree(
     return False
 
 
+async def _evaluate_patch_with_block_g(
+    wt_path: Path,
+    rel_file: str,
+    poc_script: str,
+    block_rep: Dict[str, Any],
+    has_separate_benign: bool,
+    unpatched_benign_valid: bool,
+    timeout_seconds: float,
+    require_benign_control: bool,
+) -> Tuple[bool, Optional[bool], str]:
+    """
+    Shared Mantis Block G patch verifier used by both verify_candidate_in_worktree
+    and orchestrate_adversarial_duel.
+    Returns (patch_test_passed, benign_control_passed, verification_status).
+    """
+    if has_separate_benign and not unpatched_benign_valid:
+        return False, False, "VERIFICATION_INCOMPLETE"
+
+    if not has_separate_benign and require_benign_control:
+        return False, None, "VERIFICATION_INCOMPLETE"
+
+    t_content = block_rep.get("target_content")
+    r_content = block_rep.get("replacement_content")
+    if not (t_content and r_content is not None):
+        status = "VERIFICATION_INCOMPLETE" if not has_separate_benign else "PATCH_MISSING"
+        return False, None, status
+
+    wt_resolved = wt_path.resolve()
+    target_path = (wt_resolved / rel_file).resolve()
+    original_bytes = (
+        target_path.read_bytes()
+        if target_path.is_relative_to(wt_resolved) and target_path.is_file()
+        else None
+    )
+    applied = apply_block_replacement_in_worktree(wt_path, rel_file, t_content, r_content)
+    if not applied:
+        return False, None, "PATCH_APPLY_FAILED"
+
+    # Run all tests (both exploit and benign) against the patched file
+    green_res = await execute_worktree_pytest(
+        wt_path, poc_script, timeout_seconds=float(timeout_seconds)
+    )
+    if classify_pytest_outcome(green_res) == "GREEN_SAFE":
+        if has_separate_benign and unpatched_benign_valid:
+            return True, True, "VERIFIED"
+        return True, None, "VERIFICATION_INCOMPLETE"
+
+    # Patch failed: either exploit still triggers or benign control was broken (lobotomized patch)
+    if original_bytes is not None:
+        target_path.write_bytes(original_bytes)
+    benign_status = False if (has_separate_benign and unpatched_benign_valid) else None
+    return False, benign_status, "PATCH_FAILED"
+
+
 async def verify_candidate_in_worktree(
     wt_path: Path,
     target: Dict[str, Any],
     candidate_result: Dict[str, Any],
     timeout_seconds: int = 30,
+    require_benign_control: bool = False,
 ) -> Dict[str, Any]:
     """
     Given a candidate verdict and PoC script, run the physical Red-Green cycle inside wt_path.
@@ -340,45 +425,32 @@ async def verify_candidate_in_worktree(
     # red_status == "RED_CONFIRMED": Vulnerability empirically proven!
     candidate_result["code_archaeology"] = code_archaeology
     candidate_result["worktree_verified"] = True
-    candidate_result["patch_test_passed"] = False
-    candidate_result["benign_control_passed"] = None
 
-    # Phase 2: Optional Physical Green Check if block_replacement is provided
+    # Phase 2: Physical Green Check with Mantis Block G enforcement
     raw_block_rep = candidate_result.get("block_replacement")
     block_rep = raw_block_rep if isinstance(raw_block_rep, dict) else {}
-    t_content = block_rep.get("target_content")
-    r_content = block_rep.get("replacement_content")
-    if t_content and r_content is not None:
-        wt_resolved = wt_path.resolve()
-        target_path = (wt_resolved / rel_file).resolve()
-        original_bytes = (
-            target_path.read_bytes()
-            if target_path.is_relative_to(wt_resolved) and target_path.is_file()
-            else None
-        )
-        applied = apply_block_replacement_in_worktree(wt_path, rel_file, t_content, r_content)
-        if applied:
-            # Run all tests (both exploit and benign) against the patched file
-            green_res = await execute_worktree_pytest(wt_path, poc_script, timeout_seconds=float(timeout_seconds))
-            if classify_pytest_outcome(green_res) == "GREEN_SAFE":
-                candidate_result["patch_test_passed"] = True
-                if has_separate_benign and unpatched_benign_valid:
-                    candidate_result["benign_control_passed"] = True
-            else:
-                # Patch failed: either exploit still triggers or benign control was broken (lobotomized patch)
-                candidate_result["patch_test_passed"] = False
-                if has_separate_benign and unpatched_benign_valid:
-                    candidate_result["benign_control_passed"] = False
-                if original_bytes is not None:
-                    target_path.write_bytes(original_bytes)
+    patch_ok, benign_ok, verification_status = await _evaluate_patch_with_block_g(
+        wt_path=wt_path,
+        rel_file=rel_file,
+        poc_script=poc_script,
+        block_rep=block_rep,
+        has_separate_benign=has_separate_benign,
+        unpatched_benign_valid=unpatched_benign_valid,
+        timeout_seconds=float(timeout_seconds),
+        require_benign_control=require_benign_control,
+    )
+    candidate_result["patch_test_passed"] = patch_ok
+    candidate_result["benign_control_passed"] = benign_ok
+    candidate_result["verification_status"] = verification_status
 
     return candidate_result
 
 
 def _read_target_code_snippet(wt_path: Path, target: Dict[str, Any]) -> str:
     rel_file = target.get("file_path", target.get("id", ""))
-    full_path = (wt_path / rel_file).resolve()
-    if not full_path.is_file():
+    wt_resolved = wt_path.resolve()
+    full_path = (wt_resolved / rel_file).resolve()
+    if not full_path.is_relative_to(wt_resolved) or not full_path.is_file():
         return ""
     try:
         if target.get("code_snippet"):
@@ -399,33 +471,25 @@ async def dispatch_subagent_prompt(
     cwd: Path,
     timeout_seconds: float = 45.0,
 ) -> Optional[Dict[str, Any]]:
-    use_stdin = len(prompt) > 24000
-    cli_prompt = (
-        "Read the target metadata and code snippet from standard input (stdin) and return ONLY the JSON result object."
-        if use_stdin
-        else prompt
-    )
-    stdin_payload = prompt if use_stdin else None
-    cmd = [
-        "agy.exe",
-        "--sandbox",
-        "--disable-slash-commands",
-        "--print-timeout",
-        f"{int(timeout_seconds)}s",
-        "--output-format",
-        "json",
-        f"-p={cli_prompt}",
-    ]
+    agy_bin = resolve_agy_bin()
     try:
-        res = await run_streaming_process(
-            cmd=cmd,
-            payload=stdin_payload,
-            timeout_seconds=float(timeout_seconds + 5),
-            cwd=cwd,
-        )
-        if res.timed_out or not res.stdout:
-            return None
-        return extract_json_payload(res.stdout)
+        with temp_json_file(build_readonly_agy_settings(), prefix="duel_settings_") as settings_path:
+            cmd, stdin_payload = build_agy_prompt_command(
+                prompt,
+                settings_path=settings_path,
+                timeout_seconds=int(timeout_seconds),
+                agy_bin=agy_bin,
+            )
+            await stagger_agy_startup()
+            res = await run_streaming_process(
+                cmd=cmd,
+                payload=stdin_payload,
+                timeout_seconds=float(timeout_seconds + 5),
+                cwd=cwd,
+            )
+            if res.timed_out or not res.stdout:
+                return None
+            return extract_json_payload(res.stdout)
     except Exception:
         return None
 
@@ -448,7 +512,7 @@ async def default_attacker_subagent(
         f"File: {rel_file}\n"
         f"Hypothesis: {hypothesis}\n"
         f"Audit Category: {attack_vector}\n\n"
-        f"--- CODE TO ATTACK (IN WORKTREE) ---\n"
+        f"--- CODE TO ATTACK (DO NOT USE TOOLS, REVIEW TEXT DIRECTLY) ---\n"
         f"```\n{code_snippet}\n```\n\n"
         f"Evaluate the code above. Return ONLY the JSON result object."
     )
@@ -496,7 +560,7 @@ async def default_defender_subagent(
         f"Attacker Claim: {claim}\n\n"
         f"--- ATTACKER POC ---\n"
         f"```python\n{poc_code}\n```\n\n"
-        f"--- CODE UNDER DEFENSE (IN WORKTREE) ---\n"
+        f"--- CODE UNDER DEFENSE (DO NOT USE TOOLS, REVIEW TEXT DIRECTLY) ---\n"
         f"```\n{code_snippet}\n```\n\n"
         f"Evaluate against Chesterton's Fence. Return ONLY the JSON result object."
     )
@@ -518,6 +582,7 @@ async def orchestrate_adversarial_duel(
     timeout_seconds: float = 30.0,
     attacker_fn: Optional[Any] = None,
     defender_fn: Optional[Any] = None,
+    require_benign_control: bool = True,
 ) -> Dict[str, Any]:
     """
     Orchestrate full 4-phase Red-vs-Blue confrontation protocol with Mantis Block G:
@@ -611,8 +676,9 @@ async def orchestrate_adversarial_duel(
     has_separate_benign = bool(exploit_tests and benign_tests)
     red_k = "not benign" if has_separate_benign else None
 
+    pytest_timeout = min(float(timeout_seconds), 45.0)
     red_res = await execute_worktree_pytest(
-        wt_path, poc_script, timeout_seconds=float(timeout_seconds), k_expr=red_k
+        wt_path, poc_script, timeout_seconds=pytest_timeout, k_expr=red_k
     )
     red_status = classify_pytest_outcome(red_res)
 
@@ -655,7 +721,7 @@ async def orchestrate_adversarial_duel(
     unpatched_benign_valid = True
     if has_separate_benign:
         benign_base_res = await execute_worktree_pytest(
-            wt_path, poc_script, timeout_seconds=float(timeout_seconds), k_expr="benign"
+            wt_path, poc_script, timeout_seconds=pytest_timeout, k_expr="benign"
         )
         if classify_pytest_outcome(benign_base_res) != "GREEN_SAFE":
             unpatched_benign_valid = False
@@ -706,35 +772,17 @@ async def orchestrate_adversarial_duel(
 
     raw_block_rep = attacker_res.get("block_replacement")
     block_rep = raw_block_rep if isinstance(raw_block_rep, dict) else {}
-    t_content = block_rep.get("target_content")
-    r_content = block_rep.get("replacement_content")
 
-    patch_test_passed = False
-    benign_control_passed = None
-
-    if t_content and r_content is not None:
-        wt_resolved = wt_path.resolve()
-        target_path = (wt_resolved / rel_file).resolve()
-        original_bytes = (
-            target_path.read_bytes()
-            if target_path.is_relative_to(wt_resolved) and target_path.is_file()
-            else None
-        )
-        applied = apply_block_replacement_in_worktree(wt_path, rel_file, t_content, r_content)
-        if applied:
-            green_res = await execute_worktree_pytest(
-                wt_path, poc_script, timeout_seconds=float(timeout_seconds)
-            )
-            if classify_pytest_outcome(green_res) == "GREEN_SAFE":
-                patch_test_passed = True
-                if has_separate_benign and unpatched_benign_valid:
-                    benign_control_passed = True
-            else:
-                patch_test_passed = False
-                if has_separate_benign and unpatched_benign_valid:
-                    benign_control_passed = False
-                if original_bytes is not None:
-                    target_path.write_bytes(original_bytes)
+    patch_test_passed, benign_control_passed, verification_status = await _evaluate_patch_with_block_g(
+        wt_path=wt_path,
+        rel_file=rel_file,
+        poc_script=poc_script,
+        block_rep=block_rep,
+        has_separate_benign=has_separate_benign,
+        unpatched_benign_valid=unpatched_benign_valid,
+        timeout_seconds=pytest_timeout,
+        require_benign_control=require_benign_control,
+    )
 
     confirmed_reason = (
         defender_res.get("reasoning")
@@ -754,5 +802,6 @@ async def orchestrate_adversarial_duel(
         "worktree_verified": True,
         "patch_test_passed": patch_test_passed,
         "benign_control_passed": benign_control_passed,
+        "verification_status": verification_status,
         "mode": "duel_worktree",
     }

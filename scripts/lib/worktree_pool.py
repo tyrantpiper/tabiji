@@ -102,6 +102,7 @@ class GitWorktreePool:
             core_lib_files = [
                 "scripts/lib/__init__.py",
                 "scripts/lib/safe_subprocess.py",
+                "scripts/lib/agy_sandbox.py",
                 "scripts/lib/worktree_pool.py",
                 "scripts/lib/adversarial_team.py",
             ]

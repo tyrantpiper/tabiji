@@ -1,10 +1,9 @@
 ---
 name: "PWA Idea to Spec"
 description: "[Tabidachi PWA 專屬 2.1] Transforms conversational user requests into rigorous Travel-PWA engineering specifications (Supabase RLS, Cloudflare Edge 50ms, Double-Checked Healing, MapLibre/WebGL). Supports Fast-Track and Deep-DAG execution modes."
-version: "2.1.0"
+version: "2.2.0"
 triggers:
   - "/pwa-spec"
-  - "/spec"
   - "/grill-me"
   - "PWA規格化"
   - "規格化"
@@ -23,10 +22,10 @@ Bridge the gap between raw user ideas and deterministic implementation. Eliminat
 
 在執行開始時，依據使用者指令或任務複雜度自動切換：
 - **軌道 A: Fast-Track (輕量單輪模式 - 保留原始優勢)**
-  - **觸發條件**: 單純 `/spec`、改動範圍限於單一檔案、或使用者明確要求快速產出草稿。
+  - **觸發條件**: 單純 `/pwa-spec`、改動範圍限於單一檔案、或使用者明確要求快速產出草稿。
   - **核心行為**: 不進行多輪盤問，以本地程式碼為事實來源，直接合成 5 段式標準規格。
 - **軌道 B: Deep-DAG (深度架構模式 - 啟動 DAG 局部循環)**
-  - **觸發條件**: `/grill-me`、`/spec --deep`、或改動跨越 2 個以上微服務/架構邊界。
+  - **觸發條件**: `/grill-me`、`/pwa-spec --deep`、或改動跨越 2 個以上微服務/架構邊界。
   - **核心行為**: 依序執行下方完整 5 節點 DAG 排程。
 
 ---

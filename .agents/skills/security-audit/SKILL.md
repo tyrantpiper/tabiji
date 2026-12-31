@@ -3,13 +3,9 @@ name: "security-audit"
 description: "Dual-mode security gateway: fast dependency/secret scanning and deep adversarial sentinel auditing."
 triggers:
   - "/security-audit"
-  - "/sentinel"
-  - "/security-audit --deep"
-  - "/security-audit --sentinel"
   - "安全"
   - "security"
   - "漏洞"
-  - "深度安全審計"
   - "升級依賴"
   - "dep upgrade"
 ---
@@ -72,7 +68,7 @@ When dependency vulnerabilities or outdated packages are identified:
 
 Dispatches the composite `security-sentinel` skill:
 
-1. **Reconnaissance**: Read `docs/security/security-coverage-ledger.json` and map unverified trust boundaries.
+1. **Reconnaissance**: Query existing attack surface and `known_design_intents` via `python scripts/memory_index.py --ledger-lookup "<target_file>"` and validate ledger invariants with `python scripts/validate_security_ledger.py` (never load raw 678 KB JSON into LLM context).
 2. **Hunter Hypothesis Generation**: Generate candidate exploit vectors (IDOR, RLS Bypass, SSRF, Deserialization).
 3. **Physical Validator Confrontation**:
    - Run the Python harness runner to launch background `agy.exe` subagents in `--sandbox` mode:
@@ -86,11 +82,3 @@ Dispatches the composite `security-sentinel` skill:
    - Produce `docs/security/reports/{YYYY-MM}/security_sentinel_report_{YYYY-MM-DD}.md`.
 6. **Human Gate**:
    - Present findings to human developer. Await authorization before delegating to `@dev` for fixes and `@qa` for regression testing.
-
----
-
-## [NEURAL] Neural Linkage
-Execute telemetry signal upon completion:
-```bash
-python backend/scripts/telemetry.py --source "Security Audit" --message "Security audit completed" --level "INFO"
-```

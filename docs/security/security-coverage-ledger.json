@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
-  "last_audit_date": "2026-12-29T10:19:08Z",
+  "last_audit_date": "2026-12-30T04:25:00Z",
   "audit_mode": "sentinel-agy-adversarial",
   "statistics": {
-    "total_targets": 715,
-    "audited_targets": 715,
+    "total_targets": 720,
+    "audited_targets": 720,
     "verified_vulnerabilities": 0,
-    "remediated_vulnerabilities": 408,
-    "dismissed_hypotheses": 307
+    "remediated_vulnerabilities": 412,
+    "dismissed_hypotheses": 308
   },
   "targets": [
     {
@@ -9644,6 +9644,78 @@
       "validator_details": "Verified by isolated agy.exe --sandbox (findings_map_visual_upgrade_2026-12-29.json, 5/5 DISMISSED): mounts enhanceItineraryMapStyle and attachMissingStyleImageResolver on onLoad/onStyleData while keeping PoiPoolMap strictly flat 2D (zero setTerrain/pitch handlers), preserving useMapLanguageSync/syncMapLanguage, and keeping PartnerSpatialMap.tsx 100% isolated on pure localizeOpenFreeMapStyle (AD-321/325).",
       "audited_at": "2026-12-29T10:19:08Z",
       "resolution": "Enforced in frontend/__tests__/map-visual-enhancement-sentinel.test.ts and frontend/__tests__/map-route-and-modal-regression.test.tsx"
+    },
+    {
+      "id": "scripts/memory_index.py:fts5_injection_and_cp4_breakout",
+      "target_type": "harness_memory_index",
+      "trust_boundary": "untrusted_memory_to_agent_prompt",
+      "vectors_checked": [
+        "sqlite_fts5_syntax_injection",
+        "cp4_xml_attribute_breakout",
+        "cp4_spaced_closing_tag"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-30_harness_memory_evolution.md",
+      "validator_details": "Verified build_safe_fts_query safe against FTS5 OperationalError; confirmed and fixed XML attribute breakout (<, >, &, quotes, newlines in source/tier/domain via _sanitize_cp4_attr) and spaced closing-tag breakout (< /untrusted_memory_evidence>) in sanitize_cp4_text.",
+      "remediated_at": "2026-12-30T04:25:00Z",
+      "resolution": "Enforced in backend/tests/test_wave123_harness_evolution_sentinel.py::test_memory_index_cp4_xml_attribute_and_spaced_closing_tag_hardening"
+    },
+    {
+      "id": "scripts/auto_dream.py:substring_false_match_deletion_and_path_containment",
+      "target_type": "harness_memory_lifecycle",
+      "trust_boundary": "daily_report_json_to_filesystem",
+      "vectors_checked": [
+        "substring_prefix_collision_deletion",
+        "budget_eviction_termination"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-30_harness_memory_evolution.md",
+      "validator_details": "Confirmed naive `k in line` in _bullet_matches_keys caused AD-1 archive/delete to remove AD-10/AD-100/AD-123 and body references; replaced with heading-scoped Unicode/hyphen token-boundary matcher (?<![\\w-])key(?![\\w-]) across removal and ADD deduplication.",
+      "remediated_at": "2026-12-30T04:25:00Z",
+      "resolution": "Enforced in backend/tests/test_wave123_harness_evolution_sentinel.py::test_auto_dream_token_boundary_matching_prevents_prefix_deletion"
+    },
+    {
+      "id": "scripts/agent_hook_guard.py:env_and_root_plan_gate_bypass",
+      "target_type": "harness_pretooluse_guard",
+      "trust_boundary": "tool_input_json_to_pretooluse_gate",
+      "vectors_checked": [
+        "windows_ntfs_ads_bypass",
+        "win32_trailing_dot_space_bypass",
+        "case_sensitive_protected_path_bypass"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-30_harness_memory_evolution.md",
+      "validator_details": "Confirmed Windows NTFS ADS (.env::$DATA, implementation_plan.md::$DATA), Win32 trailing dots/spaces, and case-sensitive PROTECTED_RESEARCH_FILES bypassed evaluate_target_path; added per-segment _normalize_segment() stripping ADS and trailing dots/spaces with lowercase normalization.",
+      "remediated_at": "2026-12-30T04:25:00Z",
+      "resolution": "Enforced in backend/tests/test_wave123_harness_evolution_sentinel.py::test_agent_hook_guard_blocks_windows_ads_trailing_dots_and_case_variants"
+    },
+    {
+      "id": "scripts/lib/agy_sandbox.py:canary_selftest_false_pass_and_settings_escape",
+      "target_type": "harness_sandbox_selftest",
+      "trust_boundary": "untrusted_subagent_to_host_fs",
+      "vectors_checked": [
+        "fail_open_empty_stdout_selftest",
+        "trusted_workspace_canary_read_escape"
+      ],
+      "status": "REMEDIATED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-30_harness_memory_evolution.md",
+      "validator_details": "Confirmed run_sandbox_self_test could pass fail-open on empty stdout or status=ERROR JSON with exit code 0; hardened to require parsed JSON dict with status==SUCCESS and non-empty response text alongside zero-tool read_file(*) deny list verified live via runner.py --self-test.",
+      "remediated_at": "2026-12-30T04:25:00Z",
+      "resolution": "Enforced in backend/tests/test_wave123_harness_evolution_sentinel.py::test_canary_self_test_detects_leak_and_passes_when_blocked"
+    },
+    {
+      "id": "scripts/lib/adversarial_team.py:block_g_and_path_containment",
+      "target_type": "harness_adversarial_verifier",
+      "trust_boundary": "untrusted_llm_poc_to_block_g_gate",
+      "vectors_checked": [
+        "block_g_benign_baseline_bypass",
+        "cwe22_worktree_path_escape"
+      ],
+      "status": "DISMISSED",
+      "report_ref": "docs/security/reports/2026-12/security_sentinel_report_2026-12-30_harness_memory_evolution.md",
+      "validator_details": "Static and unit verification confirmed _evaluate_patch_with_block_g unconditionally blocks broken unpatched benign baselines, blocks missing test_benign* under require_benign_control=True, and enforces Path.resolve() + is_relative_to(wt_resolved) containment for backup/patch/restore.",
+      "remediated_at": "2026-12-30T04:25:00Z",
+      "resolution": "Verified safe; locked by backend/tests/test_wave123_harness_evolution_sentinel.py"
     }
   ],
   "known_design_intents": {

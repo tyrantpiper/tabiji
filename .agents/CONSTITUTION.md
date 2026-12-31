@@ -29,10 +29,10 @@
 
 ### 1. 「零信任」假設 (Zero-Trust Assumption)
 - 將所有 AI 生成的程式碼（包含你在上個步驟寫的程式碼）視為 **潛在的幻覺 (Potentially Hallucinated)**，直到驗證通過為止。
-- **強制要求**: 在根據錯誤日誌修改既有邏輯之前，必須使用 `debug-detective` 或是 `符號驗證器 (Symbol Verifier)`。
+- **強制要求**: 在根據錯誤日誌修改既有邏輯之前，必須使用 `/fix`（單一假說 RCA 與 `ast_grep_search` 反向呼叫圖追蹤）或以 `pytest`/`vitest` 實體重現驗證。
 
 ### 2. 演進凍結 (Evolution Freeze)
-- 如果 `sentinel-report` 偵測到決策模式的偏差率超過 10% (Drift)，系統將進入 **「安全模式 (Safe Mode)」**。
+- 如果 `scripts/neural_seam_harness.py`、`scripts/validate_security_ledger.py` 或 `security-sentinel` 偵測到核心不變量破壞或台帳守恆失衡，系統將進入 **「安全模式 (Safe Mode)」**。
 - 在安全模式下，僅允許執行人工診斷與重置操作。
 
 ### 3. 推理透明化 (Transparent Reasoning)

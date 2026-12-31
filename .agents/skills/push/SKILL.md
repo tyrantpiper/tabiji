@@ -16,7 +16,7 @@ triggers:
 
 ```powershell
 # 0. 專案根目錄衛生檢查 (Root Hygiene Gate)
-$whitelist = @("package.json", "package-lock.json", "tsconfig.json", "components.json", "NOTICE.md", "README.md", "next.config.ts")
+$whitelist = @("package.json", "package-lock.json", "tsconfig.json", "components.json", "NOTICE.md", "README.md", "next.config.mjs")
 $offenders = Get-ChildItem -Path . -File | Where-Object { 
     ($_.Extension -match '^\.(diff|tmp|bak|log)$') -or 
     ($_.Name -eq 'implementation_plan.md') -or
@@ -73,7 +73,7 @@ cd ..
 
 ## 3. 🛡️ Safety Protocol (L1->L1 Mesh)
 3. **Regression Check**: 
-   - 參照 `.agents/skills/regression-guardian/SKILL.md` 確保關鍵縫隙（DeepLink 路由、SWR 404 自癒、多天航線幾何計算）無任何退化。
+   - 參照 `/test --regression`（`.agents/skills/test/SKILL.md`）確保關鍵縫隙（DeepLink 路由、SWR 404 自癒、多天航線幾何計算、記憶與安全台帳守恆）無任何退化。
 
 ## 4. GitHub Cloud Synchronization (via @mcp:github-mcp-server)
 4. **Cloud Hook Execution**:
@@ -88,7 +88,7 @@ cd ..
      ```
    - 依據分支自適應同步：
      - **Feature 分支 (non-main)**:
-       1. 檢查是否存在 PR: `call_mcp_tool("github-mcp-server", "list_pull_requests", { owner, repo, head: currentBranch })`
+       1. 檢查是否存在 PR: `call_mcp_tool("github-mcp-server", "list_pull_requests", { owner, repo, head: "${owner}:${currentBranch}" })`（官方遠端 MCP / GitHub API 的 `head` 篩選必須採 `owner:branch` 格式，若只傳分支名會被忽略並回傳全部開啟中 PR）
        2. 若無既存 PR，自動建立:
           ```json
           call_mcp_tool("github-mcp-server", "create_pull_request", {
@@ -103,11 +103,7 @@ cd ..
      - **Main 分支 (Direct Push)**:
        - 若對話、commit 或分支名稱中明確識別出 `#IssueID`（如 `#85`）：
          1. 留言通知: `call_mcp_tool("github-mcp-server", "add_issue_comment", { owner, repo, issue_number, body: "✅ 本次變更已直接推送至 main 分支並通過全棧 Quality Gate。" })`
-         2. 標記關閉: `call_mcp_tool("github-mcp-server", "update_issue", { owner, repo, issue_number, state: "closed" })`
+         2. 標記關閉: `call_mcp_tool("github-mcp-server", "issue_write", { method: "update", owner, repo, issue_number, state: "closed" })`
        - 若未提及任何 Issue，安靜跳過，不進行多餘干擾。
    - **容錯防線**: 若 GitHub MCP 調用失敗（如 Token 過期或網路超時），記錄 Warning 提示，絕不回滾本地代碼。
-
-## 5. [NEURAL] Neural Linkage (Post-Flight)
-5. **Signal Sentinel**:
-   - 執行: `python backend/scripts/telemetry.py --source "Push" --message "Push and GitHub Sync completed" --level "INFO"`
 

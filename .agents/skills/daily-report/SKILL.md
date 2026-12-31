@@ -30,19 +30,24 @@ description: Generates a master-level daily report using deterministic data gath
 - 🛡️ **Failed Paths**: 今日踩過的坑與失敗的嘗試（標註 FP 序號、Symptom 與 Lesson）。
 - 🎯 **Next Steps**: 明日核心衝刺目標。
 
-### 軌道 B：機器可執行不變量區塊 (Machine-Executable Invariant Rules)
-**在報告末端固定輸出標準 JSON 區塊，供 Auto Dream 2.0 經驗反射器 0ms 確定性分流至 6 大領域庫：**
+### 軌道 B：機器可執行不變量區塊 (Machine-Executable Invariant Rules — Auto Dream 3.0)
+**在報告末端固定輸出標準 JSON 區塊，供 Auto Dream 3.0 (Mem0 生命週期引擎) 0ms 確定性分流至 6 大活躍領域庫（每檔 `<= 15 KB`）與冷封存層：**
 ```markdown
 ## 🧬 Machine-Executable Invariant Rules
 ```json
 [
   {
+    "op": "ADD" | "UPDATE" | "ARCHIVE" | "DELETE",
     "domain": "map_webgl" | "state_cache" | "ios_ui" | "offline_pwa" | "backend_concurrency" | "devops_security",
     "type": "INVARIANT_RULE" | "FAILED_PATH" | "TECHNICAL_DEBT_RESOLUTION",
-    "id": "INV-..." | "FP-..." | "DEBT-...",
-    "title": "Rule title",
-    "content": "Specific actionable rule description",
-    "status": "RESOLVED" // 僅用於 TECHNICAL_DEBT_RESOLUTION
+    "id": "AD-..." | "FP-..." | "DEBT-...",
+    "title": "Concise rule title",
+    "cue": "When editing <module> or handling <condition>",
+    "lesson": "Specific actionable rule (<= 450 chars total)",
+    "evidence": "path/to/file.py#L10-L25",
+    "supersedes": ["AD-old"],
+    "ci_enforced_by": "backend/tests/test_xyz_sentinel.py",
+    "status": "RESOLVED"
   }
 ]
 ```
@@ -55,10 +60,11 @@ description: Generates a master-level daily report using deterministic data gath
 
 ---
 
-## 4. 潛意識記憶分流與確定性 GC (Neural Memory Consolidation)
-1. 執行 Auto Dream 2.0 注入指令：
-   ```bash
-   python scripts/auto_dream.py --inject-report docs/journals/YYYY-MM-DD-daily-report.md
+## 4. 潛意識記憶分流、冷封存 GC 與 FTS5 重建 (Neural Memory Consolidation)
+1. 執行 Auto Dream 3.0 注入指令（自動執行 `ADD`/`UPDATE`/`ARCHIVE`/`DELETE`、超 `15 KB` 預算自動驅逐至 `archive/` 並重建本地 FTS5 索引）：
+   ```powershell
+   python scripts/auto_dream.py --inject-report docs/journals/YYYY-MM-DD-daily-report.md; if ($LASTEXITCODE -ne 0) { exit 1 }
+   python scripts/memory_index.py --rebuild; if ($LASTEXITCODE -ne 0) { exit 1 }
    ```
-2. Auto Dream 2.0 將自動解析 `Machine-Executable Invariant Rules`，將不變量分流路由至 `.agents/domains/*.md`，並抹除已標記 `[RESOLVED]` 的過期技術債。
-3. 向使用者回報：日誌存檔完畢、資安台帳驗證通過、大腦領域庫已確定性進化。
+2. 凡具 `ci_enforced_by` 且測試檔存在者自動下沉至冷封存層；`ARCHIVE` / `RESOLVED` 項目會實體移出 Active 檔並歸檔至 `.agents/domains/archive/<domain>_archive.md`。
+3. 向使用者回報：日誌存檔完畢、資安台帳守恆通過、活躍領域維持 O(1) 預算且 FTS5 索引已更新。

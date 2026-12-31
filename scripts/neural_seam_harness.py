@@ -8,7 +8,6 @@ Guarantees:
 1. Zero PowerShell fail-fast premature termination.
 2. 100% Physical exclusion of the 5 protected research/spec files.
 3. Structured Clinical Sequelae / Complication Report generation.
-4. Signal Sentinel Telemetry dispatch.
 """
 
 import os
@@ -132,20 +131,6 @@ def generate_complication_report(f_code, f_out, f_err, b_code, b_out, b_err):
     return report_path, total_failed == 0
 
 
-def log_telemetry(success: bool):
-    """調度 Signal Sentinel 遙測"""
-    telemetry_script = REPO_ROOT / "backend" / "scripts" / "telemetry.py"
-    if telemetry_script.exists():
-        level = "INFO" if success else "ERROR"
-        msg = "Neural Seam Invariants: 100% Healthy (0 Sequelae)" if success else "Neural Seam Complication Detected (P1 Regression)"
-        subprocess.run([
-            sys.executable, str(telemetry_script),
-            "--source", "Neural Seam Sentinel",
-            "--message", msg,
-            "--level", level
-        ], cwd=REPO_ROOT, capture_output=True)
-
-
 def main():
     print("🧠 [Neural Seam Sentinel] 正在啟動全域神經縫隙微退化感測...")
     assert_protected_files_untouched()
@@ -169,9 +154,6 @@ def main():
     # 3. 診斷書合成
     report_path, is_healthy = generate_complication_report(f_code, f_out, f_err, b_code, b_out, b_err)
     print(f"📋 [Complication Report] 診斷書已生成：{report_path}")
-
-    # 4. 遙測發報
-    log_telemetry(is_healthy)
 
     if not is_healthy:
         print("\n🚨 [P1 Complication Detected] 檢測到神經縫隙破壞或不變量漂移！已熔斷阻斷發布。")
