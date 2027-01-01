@@ -70,6 +70,7 @@ ARCHIVE_DIR = os.path.join(DOMAINS_DIR, "archive")
 HISTORY_LOG_PATH = os.path.join(AGENTS_DIR, "session_history.log")
 MICRO_CORE_MEMORY_PATH = os.path.join(AGENTS_DIR, "memory.md")
 IDLE_THRESHOLD_SECONDS = 15 * 60  # 15 minutes
+MIN_CONTENT_CHARS = 50
 
 TIER1_MAX_BYTES = 4000
 TIER1_MAX_LINE_CHARS = 350
@@ -691,13 +692,16 @@ async def trigger_llm_compaction(history_content: str) -> bool:
         return False
 
 
-def process_report_or_history(content: str) -> bool:
+def _try_deterministic_processing(content: str) -> Optional[bool]:
     """
-    Main processing entrypoint.
-    Prioritizes deterministic extraction; falls back to LLM compaction.
+    Synchronous pre-check and deterministic invariant routing.
+    Returns:
+      - False if content is shorter than MIN_CONTENT_CHARS
+      - True if structured invariants were found and applied deterministically
+      - None if no structured invariants were found (caller should invoke LLM fallback)
     """
-    if len(content.strip()) < 50:
-        safe_print(f"[{datetime.now()}] ℹ️ 內容不足 50 字元，跳過夢境處理。")
+    if not isinstance(content, str) or len(content.strip()) < MIN_CONTENT_CHARS:
+        safe_print(f"[{datetime.now()}] ℹ️ 內容不足 {MIN_CONTENT_CHARS} 字元，跳過夢境處理。")
         return False
 
     invariants = extract_machine_invariants(content)
@@ -706,6 +710,31 @@ def process_report_or_history(content: str) -> bool:
         applied = apply_invariants_deterministically(invariants)
         safe_print(f"[{datetime.now()}] 🟢 確定性分流完成！成功處理 {applied} 筆不變量與 GC。")
         return True
+
+    return None
+
+
+async def process_report_or_history_async(content: str) -> bool:
+    """
+    Async processing entrypoint safe inside an active event loop (e.g. daemon_loop).
+    Prioritizes deterministic extraction; awaits LLM compaction fallback without nested asyncio.run().
+    """
+    deterministic = _try_deterministic_processing(content)
+    if deterministic is not None:
+        return deterministic
+
+    safe_print(f"[{datetime.now()}] ℹ️ 未發現結構化不變量區塊，轉入 LLM 語意備援通道...")
+    return await trigger_llm_compaction(content)
+
+
+def process_report_or_history(content: str) -> bool:
+    """
+    Main synchronous processing entrypoint.
+    Prioritizes deterministic extraction; only calls asyncio.run() on LLM compaction fallback.
+    """
+    deterministic = _try_deterministic_processing(content)
+    if deterministic is not None:
+        return deterministic
 
     safe_print(f"[{datetime.now()}] ℹ️ 未發現結構化不變量區塊，轉入 LLM 語意備援通道...")
     return asyncio.run(trigger_llm_compaction(content))
@@ -717,10 +746,11 @@ def get_last_interaction_time() -> Optional[float]:
     return os.path.getmtime(HISTORY_LOG_PATH)
 
 
-def read_history(path: str = HISTORY_LOG_PATH) -> str:
-    if not os.path.exists(path):
+def read_history(path: Optional[str] = None) -> str:
+    target_path = HISTORY_LOG_PATH if path is None else path
+    if not os.path.exists(target_path):
         return ""
-    with open(path, "r", encoding="utf-8") as f:
+    with open(target_path, "r", encoding="utf-8") as f:
         return f.read()
 
 
@@ -732,8 +762,8 @@ async def daemon_loop() -> None:
             idle_time = time.time() - last_time
             if idle_time >= IDLE_THRESHOLD_SECONDS:
                 history_content = read_history()
-                if len(history_content.strip()) > 50:
-                    success = process_report_or_history(history_content)
+                if len(history_content.strip()) >= MIN_CONTENT_CHARS:
+                    success = await process_report_or_history_async(history_content)
                     if success:
                         with open(HISTORY_LOG_PATH, "w", encoding="utf-8") as f:
                             f.write("")

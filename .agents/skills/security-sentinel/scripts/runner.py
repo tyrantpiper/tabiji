@@ -396,19 +396,23 @@ async def run_single_validator(
     hypothesis = target.get("hypothesis", "")
     attack_vector = target.get("attack_vector", "general")
 
-    normalized_file = (
-        Path(file_path).as_posix()
-        if not os.path.isabs(file_path)
-        else Path(file_path).as_posix()
-    )
-
-    target_cwd = (workspace_root if workspace_root else Path.cwd()).resolve()
-
-    if "\x00" in str(file_path):
+    if not isinstance(file_path, str) or not file_path.strip():
         return {
             "target_id": target_id,
             "verdict": "INCONCLUSIVE",
-            "reasoning": f"Target file path rejected (null byte): {normalized_file}",
+            "reasoning": f"Target file path invalid or missing: {file_path!r}",
+            "poc_type": "none",
+            "poc_script": None,
+            "remediation_hint": None,
+        }
+
+    target_cwd = (Path(workspace_root) if workspace_root is not None else _REPO_ROOT).resolve()
+
+    if "\x00" in file_path:
+        return {
+            "target_id": target_id,
+            "verdict": "INCONCLUSIVE",
+            "reasoning": f"Target file path rejected (null byte): {file_path}",
             "poc_type": "none",
             "poc_script": None,
             "remediation_hint": None,
@@ -421,25 +425,30 @@ async def run_single_validator(
         return {
             "target_id": target_id,
             "verdict": "INCONCLUSIVE",
-            "reasoning": f"Target file path invalid ({exc}): {normalized_file}",
+            "reasoning": f"Target file path invalid ({exc}): {file_path}",
             "poc_type": "none",
             "poc_script": None,
             "remediation_hint": None,
         }
 
-    # CWE-22 workspace containment guard: refuse reading files outside workspace_root
-    if workspace_root is not None:
-        norm_target = Path(os.path.normcase(str(full_path)))
-        norm_root = Path(os.path.normcase(str(target_cwd)))
-        if not norm_target.is_relative_to(norm_root):
-            return {
-                "target_id": target_id,
-                "verdict": "INCONCLUSIVE",
-                "reasoning": f"Target file escapes workspace_root (CWE-22 blocked): {normalized_file}",
-                "poc_type": "none",
-                "poc_script": None,
-                "remediation_hint": None,
-            }
+    # CWE-22 workspace containment guard: unconditionally refuse reading files outside target_cwd
+    norm_target = Path(os.path.normcase(str(full_path)))
+    norm_root = Path(os.path.normcase(str(target_cwd)))
+    if not norm_target.is_relative_to(norm_root):
+        return {
+            "target_id": target_id,
+            "verdict": "INCONCLUSIVE",
+            "reasoning": f"Target file escapes workspace_root (CWE-22 blocked): {file_path}",
+            "poc_type": "none",
+            "poc_script": None,
+            "remediation_hint": None,
+        }
+
+    try:
+        normalized_file = full_path.relative_to(target_cwd).as_posix()
+    except ValueError:
+        normalized_file = norm_target.relative_to(norm_root).as_posix()
+    normalized_target = {**target, "file_path": normalized_file}
 
     if not full_path.is_file():
         return {
@@ -465,7 +474,7 @@ async def run_single_validator(
             try:
                 return await orchestrate_adversarial_duel(
                     wt_path=wt_path,
-                    target=target,
+                    target=normalized_target,
                     timeout_seconds=timeout_seconds,
                 )
             finally:
@@ -503,7 +512,6 @@ async def run_single_validator(
     except Exception as e:
         code_snippet = f"# Error reading file: {e}"
 
-    target_cwd = workspace_root if workspace_root else Path.cwd()
     historical_intents = load_historical_design_intents(target_cwd, normalized_file)
 
     prompt = (
@@ -610,7 +618,7 @@ async def run_single_validator(
                     try:
                         parsed = await verify_candidate_in_worktree(
                             wt_path=wt_path,
-                            target=target,
+                            target=normalized_target,
                             candidate_result=parsed,
                             timeout_seconds=min(timeout_seconds, 30),
                             require_benign_control=True,

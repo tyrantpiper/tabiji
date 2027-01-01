@@ -119,7 +119,7 @@ triggers:
       ```
     - Optional CLI benchmark for overall 0-100 Performance Score:
       ```bash
-      npx lighthouse http://localhost:3000 --output=json --output-path=./lighthouse-report.json --chrome-flags="--headless" --only-categories=performance
+      npx lighthouse http://localhost:3000 --output=json --output-path=<artifact_dir>/scratch/lighthouse-report.json --chrome-flags="--headless" --only-categories=performance
       ```
 
 11. **Adaptive Quality Gate Policy (2026 Standards)**:
@@ -140,7 +140,7 @@ triggers:
     ```bash
     python backend/scripts/cleanup_test_data.py
     ```
-    - Remove temporary `.heapsnapshot` files from scratch directory to prevent disk bloat.
+    - Remove temporary `.heapsnapshot` and `lighthouse-report.json` files from `<artifact_dir>/scratch/` to prevent disk bloat and root-hygiene violations.
 
 13. **Generate Consolidated Report**:
     - Create artifact `e2e_perf_report_{date}.md` with Playwright results, Console/Network log audit, Memory Delta / Detached DOM findings, and Core Web Vitals score card.

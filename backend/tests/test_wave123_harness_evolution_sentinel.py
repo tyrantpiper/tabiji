@@ -1477,3 +1477,184 @@ def test_skill_reference_templates_modernized_and_orphans_removed():
     assert not (fs_refs / "API_TEMPLATES.md").exists()
     assert not (fs_refs / "BACKEND_TEMPLATES.md").exists()
 
+
+@pytest.mark.asyncio
+async def test_runner_default_workspace_root_enforces_cwe22_and_guards_invalid_file_path(tmp_path: Path):
+    """Wave 4 Block G: workspace_root=None still enforces CWE-22 containment against _REPO_ROOT and guards non-string/empty file_path."""
+    runner_mod = _load_runner_module()
+    outside = tmp_path / "outside_secret.py"
+    outside.write_text("SECRET = 1\n", encoding="utf-8")
+
+    mock_stream = AsyncMock()
+    with patch.object(runner_mod, "run_streaming_process", mock_stream), \
+         patch.object(runner_mod, "stagger_agy_startup", new_callable=AsyncMock):
+        for bad_path in (
+            None,
+            "",
+            "   ",
+            12345,
+            "../outside_secret.py",
+            str(outside),
+        ):
+            res = await runner_mod.run_single_validator(
+                target={"id": "bad_target", "file_path": bad_path},
+                workspace_root=None,
+                mode="fast",
+            )
+            assert res["verdict"] == "INCONCLUSIVE", f"Must reject file_path={bad_path!r} when workspace_root=None"
+        mock_stream.assert_not_called()
+
+    # Benign control: real in-repo file with workspace_root=None succeeds
+    async def benign_stream(cmd, payload=None, timeout_seconds=45.0, cwd=None, env=None):
+        return ProcessResult(
+            returncode=0,
+            stdout='{"target_id": "backend/main.py", "verdict": "DISMISSED", "reasoning": "Safe"}',
+            stderr="",
+        )
+
+    with patch.object(runner_mod, "run_streaming_process", side_effect=benign_stream), \
+         patch.object(runner_mod, "stagger_agy_startup", new_callable=AsyncMock):
+        ok_res = await runner_mod.run_single_validator(
+            target={"id": "backend/main.py", "file_path": "backend/main.py"},
+            workspace_root=None,
+            mode="fast",
+        )
+        assert ok_res["verdict"] == "DISMISSED"
+
+
+@pytest.mark.asyncio
+async def test_runner_chdir_backend_still_uses_repo_root_and_hits_ledger(monkeypatch):
+    """Wave 4 Block G: when cwd is backend/ and workspace_root=None, runner resolves files & ledger from _REPO_ROOT (not Path.cwd())."""
+    runner_mod = _load_runner_module()
+    runner_mod.__reset_ledger_cache_for_testing()
+    monkeypatch.chdir(REPO_ROOT / "backend")
+
+    seen_ledger_args = []
+    real_load = runner_mod.load_historical_design_intents
+
+    def spy_load(workspace_root, file_path):
+        seen_ledger_args.append((Path(workspace_root).resolve(), file_path))
+        return real_load(workspace_root, file_path)
+
+    captured_cwd = []
+
+    async def fake_stream(cmd, payload=None, timeout_seconds=45.0, cwd=None, env=None):
+        captured_cwd.append(Path(cwd).resolve() if cwd is not None else None)
+        return ProcessResult(
+            returncode=0,
+            stdout='{"target_id": "backend/routers/expenses.py", "verdict": "DISMISSED", "reasoning": "Safe"}',
+            stderr="",
+        )
+
+    with patch.object(runner_mod, "load_historical_design_intents", side_effect=spy_load), \
+         patch.object(runner_mod, "run_streaming_process", side_effect=fake_stream), \
+         patch.object(runner_mod, "stagger_agy_startup", new_callable=AsyncMock):
+        res = await runner_mod.run_single_validator(
+            target={"id": "backend/routers/expenses.py", "file_path": "backend/routers/expenses.py"},
+            workspace_root=None,
+            mode="fast",
+        )
+
+    assert res["verdict"] == "DISMISSED"
+    assert seen_ledger_args == [(REPO_ROOT.resolve(), "backend/routers/expenses.py")]
+    assert captured_cwd == [REPO_ROOT.resolve()]
+
+
+@pytest.mark.asyncio
+async def test_runner_normalizes_in_repo_absolute_path_for_duel_and_worktree(tmp_path: Path):
+    """Wave 4 Block G: in-workspace absolute file_path is normalized to workspace-relative POSIX path for duel and adaptive worktree."""
+    runner_mod = _load_runner_module()
+    target_file = tmp_path / "backend" / "services" / "sample_target.py"
+    target_file.parent.mkdir(parents=True)
+    target_file.write_text("def ok(): return 1\n", encoding="utf-8")
+    abs_str = str(target_file.resolve())
+
+    # 1. Duel mode receives normalized relative target without mutating caller dict
+    caller_target_duel = {"id": "sample_duel", "file_path": abs_str}
+    with patch("scripts.lib.worktree_pool.GitWorktreePool.acquire", new_callable=AsyncMock, return_value=tmp_path) as mock_acq, \
+         patch("scripts.lib.worktree_pool.GitWorktreePool.release", new_callable=AsyncMock, return_value=True), \
+         patch("scripts.lib.adversarial_team.orchestrate_adversarial_duel", new_callable=AsyncMock) as mock_duel:
+        mock_duel.return_value = {"target_id": "sample_duel", "verdict": "DISMISSED", "reasoning": "ok"}
+        res_duel = await runner_mod.run_single_validator(
+            target=caller_target_duel,
+            workspace_root=tmp_path,
+            mode="duel",
+        )
+        assert res_duel["verdict"] == "DISMISSED"
+        assert mock_acq.await_args.kwargs["mirror_files"] == ["backend/services/sample_target.py"]
+        assert mock_duel.await_args.kwargs["target"]["file_path"] == "backend/services/sample_target.py"
+        assert caller_target_duel["file_path"] == abs_str
+
+    # 2. Adaptive mode CONFIRMED high-severity escalation passes normalized relative target to verify_candidate_in_worktree
+    caller_target_adapt = {"id": "sample_adapt", "file_path": abs_str, "severity": "high"}
+
+    async def confirmed_stream(cmd, payload=None, timeout_seconds=45.0, cwd=None, env=None):
+        return ProcessResult(
+            returncode=0,
+            stdout='{"target_id": "sample_adapt", "verdict": "CONFIRMED", "reasoning": "Needs worktree"}',
+            stderr="",
+        )
+
+    with patch.object(runner_mod, "run_streaming_process", side_effect=confirmed_stream), \
+         patch.object(runner_mod, "stagger_agy_startup", new_callable=AsyncMock), \
+         patch("scripts.lib.worktree_pool.GitWorktreePool.acquire", new_callable=AsyncMock, return_value=tmp_path) as mock_acq2, \
+         patch("scripts.lib.worktree_pool.GitWorktreePool.release", new_callable=AsyncMock, return_value=True), \
+         patch("scripts.lib.adversarial_team.verify_candidate_in_worktree", new_callable=AsyncMock) as mock_verify:
+        mock_verify.return_value = {"target_id": "sample_adapt", "verdict": "CONFIRMED", "worktree_verified": True}
+        res_adapt = await runner_mod.run_single_validator(
+            target=caller_target_adapt,
+            workspace_root=tmp_path,
+            mode="adaptive",
+        )
+        assert res_adapt["worktree_verified"] is True
+        assert mock_acq2.await_args.kwargs["mirror_files"] == ["backend/services/sample_target.py"]
+        assert mock_verify.await_args.kwargs["target"]["file_path"] == "backend/services/sample_target.py"
+        assert caller_target_adapt["file_path"] == abs_str
+
+
+@pytest.mark.asyncio
+async def test_auto_dream_async_daemon_and_deterministic_sync_in_running_loop(tmp_path: Path, monkeypatch):
+    """Wave 4 Block G: daemon_loop awaits async fallback cleanly at >=MIN_CONTENT_CHARS, and sync deterministic path avoids asyncio.run()."""
+    import asyncio as _asyncio
+    import scripts.auto_dream as ad
+
+    assert ad.MIN_CONTENT_CHARS == 50
+
+    # 1. Below MIN_CONTENT_CHARS returns False without invoking LLM compaction
+    mock_llm = AsyncMock(return_value=True)
+    with patch.object(ad, "trigger_llm_compaction", mock_llm):
+        assert await ad.process_report_or_history_async("x" * 49) is False
+        mock_llm.assert_not_awaited()
+
+        # Exact boundary (50 chars, no machine invariants) awaits LLM fallback inside running event loop
+        assert await ad.process_report_or_history_async("A" * 50) is True
+        mock_llm.assert_awaited_once()
+
+    # 2. daemon_loop processes an idle 50-char history file via await without nested asyncio.run() and clears file
+    hist_file = tmp_path / "session_history.log"
+    hist_file.write_text("B" * 50, encoding="utf-8")
+    old_mtime = time.time() - (ad.IDLE_THRESHOLD_SECONDS + 30)
+    os.utime(hist_file, (old_mtime, old_mtime))
+    monkeypatch.setattr(ad, "HISTORY_LOG_PATH", str(hist_file))
+
+    mock_llm_daemon = AsyncMock(return_value=True)
+    with patch.object(ad, "trigger_llm_compaction", mock_llm_daemon), \
+         patch.object(ad.asyncio, "sleep", side_effect=_asyncio.CancelledError):
+        with pytest.raises(_asyncio.CancelledError):
+            await ad.daemon_loop()
+    mock_llm_daemon.assert_awaited_once()
+    assert hist_file.read_text(encoding="utf-8") == ""
+
+    # 3. Sync process_report_or_history called inside a running event loop on deterministic content does NOT call asyncio.run()
+    det_payload = (
+        "# Report\n\n## 🧬 Machine-Executable Invariant Rules\n"
+        "```json\n"
+        '[{"op": "ADD", "domain": "devops_security", "id": "AD-ASYNC", "title": "Async Test", "lesson": "No nested asyncio.run"}]\n'
+        "```\n"
+    )
+    with patch.object(ad, "apply_invariants_deterministically", return_value=1) as mock_apply, \
+         patch.object(ad.asyncio, "run", side_effect=AssertionError("Must not call asyncio.run on deterministic path")):
+        assert ad.process_report_or_history(det_payload) is True
+        assert ad.process_report_or_history("short") is False
+        mock_apply.assert_called_once()
+

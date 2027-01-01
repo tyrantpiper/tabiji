@@ -47,7 +47,7 @@ def diagnose():
             return
 
         for trip in res.data:
-            print(f"n──────────────────────────────────────────────────")
+            print(f"\n──────────────────────────────────────────────────")
             print(f"🆔 ID: {trip['id']}")
             print(f"📅 Created: {trip['created_at']}")
             print(f"🏷️ Title: {trip['title']}")

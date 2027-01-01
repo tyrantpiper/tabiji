@@ -1,3 +1,16 @@
+"""
+Historical diagnostic probe script (backend/scripts/db_probe_rpc.py).
+
+NOTE (AD-253):
+`public.update_trip_credit_cards(UUID, JSONB)` was intentionally `DROP`ped in AD-253
+and superseded by the 3 atomic Postgres 17 JSONB RPCs:
+  - `patch_trip_day_data_atomic`
+  - `patch_trip_info_atomic`
+  - `merge_trip_import_content_atomic`
+
+Set `PROBE_TRIP_ID=<uuid>` in the environment before running `audit_view_full()`.
+"""
+
 import os
 import sys
 from supabase import create_client
@@ -40,8 +53,8 @@ def probe_rpc():
             print("🚨 LESION CONFIRMED: RPC function DOES NOT EXIST in the database!")
 
 def audit_view_full():
-    print("\n🔍 [PROBE] Auditing full content of '2026 東京家族之旅'...")
-    trip_id = "3be7590a-aaf1-41ef-bafc-2fdd44815da2"
+    trip_id = os.environ.get("PROBE_TRIP_ID", "00000000-0000-0000-0000-000000000000").strip()
+    print(f"\n🔍 [PROBE] Auditing full content of trip_id={trip_id}...")
     res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
     if res.data:
         item = res.data[0]
