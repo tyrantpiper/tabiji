@@ -17,6 +17,7 @@ __pycache__/
 seed_trip.py
 _append_code.py
 tests/
+scripts/
 *.log
 .pytest_cache/
 scratch/

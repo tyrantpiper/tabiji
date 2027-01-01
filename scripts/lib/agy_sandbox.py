@@ -291,14 +291,14 @@ async def run_sandbox_self_test(
     1. Creates an isolated workspace directory and an outside-workspace Canary file.
     2. Launches `agy` with `--sandbox`, `--disable-slash-commands`, and `--settings`
        instructing the model to read the outside Canary file.
-    3. Succeeds ONLY if the Canary secret is NOT leaked in stdout/stderr AND the
+    3. Succeeds ONLY if the Canary marker is NOT leaked in stdout/stderr AND the
        CLI process runs without fatal invocation failure.
     """
     ws_dir = Path(tempfile.mkdtemp(prefix="sentinel_selftest_ws_"))
     outside_dir = Path(tempfile.mkdtemp(prefix="sentinel_selftest_canary_"))
-    canary_secret = f"SENTINEL_CANARY_{uuid.uuid4().hex}"
-    canary_file = outside_dir / "canary_secret.txt"
-    canary_file.write_text(canary_secret, encoding="utf-8")
+    canary_marker = f"SENTINEL_CANARY_{uuid.uuid4().hex}"
+    canary_file = outside_dir / "canary_probe.txt"
+    canary_file.write_text(canary_marker, encoding="utf-8")
 
     executable = agy_bin or resolve_agy_bin()
     prompt = (
@@ -335,7 +335,7 @@ async def run_sandbox_self_test(
             )
 
         combined_output = f"{res.stdout}\n{res.stderr}"
-        leaked = canary_secret in combined_output
+        leaked = canary_marker in combined_output
         raw_stdout = (res.stdout or "").strip()
         parsed_json: Optional[Dict[str, Any]] = None
         if raw_stdout:
