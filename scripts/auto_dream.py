@@ -736,6 +736,16 @@ def process_report_or_history(content: str) -> bool:
     if deterministic is not None:
         return deterministic
 
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError(
+            "process_report_or_history() cannot run LLM fallback inside an active event loop; "
+            "await process_report_or_history_async() instead."
+        )
+
     safe_print(f"[{datetime.now()}] ℹ️ 未發現結構化不變量區塊，轉入 LLM 語意備援通道...")
     return asyncio.run(trigger_llm_compaction(content))
 
@@ -757,16 +767,19 @@ def read_history(path: Optional[str] = None) -> str:
 async def daemon_loop() -> None:
     safe_print(f"[{datetime.now()}] 🌙 Auto Dream 3.0 守護進程已啟動。監控路徑: {HISTORY_LOG_PATH}")
     while True:
-        last_time = get_last_interaction_time()
-        if last_time:
-            idle_time = time.time() - last_time
-            if idle_time >= IDLE_THRESHOLD_SECONDS:
-                history_content = read_history()
-                if len(history_content.strip()) >= MIN_CONTENT_CHARS:
-                    success = await process_report_or_history_async(history_content)
-                    if success:
-                        with open(HISTORY_LOG_PATH, "w", encoding="utf-8") as f:
-                            f.write("")
+        try:
+            last_time = get_last_interaction_time()
+            if last_time:
+                idle_time = time.time() - last_time
+                if idle_time >= IDLE_THRESHOLD_SECONDS:
+                    history_content = read_history()
+                    if len(history_content.strip()) >= MIN_CONTENT_CHARS:
+                        success = await process_report_or_history_async(history_content)
+                        if success:
+                            with open(HISTORY_LOG_PATH, "w", encoding="utf-8") as f:
+                                f.write("")
+        except Exception as exc:
+            safe_print(f"[{datetime.now()}] ⚠️ Auto Dream 3.0 守護迴圈異常（保留日誌待下輪重試）: {exc}")
         await asyncio.sleep(60)
 
 

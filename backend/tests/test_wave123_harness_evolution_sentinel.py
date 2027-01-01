@@ -323,9 +323,10 @@ def test_canary_self_test_source_avoids_codeql_sensitive_storage_heuristics():
             lowered = node.id.lower()
             for term in sensitive_terms:
                 assert term not in lowered, f"Canary variable {node.id!r} triggers CodeQL sensitive-data term {term!r}"
-        # Check arguments written via .write_text(...)
+        # Check arguments (positional and keyword) written via .write_text(...)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "write_text":
-            for arg in node.args:
+            write_args = list(node.args) + [kw.value for kw in node.keywords]
+            for arg in write_args:
                 if isinstance(arg, ast.Name):
                     lowered = arg.id.lower()
                     for term in sensitive_terms:
@@ -1530,11 +1531,14 @@ async def test_runner_chdir_backend_still_uses_repo_root_and_hits_ledger(monkeyp
     monkeypatch.chdir(REPO_ROOT / "backend")
 
     seen_ledger_args = []
+    seen_ledger_results = []
     real_load = runner_mod.load_historical_design_intents
 
     def spy_load(workspace_root, file_path):
         seen_ledger_args.append((Path(workspace_root).resolve(), file_path))
-        return real_load(workspace_root, file_path)
+        result = real_load(workspace_root, file_path)
+        seen_ledger_results.append(result)
+        return result
 
     captured_cwd = []
 
@@ -1557,6 +1561,7 @@ async def test_runner_chdir_backend_still_uses_repo_root_and_hits_ledger(monkeyp
 
     assert res["verdict"] == "DISMISSED"
     assert seen_ledger_args == [(REPO_ROOT.resolve(), "backend/routers/expenses.py")]
+    assert seen_ledger_results and seen_ledger_results[0].strip(), "Ledger must actually hit backend/routers/expenses.py intents"
     assert captured_cwd == [REPO_ROOT.resolve()]
 
 
@@ -1657,4 +1662,236 @@ async def test_auto_dream_async_daemon_and_deterministic_sync_in_running_loop(tm
         assert ad.process_report_or_history(det_payload) is True
         assert ad.process_report_or_history("short") is False
         mock_apply.assert_called_once()
+
+    # 4. Sync LLM fallback inside running event loop raises RuntimeError with ZERO unawaited coroutine warning
+    import warnings
+    with warnings.catch_warnings(record=True) as caught_warnings:
+        warnings.simplefilter("always", RuntimeWarning)
+        with pytest.raises(RuntimeError, match="process_report_or_history_async"):
+            ad.process_report_or_history("Z" * 50)
+    unawaited = [w for w in caught_warnings if "was never awaited" in str(w.message)]
+    assert not unawaited, f"Unawaited coroutine leaked: {[str(w.message) for w in unawaited]}"
+
+    # 5. daemon_loop preserves history on False return and survives transient OSError without crashing
+    hist_file.write_text("C" * 50, encoding="utf-8")
+    os.utime(hist_file, (old_mtime, old_mtime))
+    with patch.object(ad, "trigger_llm_compaction", new_callable=AsyncMock, return_value=False), \
+         patch.object(ad.asyncio, "sleep", side_effect=_asyncio.CancelledError):
+        with pytest.raises(_asyncio.CancelledError):
+            await ad.daemon_loop()
+    assert hist_file.read_text(encoding="utf-8") == "C" * 50
+
+    hist_file.write_text(det_payload, encoding="utf-8")
+    os.utime(hist_file, (old_mtime, old_mtime))
+    sleep_calls = 0
+
+    async def stop_after_one_cycle(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        raise _asyncio.CancelledError
+
+    with patch.object(ad, "apply_invariants_deterministically", side_effect=OSError("disk locked")), \
+         patch.object(ad.asyncio, "sleep", side_effect=stop_after_one_cycle):
+        with pytest.raises(_asyncio.CancelledError):
+            await ad.daemon_loop()
+    assert sleep_calls == 1, "daemon_loop must catch transient OSError and reach asyncio.sleep for next retry"
+    assert hist_file.read_text(encoding="utf-8") == det_payload
+
+
+@pytest.mark.asyncio
+async def test_runner_real_worktree_abs_path_unc_guard_and_case_preserving_fallback(tmp_path: Path):
+    """Wave 4 Block G: real GitWorktreePool duel with in-repo absolute path + pre-resolve UNC block + case-preserving fallback."""
+    import subprocess
+    from scripts.lib.adversarial_team import _read_target_code_snippet, apply_block_replacement_in_worktree
+
+    runner_mod = _load_runner_module()
+
+    # 1. Pre-resolve UNC / Windows device prefix guard blocks BEFORE Path.resolve() touches bad_unc
+    real_resolve = Path.resolve
+    for bad_unc in (
+        r"\\192.0.2.1\share\evil.py",
+        r"//127.0.0.1/c$/Windows/win.ini",
+        r"\\?\D:\outside.py",
+        r"\\.\pipe\sentinel_probe",
+    ):
+        resolved_inputs = []
+
+        def spy_resolve(self, *args, **kwargs):
+            resolved_inputs.append(str(self))
+            return real_resolve(self, *args, **kwargs)
+
+        with patch.object(Path, "resolve", autospec=True, side_effect=spy_resolve):
+            res = await runner_mod.run_single_validator(
+                target={"id": "unc_target", "file_path": bad_unc},
+                workspace_root=tmp_path,
+                mode="fast",
+            )
+        assert res["verdict"] == "INCONCLUSIVE"
+        assert "UNC/device prefix blocked" in res["reasoning"]
+        assert all(bad_unc not in s and "192.0.2.1" not in s and "127.0.0.1" not in s for s in resolved_inputs), (
+            f"UNC/device path {bad_unc!r} must never reach Path.resolve(): {resolved_inputs}"
+        )
+
+    # 1b. Case-preserving normalized_file fallback inside run_single_validator when relative_to raises ValueError
+    real_sample = tmp_path / "frontend" / "components" / "FullscreenMapModal.tsx"
+    real_sample.parent.mkdir(parents=True, exist_ok=True)
+    real_sample.write_text("export const M = 1;\n", encoding="utf-8")
+    resolved_sample = real_sample.resolve()
+    real_relative_to = Path.relative_to
+    fallback_triggered = False
+
+    def force_fallback_relative_to(self, *args, **kwargs):
+        nonlocal fallback_triggered
+        if self == resolved_sample and not fallback_triggered:
+            fallback_triggered = True
+            raise ValueError("simulated prefix case mismatch")
+        return real_relative_to(self, *args, **kwargs)
+
+    captured_norm = []
+
+    def spy_load_intents(_ws, rel_f):
+        captured_norm.append(rel_f)
+        return ""
+
+    async def ok_stream(cmd, payload=None, timeout_seconds=45.0, cwd=None, env=None):
+        return ProcessResult(
+            returncode=0,
+            stdout='{"target_id": "case_target", "verdict": "DISMISSED", "reasoning": "ok"}',
+            stderr="",
+        )
+
+    with patch.object(Path, "relative_to", autospec=True, side_effect=force_fallback_relative_to), \
+         patch.object(runner_mod, "load_historical_design_intents", side_effect=spy_load_intents), \
+         patch.object(runner_mod, "run_streaming_process", side_effect=ok_stream), \
+         patch.object(runner_mod, "stagger_agy_startup", new_callable=AsyncMock):
+        case_res = await runner_mod.run_single_validator(
+            target={"id": "case_target", "file_path": str(real_sample)},
+            workspace_root=tmp_path,
+            mode="fast",
+        )
+    assert fallback_triggered is True
+    assert case_res["verdict"] == "DISMISSED"
+    assert captured_norm == ["frontend/components/FullscreenMapModal.tsx"]
+
+    # 2. Real unmocked GitWorktreePool in a temporary git repo with mixed-slash / case-varied absolute path & dirty mirror
+    repo_dir = tmp_path / "mini_repo"
+    repo_dir.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "sentinel@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Sentinel"], cwd=repo_dir, check=True)
+
+    sample = repo_dir / "backend" / "services" / "SampleTarget.py"
+    sample.parent.mkdir(parents=True)
+    sample.write_text("def answer():\n    return 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo_dir, check=True)
+
+    # Uncommitted dirty working-tree change that must be mirrored into the isolated worktree
+    sample.write_text("def answer():\n    return 42  # DIRTY_MIRROR_SENTINEL\n", encoding="utf-8")
+
+    abs_mixed = str(sample.resolve()).replace("\\", "/")
+    if os.name == "nt":
+        abs_mixed = abs_mixed[0].lower() + abs_mixed[1:]
+
+    seen = {}
+
+    async def real_worktree_duel_spy(wt_path: Path, target: dict, timeout_seconds: float = 30.0):
+        snippet = _read_target_code_snippet(wt_path, target)
+        applied = apply_block_replacement_in_worktree(wt_path, target["file_path"], "return 42", "return 99")
+        seen["file_path"] = target["file_path"]
+        seen["has_dirty"] = "DIRTY_MIRROR_SENTINEL" in snippet
+        seen["patch_applied"] = applied
+        return {"target_id": target["id"], "verdict": "DISMISSED", "reasoning": "verified in real worktree"}
+
+    with patch("scripts.lib.adversarial_team.orchestrate_adversarial_duel", side_effect=real_worktree_duel_spy):
+        res = await runner_mod.run_single_validator(
+            target={"id": abs_mixed, "file_path": abs_mixed},
+            workspace_root=repo_dir,
+            mode="duel",
+        )
+
+    assert res["verdict"] == "DISMISSED"
+    assert seen == {
+        "file_path": "backend/services/SampleTarget.py",
+        "has_dirty": True,
+        "patch_applied": True,
+    }
+    wt_pool_dir = repo_dir / ".worktrees"
+    assert not wt_pool_dir.exists() or list(wt_pool_dir.iterdir()) == []
+
+
+def test_wave4_deploy_slimming_and_probe_scripts_contracts():
+    """Wave 4 regression: deploy-backend.yml path exclusions, .dockerignore scripts/, db_probe_rpc PROBE_TRIP_ID fallback, diagnose_data newline."""
+    import ast
+    import importlib.util
+    import types
+    import yaml
+
+    # 1. deploy-backend.yml excludes tests & scripts under paths (and never co-exists with paths-ignore)
+    wf_raw = (REPO_ROOT / ".github" / "workflows" / "deploy-backend.yml").read_text(encoding="utf-8")
+    wf = yaml.safe_load(wf_raw)
+    push_cfg = wf.get("on", wf.get(True, {})).get("push", {})
+    assert "paths-ignore" not in push_cfg
+    paths = push_cfg.get("paths", [])
+    assert "backend/**" in paths
+    assert "!backend/tests/**" in paths
+    assert "!backend/scripts/**" in paths
+    assert paths.index("backend/**") < paths.index("!backend/tests/**")
+    assert paths.index("backend/**") < paths.index("!backend/scripts/**")
+
+    # 2. backend/.dockerignore excludes both tests/ and scripts/
+    ignore_lines = [
+        line.strip()
+        for line in (REPO_ROOT / "backend" / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    ]
+    assert "tests/" in ignore_lines
+    assert "scripts/" in ignore_lines
+
+    # 3. backend/scripts/diagnose_data.py fixed literal "n──" -> "\n──"
+    diag_src = (REPO_ROOT / "backend" / "scripts" / "diagnose_data.py").read_text(encoding="utf-8")
+    assert 'f"\\n──' in diag_src
+    assert 'f"n──' not in diag_src
+    ast.parse(diag_src)
+
+    # 4. backend/scripts/db_probe_rpc.py documents AD-253 drop, removes hardcoded trip UUID, and handles empty/whitespace PROBE_TRIP_ID
+    probe_path = REPO_ROOT / "backend" / "scripts" / "db_probe_rpc.py"
+    probe_src = probe_path.read_text(encoding="utf-8")
+    assert "AD-253" in probe_src
+    assert "3be7590a-aaf1-41ef-bafc-2fdd44815da2" not in probe_src
+
+    captured_ids = []
+
+    class _FakeQuery:
+        def select(self, *_a, **_kw):
+            return self
+
+        def eq(self, _col, val):
+            captured_ids.append(val)
+            return self
+
+        def execute(self):
+            return types.SimpleNamespace(data=[])
+
+    fake_client = types.SimpleNamespace(table=lambda _name: _FakeQuery())
+    fake_supa = types.ModuleType("supabase")
+    fake_supa.create_client = lambda _u, _k: fake_client
+
+    with patch.dict(sys.modules, {"supabase": fake_supa}), \
+         patch.dict(os.environ, {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_SECRET_KEY": "dummy"}, clear=False):
+        spec = importlib.util.spec_from_file_location("wave4_db_probe_rpc_test", probe_path)
+        probe_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe_mod)
+
+        for env_val, expected in (
+            (None, "00000000-0000-0000-0000-000000000000"),
+            ("", "00000000-0000-0000-0000-000000000000"),
+            ("   ", "00000000-0000-0000-0000-000000000000"),
+            (" 11111111-1111-4111-8111-111111111111 ", "11111111-1111-4111-8111-111111111111"),
+        ):
+            if env_val is None:
+                os.environ.pop("PROBE_TRIP_ID", None)
+            else:
+                os.environ["PROBE_TRIP_ID"] = env_val
+            probe_mod.audit_view_full()
+            assert captured_ids[-1] == expected
 

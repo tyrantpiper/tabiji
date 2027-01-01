@@ -418,6 +418,21 @@ async def run_single_validator(
             "remediation_hint": None,
         }
 
+    # Pre-resolve guard: block UNC / Windows extended or device prefixes (\\server\share, //host/share, \\?\, \\.\)
+    # before calling Path.resolve() so Windows never attempts outbound SMB resolution.
+    if (
+        file_path.lstrip().startswith(("\\\\", "//"))
+        and not str(target_cwd).startswith(("\\\\", "//"))
+    ):
+        return {
+            "target_id": target_id,
+            "verdict": "INCONCLUSIVE",
+            "reasoning": f"Target file path rejected (UNC/device prefix blocked): {file_path}",
+            "poc_type": "none",
+            "poc_script": None,
+            "remediation_hint": None,
+        }
+
     raw_full = (target_cwd / file_path) if not os.path.isabs(file_path) else Path(file_path)
     try:
         full_path = raw_full.resolve()
@@ -447,7 +462,10 @@ async def run_single_validator(
     try:
         normalized_file = full_path.relative_to(target_cwd).as_posix()
     except ValueError:
-        normalized_file = norm_target.relative_to(norm_root).as_posix()
+        if len(full_path.parts) > len(target_cwd.parts):
+            normalized_file = Path(*full_path.parts[len(target_cwd.parts):]).as_posix()
+        else:
+            normalized_file = norm_target.relative_to(norm_root).as_posix()
     normalized_target = {**target, "file_path": normalized_file}
 
     if not full_path.is_file():

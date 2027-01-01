@@ -53,7 +53,7 @@ def probe_rpc():
             print("🚨 LESION CONFIRMED: RPC function DOES NOT EXIST in the database!")
 
 def audit_view_full():
-    trip_id = os.environ.get("PROBE_TRIP_ID", "00000000-0000-0000-0000-000000000000").strip()
+    trip_id = (os.environ.get("PROBE_TRIP_ID") or "").strip() or "00000000-0000-0000-0000-000000000000"
     print(f"\n🔍 [PROBE] Auditing full content of trip_id={trip_id}...")
     res = supabase.table("itineraries").select("*").eq("id", trip_id).execute()
     if res.data:
