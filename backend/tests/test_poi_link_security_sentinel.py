@@ -4,11 +4,12 @@ Verifies SSRF prevention, URL sanitization, and input safety for the POI extract
 """
 
 import logging
+import re
+from urllib.parse import urlparse
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from utils.url_safety import is_safe_url, get_safe_ip
 from services import link_resolver
-import re
 
 def test_url_safety_blocks_loopback_and_metadata():
     # 1. Loopback addresses
@@ -118,15 +119,22 @@ async def test_link_resolver_no_coords_logs_sanitized_and_never_creates_audit_fi
     assert "api_key=leak" not in msg
     assert "#frag" not in msg
     assert "user:pass" not in msg
-    assert "https://maps.example.com/" in msg
 
-    # Extract url=... and title=... tokens to verify no whitespace spoofing & truncation caps
+    # Extract url=... and title=... tokens to verify strict parsed URL structure, no whitespace spoofing & truncation caps
     m_log = re.search(r"url=(\S+) title=(.*)$", msg)
     assert m_log is not None
     logged_url, logged_title = m_log.group(1), m_log.group(2)
     assert " " not in logged_url
-    logged_path = logged_url.split("maps.example.com", 1)[1]
-    assert len(logged_path) <= 64
+    parsed_url = urlparse(logged_url)
+    assert parsed_url.scheme == "https"
+    assert parsed_url.hostname == "maps.example.com"
+    assert parsed_url.port is None
+    assert parsed_url.username is None
+    assert parsed_url.password is None
+    assert parsed_url.path.startswith("/place/")
+    assert len(parsed_url.path) <= 64
+    assert parsed_url.query == ""
+    assert parsed_url.fragment == ""
     assert len(logged_title) <= 120
 
     # 3. No-coords return contract preserved
@@ -167,7 +175,16 @@ async def test_benign_link_resolver_no_coords_contract_and_sanitizer_edge_cases(
         if r.name == "ryan-travel-api" and "semantic_fallback_no_coords" in r.getMessage()
     ]
     assert len(audit_records) == 1
-    assert "url=https://www.google.com/maps/place/Kyoto+Station title=Kyoto Station" in audit_records[0].getMessage()
+    m_benign = re.search(r"url=(\S+) title=(.*)$", audit_records[0].getMessage())
+    assert m_benign is not None
+    parsed_benign = urlparse(m_benign.group(1))
+    assert parsed_benign.scheme == "https"
+    assert parsed_benign.hostname == "www.google.com"
+    assert parsed_benign.port is None
+    assert parsed_benign.path == "/maps/place/Kyoto+Station"
+    assert parsed_benign.query == ""
+    assert parsed_benign.fragment == ""
+    assert m_benign.group(2) == "Kyoto Station"
 
     # Resolved-coords control: must NOT emit semantic_fallback_no_coords when coordinates succeed
     caplog.clear()
@@ -461,7 +478,10 @@ async def test_sanitize_log_url_strips_malformed_userinfo_and_control_bypass_vec
     assert "token=leak" not in msg
     assert "\ufeff" not in msg
     assert "\u202e" not in msg
-    assert "maps.example.com/place/x" in msg
+    m_malformed = re.search(r"url=(\S+) title=(.*)$", msg)
+    assert m_malformed is not None
+    assert m_malformed.group(1) == "https:/maps.example.com/place/x"
+    assert m_malformed.group(2) == "Safe Place"
 
     # Bounded O(N) performance guard against pathological ReDoS payloads
     for pathological in (
