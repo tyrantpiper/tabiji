@@ -1,7 +1,7 @@
 # Tabiji Notice of Licensing & Historical Versions
 
 ## 1. Historical Versions Demarcation
-- All versions, releases, commits, and tags of this repository up to and including Git Tag `v1.0.0-mit-final` (Commit Hash: `6a115ff`) remain permanently licensed under the terms of the MIT License.
+- All versions, releases, commits, and tags of this repository up to and including Git Tag `v1.0.0-mit-final` (Commit Hash: `33236a0`) remain permanently licensed under the terms of the MIT License.
 - Commencing after Git Tag `v1.0.0-mit-final`, the software source code of Tabiji is licensed under the **PolyForm Noncommercial License 1.0.0** (see `LICENSE`).
 
 ## 2. Proprietary Brand Assets Exclusion

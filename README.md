@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Next.js-16.4-black?logo=next.js" />
+  <img src="https://img.shields.io/badge/Next.js-16.5-black?logo=next.js" />
   <img src="https://img.shields.io/badge/React-19.3-61DAFB?logo=react" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript" />
   <img src="https://img.shields.io/badge/Tailwind_CSS-v4.3-38B2AC?logo=tailwind-css" />
@@ -78,14 +78,14 @@
 ### Frontend
 | 技術 | 版本 | 用途 |
 |------|------|------|
-| Next.js | 16.4 | App Router, ISR, Turbopack |
+| Next.js | 16.5 | App Router, ISR, Turbopack |
 | React | 19.3 | UI 框架 (啟用 React Compiler) |
 | TypeScript | 5.9 | 靜態型別檢查 |
 | Tailwind CSS | 4.3 | 樣式系統與深色模式 (`.dark`) |
-| MapLibre GL | 6.9 | 向量地圖、3D 地形與靜態 CSP Worker |
-| Zustand | 5.0 | 客戶端狀態管理 |
+| MapLibre GL | 6.23.1 | 向量地圖、3D 地形與靜態 CSP Worker |
+| Zustand | 5.1 | 客戶端狀態管理 |
 | SWR | 2.5 | 資料抓取與快取同步 |
-| Serwist | 9.5 | Service Worker 與離線 PWA 快取 |
+| Serwist | 9.6 | Service Worker 與離線 PWA 快取 |
 | Framer Motion | 12.x | 介面過場動畫 |
 | dnd-kit | 6.3 | 行程卡片拖拉排序 |
 | Radix UI | Latest | 無障礙基礎 UI 元件 |
@@ -93,11 +93,11 @@
 ### Backend
 | 技術 | 版本 | 用途 |
 |------|------|------|
-| FastAPI | Python 3.11+ | 非同步 REST / SSE API 框架 |
+| FastAPI | Python 3.11+ (CI/Prod: 3.14) | 非同步 REST / SSE API 框架 |
 | google-genai | Latest | Gemini / Gemma 模型呼叫與工具調度 |
 | Supabase | PostgreSQL | 資料庫、RLS 權限控制與 Realtime 同步 |
 | HTTPX | Latest | 非同步 HTTP 客戶端（連線池與 SSRF 防護） |
-| RapidFuzz | 3.14+ | 字串模糊比對與地名重排計算 |
+| RapidFuzz | 4.0+ | 字串模糊比對與地名重排計算 |
 | SlowAPI | 0.1.10+ | API 速率限制 |
 | Prometheus Client | Latest | 系統指標暴露 |
 
@@ -105,7 +105,7 @@
 | 服務 | 用途 |
 |------|------|
 | Vercel | 前端託管與 ISR 渲染 |
-| Google Cloud Run | 後端容器託管 (`Dockerfile.prod`) |
+| Google Cloud Run | 後端容器託管 (`backend/Dockerfile`；通用 Docker / Oracle VPS 另有 `backend/Dockerfile.prod`) |
 | Cloudflare Workers & D1 | 同源 API 代理 (`edge-shield`)、POI 資料庫 (`poi-service`)、搜尋與圖片代理 |
 | Supabase | PostgreSQL 資料庫與即時廣播 |
 | Cloudinary | 收據與媒體圖片儲存 |
@@ -134,8 +134,8 @@
 ## 🚀 快速開始
 
 ### 前置需求
-- **Node.js** 20+
-- **Python** 3.11+
+- **Node.js** 20.9+ (CI: 24)
+- **Python** 3.11+ (CI/Prod: 3.14)
 - **Supabase** 專案（免費方案即可）
 - **Gemini API Key**（可於 [Google AI Studio](https://aistudio.google.com/apikey) 取得，在 App 內的個人設定頁填入即可）
 
@@ -224,10 +224,10 @@ pytest
 
 ### 部署方式
 - **Frontend (Vercel)**：連結 GitHub 儲存庫並將 Root Directory 設為 `frontend`，配置上述 `NEXT_PUBLIC_*` 環境變數即可自動部署。
-- **Backend (Google Cloud Run)**：使用 `backend/Dockerfile.prod` 建置容器映像並部署至 Cloud Run：
+- **Backend (Google Cloud Run)**：使用 `backend/Dockerfile` 建置容器映像並部署至 Cloud Run（CI 透過 `gcloud run deploy --source ./backend` 自動使用；通用 Docker / Oracle Cloud VPS 另提供 `backend/Dockerfile.prod`）：
   ```bash
   cd backend
-  docker build -f Dockerfile.prod -t gcr.io/PROJECT_ID/tabidachi-backend .
+  docker build -f Dockerfile -t gcr.io/PROJECT_ID/tabidachi-backend .
   docker push gcr.io/PROJECT_ID/tabidachi-backend
   gcloud run deploy tabidachi-backend \
     --image gcr.io/PROJECT_ID/tabidachi-backend \
@@ -295,14 +295,14 @@ pytest
 ### Frontend
 | Technology | Version | Purpose |
 |------------|---------|---------|
-| Next.js | 16.4 | App Router, ISR, Turbopack |
+| Next.js | 16.5 | App Router, ISR, Turbopack |
 | React | 19.3 | UI framework (with React Compiler) |
 | TypeScript | 5.9 | Static type checking |
 | Tailwind CSS | 4.3 | Styling tokens & dark mode (`.dark`) |
-| MapLibre GL | 6.9 | Vector maps, 3D terrain & static CSP worker |
-| Zustand | 5.0 | Client state management |
+| MapLibre GL | 6.23.1 | Vector maps, 3D terrain & static CSP worker |
+| Zustand | 5.1 | Client state management |
 | SWR | 2.5 | Data fetching & cache revalidation |
-| Serwist | 9.5 | Service Worker & offline PWA caching |
+| Serwist | 9.6 | Service Worker & offline PWA caching |
 | Framer Motion | 12.x | UI transitions |
 | dnd-kit | 6.3 | Drag-and-drop itinerary sorting |
 | Radix UI | Latest | Accessible UI primitives |
@@ -310,11 +310,11 @@ pytest
 ### Backend
 | Technology | Version | Purpose |
 |------------|---------|---------|
-| FastAPI | Python 3.11+ | Async REST & SSE API framework |
+| FastAPI | Python 3.11+ (CI/Prod: 3.14) | Async REST & SSE API framework |
 | google-genai | Latest | Gemini / Gemma model calls & tool use |
 | Supabase | PostgreSQL | Database, RLS policies & Realtime |
 | HTTPX | Latest | Async HTTP client with connection pooling & SSRF checks |
-| RapidFuzz | 3.14+ | Fuzzy string matching for geocoding rerank |
+| RapidFuzz | 4.0+ | Fuzzy string matching for geocoding rerank |
 | SlowAPI | 0.1.10+ | API rate limiting |
 | Prometheus Client | Latest | Metrics endpoint |
 
@@ -322,7 +322,7 @@ pytest
 | Service | Purpose |
 |---------|---------|
 | Vercel | Frontend hosting & ISR |
-| Google Cloud Run | Backend container hosting (`Dockerfile.prod`) |
+| Google Cloud Run | Backend container hosting (`backend/Dockerfile`; generic Docker / Oracle VPS image in `backend/Dockerfile.prod`) |
 | Cloudflare Workers & D1 | Same-origin API proxy (`edge-shield`), POI DB (`poi-service`), search & image proxies |
 | Supabase | PostgreSQL database & Realtime channels |
 | Cloudinary | Receipt and media image storage |
@@ -380,8 +380,8 @@ flowchart TB
 ## 🚀 Getting Started
 
 ### Prerequisites
-- **Node.js** 20+
-- **Python** 3.11+
+- **Node.js** 20.9+ (CI: 24)
+- **Python** 3.11+ (CI/Prod: 3.14)
 - **Supabase** project (free tier works)
 - **Gemini API Key** (obtainable from [Google AI Studio](https://aistudio.google.com/apikey) and entered inside the app's Profile page)
 
@@ -470,10 +470,10 @@ The repository includes 28 SQL migration files in `backend/migrations/`. When in
 
 ### Deployment
 - **Frontend (Vercel)**: Connect the GitHub repository with Root Directory set to `frontend` and configure the `NEXT_PUBLIC_*` environment variables above.
-- **Backend (Google Cloud Run)**: Build and deploy using `backend/Dockerfile.prod`:
+- **Backend (Google Cloud Run)**: Build and deploy using `backend/Dockerfile` (used automatically by CI via `gcloud run deploy --source ./backend`; for generic Docker / Oracle Cloud VPS, use `backend/Dockerfile.prod`):
   ```bash
   cd backend
-  docker build -f Dockerfile.prod -t gcr.io/PROJECT_ID/tabidachi-backend .
+  docker build -f Dockerfile -t gcr.io/PROJECT_ID/tabidachi-backend .
   docker push gcr.io/PROJECT_ID/tabidachi-backend
   gcloud run deploy tabidachi-backend \
     --image gcr.io/PROJECT_ID/tabidachi-backend \

@@ -272,6 +272,34 @@ describe("Geocode Search Overhaul — Schema, Location Utils, Local Geocode & Ed
         expect(resEvilOrigin.headers.get("X-Edge-Cache")).toBe("HIT")
         expect(resEvilOrigin.headers.get("Access-Control-Allow-Origin")).toBeNull()
 
+        // Benign Next.js local dev origin (http://localhost:3000) stays allowed on HIT
+        const reqLocal3000 = new Request("https://www.tabijiapp.com/api/geocode/search", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Origin": "http://localhost:3000",
+            },
+            body: JSON.stringify({ query: "Rathaus", lat: 48.137, lng: 11.575, zoom: 11.2, locale: "zh" }),
+        })
+        const resLocal3000 = await worker.fetch(reqLocal3000, env, ctx)
+        expect(resLocal3000.headers.get("X-Edge-Cache")).toBe("HIT")
+        expect(resLocal3000.headers.get("Access-Control-Allow-Origin")).toBe("http://localhost:3000")
+        expect(resLocal3000.headers.get("Access-Control-Allow-Credentials")).toBe("true")
+
+        // Retired Vite origin (http://localhost:5173) MUST NOT receive Access-Control-Allow-Origin on HIT
+        const reqRetiredVite = new Request("https://www.tabijiapp.com/api/geocode/search", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Origin": "http://localhost:5173",
+            },
+            body: JSON.stringify({ query: "Rathaus", lat: 48.137, lng: 11.575, zoom: 11.2, locale: "zh" }),
+        })
+        const resRetiredVite = await worker.fetch(reqRetiredVite, env, ctx)
+        expect(resRetiredVite.headers.get("X-Edge-Cache")).toBe("HIT")
+        expect(resRetiredVite.headers.get("Access-Control-Allow-Origin")).toBeNull()
+        expect(resRetiredVite.headers.get("Access-Control-Allow-Credentials")).toBeNull()
+
         // ArcGIS source MUST NOT be written to 7-day edge cache
         mockFetch.mockImplementationOnce(async () =>
             new Response(JSON.stringify({ results: [{ name: "ArcGIS Spot", lat: 25.03, lng: 121.56, source: "arcgis" }], source: "arcgis" }), {

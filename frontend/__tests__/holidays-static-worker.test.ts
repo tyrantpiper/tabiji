@@ -82,6 +82,37 @@ describe('Cloudflare holidays-static Worker', () => {
         expect(blockedRes.status).toBe(204)
         expect(blockedRes.headers.get('Access-Control-Allow-Origin')).toBeNull()
         expect(blockedRes.headers.get('Access-Control-Allow-Credentials')).toBeNull()
+
+        // Benign Next.js local dev origin stays allowed
+        const local3000Req = new Request('https://www.tabijiapp.com/api/travel-data/holidays/2026/JP.json', {
+            method: 'OPTIONS',
+            headers: { Origin: 'http://localhost:3000' },
+        })
+        const local3000Res = await worker.fetch(local3000Req, { ASSETS })
+        expect(local3000Res.status).toBe(204)
+        expect(local3000Res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:3000')
+        expect(local3000Res.headers.get('Access-Control-Allow-Credentials')).toBeNull()
+
+        // Retired Vite origin http://localhost:5173 must be rejected on both OPTIONS and GET
+        const viteOptionsReq = new Request('https://www.tabijiapp.com/api/travel-data/holidays/2026/JP.json', {
+            method: 'OPTIONS',
+            headers: { Origin: 'http://localhost:5173' },
+        })
+        const viteOptionsRes = await worker.fetch(viteOptionsReq, { ASSETS })
+        expect(viteOptionsRes.status).toBe(204)
+        expect(viteOptionsRes.headers.get('Access-Control-Allow-Origin')).toBeNull()
+        expect(viteOptionsRes.headers.get('Access-Control-Allow-Credentials')).toBeNull()
+
+        const { ASSETS: jpAssets } = makeAssetsEnv({
+            '/api/travel-data/holidays/2026/JP.json': SAMPLE_JP_2026,
+        })
+        const viteGetReq = new Request('https://www.tabijiapp.com/api/travel-data/holidays/2026/jp', {
+            headers: { Origin: 'http://localhost:5173' },
+        })
+        const viteGetRes = await worker.fetch(viteGetReq, { ASSETS: jpAssets })
+        expect(viteGetRes.status).toBe(200)
+        expect(viteGetRes.headers.get('Access-Control-Allow-Origin')).toBeNull()
+        expect(viteGetRes.headers.get('Access-Control-Allow-Credentials')).toBeNull()
     })
 
     it('normalizes lowercase, extensionless, and ?subdiv= paths via ASSETS.fetch and sets explicit headers', async () => {

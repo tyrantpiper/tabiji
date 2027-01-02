@@ -827,7 +827,6 @@ ALLOWED_ORIGINS = [
     "https://gemini.google.com",            # Google Connected Apps & Gemini Web
     "https://aistudio.google.com",          # Google AI Studio MCP Client
     "http://localhost:3000",                # Local Next.js dev
-    "http://localhost:5173",                # Local Vite dev
     "http://127.0.0.1:3000",                # Local dev (IP)
     "http://172.20.10.4:3000",              # Mobile Hotspot Network IP
     "https://antigravity-backend-589255638719.us-central1.run.app" # Self

@@ -1,15 +1,16 @@
 import httpx
 import asyncio
+import logging
 import re
 import os
 import json
 import random
 import time as _time
+import unicodedata
 from urllib.parse import unquote, unquote_plus
 import urllib.parse  # Keep original for other uses if any
 from bs4 import BeautifulSoup
 from typing import Dict, Any
-from datetime import datetime
 
 from utils.url_safety import is_safe_url, is_safe_url_async, create_safe_client, SSRFSecurityError
 
@@ -17,8 +18,140 @@ from utils.url_safety import is_safe_url, is_safe_url_async, create_safe_client,
 from utils.smart_redirect_tracer import get_smart_tracer
 from utils.molecular_parser import get_molecular_parser
 
+logger = logging.getLogger("ryan-travel-api")
+
 _GOOGLE_SHORTLINK_HOSTS = frozenset({"goo.gl", "www.goo.gl", "maps.app.goo.gl"})
 _MAX_HTML_BYTES = 2 * 1024 * 1024  # 2 MB cap for HTML/OG scraping
+# Bounded zero-backtracking ECMA-48 ANSI matcher: 7-bit CSI (incl. csi_ignore), OSC, DCS/SOS/PM/APC, nF, Fp/Fe/Fs and 8-bit C1 equivalents
+_PRE_ANSI_URL_CTRL_RE = re.compile(
+    r"[\x00-\x06\x08-\x1a\x1c-\x1f\x7f-\x8f\x91-\x97\x99-\x9a\u2028\u2029]+"
+)
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b[\x00-\x07\x9c]{0,2048}(?:"
+    r"\[[\x00-\x07\x9c -?]{0,2048}[@-~]?"
+    r"|\](?:[^\x07\x1b\x9c]|\x1b(?!\\)){0,2048}(?:\x07|\x9c|\x1b\\)?"
+    r"|[PX^_](?:[^\x1b\x9c]|\x1b(?!\\)){0,2048}(?:\x9c|\x1b\\)?"
+    r"|[ -/][\x00-\x07\x9c -/]{0,2047}[0-~]?"
+    r"|[0-~]"
+    r")?"
+    r"|\x9b[\x00-\x07\x9c -?]{0,2048}[@-~]?"
+    r"|\x9d(?:[^\x07\x1b\x9c]|\x1b(?!\\)){0,2048}(?:\x07|\x9c|\x1b\\)?"
+    r"|[\x90\x98\x9e\x9f](?:[^\x1b\x9c]|\x1b(?!\\)){0,2048}(?:\x9c|\x1b\\)?"
+)
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+_MAX_LOG_INPUT_LEN = 2048
+
+
+def _strip_invisible_chars(text: str, *, preserve_joiners: bool = False) -> str:
+    """Strip Unicode Format (Cf: BOM, BiDi, soft hyphen, zero-width, Tags) and CGJ (U+034F) in O(N)."""
+    if text.isascii():
+        return text
+    if preserve_joiners:
+        return "".join(
+            ch for ch in text
+            if ch in ("\u200c", "\u200d") or (unicodedata.category(ch) != "Cf" and ch != "\u034f")
+        )
+    return "".join(
+        ch for ch in text
+        if unicodedata.category(ch) != "Cf" and ch != "\u034f"
+    )
+
+
+def _has_invisible_chars(text: str) -> bool:
+    if text.isascii():
+        return False
+    return any(unicodedata.category(ch) == "Cf" or ch == "\u034f" for ch in text)
+
+
+def _strip_authority_userinfo(raw: str) -> str:
+    """Strip userinfo (anything before '@') in every '/'-delimited segment while preserving leading-'@' segments (e.g. '/@35.68,139.76,17z')."""
+    trimmed = raw.lstrip()
+    if "@" not in trimmed:
+        return trimmed
+    cleaned_segments = []
+    for seg in trimmed.split("/"):
+        at_idx = seg.rfind("@")
+        if at_idx > 0:
+            cleaned_segments.append(seg[at_idx + 1:])
+        else:
+            cleaned_segments.append(seg)
+    return "/".join(cleaned_segments)
+
+
+def _sanitize_log_text(value: Any, max_len: int = 120) -> str:
+    """Sanitize untrusted text before structured logging (CodeQL py/log-injection safe, O(N))."""
+    if value is None:
+        return ""
+    text = str(value)[:_MAX_LOG_INPUT_LEN]
+    text = _strip_invisible_chars(text, preserve_joiners=True)
+    text = _ANSI_ESCAPE_RE.sub(" ", text)
+    text = text.replace("\r", " ").replace("\n", " ")
+    text = _CTRL_CHARS_RE.sub(" ", text)
+    return text.strip()[:max_len]
+
+
+def _sanitize_log_url(raw_url: Any, max_path_len: int = 64) -> str:
+    """Strip query/fragment/userinfo, whitespace, and control sequences from URLs before structured logging."""
+    if not raw_url:
+        return ""
+    # Pre-sanitize ANSI, CR/LF, control chars, and Unicode Cf/invisible chars BEFORE urlsplit() & userinfo stripping.
+    # Preserve '@' when an ANSI escape consumes/embeds '@' (e.g. '\x1b@', '\x1b[1@') so userinfo before it is still stripped.
+    raw_str = str(raw_url)
+    was_truncated = len(raw_str) > _MAX_LOG_INPUT_LEN
+    raw_prefix = raw_str[:_MAX_LOG_INPUT_LEN]
+    raw_pre_qf = raw_prefix.split("?", 1)[0].split("#", 1)[0]
+    if was_truncated and (_CTRL_CHARS_RE.search(raw_pre_qf) or _has_invisible_chars(raw_pre_qf)):
+        # Fail closed when a >2048-char URL contains raw control/ANSI/invisible chars before '?'/'#' so truncation cannot hide '@'.
+        return ""
+    cleaned_input = _PRE_ANSI_URL_CTRL_RE.sub("", raw_prefix)
+    cleaned_input = _strip_invisible_chars(cleaned_input, preserve_joiners=False)
+    ansi_consumed_qf = False
+
+    def _replace_ansi_escape(match: Any) -> str:
+        nonlocal ansi_consumed_qf
+        seq = match.group(0)
+        if "?" in seq or "#" in seq:
+            ansi_consumed_qf = True
+        preserved = "@" if "@" in seq else ""
+        if "?" in seq:
+            return f"{preserved}?"
+        if "#" in seq:
+            return f"{preserved}#"
+        return preserved
+
+    cleaned_input = _ANSI_ESCAPE_RE.sub(_replace_ansi_escape, cleaned_input)
+    cleaned_input = cleaned_input.replace("\r", "").replace("\n", "")
+    cleaned_input = _CTRL_CHARS_RE.sub("", cleaned_input).strip()
+    if ansi_consumed_qf and "@" in cleaned_input:
+        # Fail closed when an ANSI sequence straddles '?'/'#' alongside '@' so neither userinfo nor query/fragment can leak.
+        return ""
+    if not cleaned_input:
+        return ""
+    has_qf = "?" in cleaned_input or "#" in cleaned_input
+    cleaned_no_qf = cleaned_input.split("?", 1)[0].split("#", 1)[0]
+    if was_truncated and not has_qf:
+        # Drop the final incomplete '/'-segment when truncated before '?'/'#' so an '@' past byte 2048 cannot expose userinfo.
+        last_slash = cleaned_no_qf.rfind("/")
+        cleaned_no_qf = cleaned_no_qf[: last_slash + 1] if last_slash != -1 else ""
+    if not cleaned_no_qf:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(cleaned_no_qf)
+        scheme = _sanitize_log_text(parts.scheme.lower(), max_len=16)
+        raw_host = parts.hostname or ""
+        host = _sanitize_log_text(f"[{raw_host}]" if ":" in raw_host else raw_host, max_len=128)
+        stripped_path = _strip_authority_userinfo(parts.path or "")
+        raw_path = _sanitize_log_text(stripped_path, max_len=max_path_len * 2)
+        path = _WHITESPACE_RUN_RE.sub("%20", raw_path)[:max_path_len]
+        if scheme and host:
+            combined = _sanitize_log_text(f"{scheme}://{host}{path}", max_len=210)
+            return _WHITESPACE_RUN_RE.sub("%20", combined)[:210]
+    except Exception:
+        pass
+    stripped = _strip_authority_userinfo(cleaned_no_qf)
+    safe_fallback = _sanitize_log_text(stripped, max_len=256)
+    return _WHITESPACE_RUN_RE.sub("%20", safe_fallback)[:128]
 
 
 def _is_google_shortlink(url: str) -> bool:
@@ -777,15 +910,17 @@ async def resolve_google_maps_link(url: str) -> Dict[str, Any]:
     except Exception:
         pass
         
-    # 📉 [Precision Auditor] Log failures for persistent optimization
+    # 📉 [Precision Auditor] Structured log for unresolved coordinates (no local file writes)
     if not result.get("lat"):
-        # Log to a persistent file for "carpet-bombing" optimization
-        try:
-            with open("semantic_fallback_audit.log", "a", encoding="utf-8") as audit_f:
-                timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                audit_f.write(f"[{timestamp}] FAIL | URL: {final_url} | Metadata: {result.get('metadata', {}).get('title')} \n")
-        except:
-            pass
+        meta = result.get("metadata")
+        raw_title_for_log = meta.get("title") if isinstance(meta, dict) else None
+        safe_url = _sanitize_log_url(final_url).replace("\r", " ").replace("\n", " ")
+        safe_title = _sanitize_log_text(raw_title_for_log, max_len=120).replace("\r", " ").replace("\n", " ")
+        logger.info(
+            "[LinkResolver] semantic_fallback_no_coords url=%s title=%s",
+            safe_url,
+            safe_title,
+        )
 
     # 📍 雙軌門牌地址提煉 (Description 正則優先 ➔ Photon 反查兜底)
     resolved_address = None

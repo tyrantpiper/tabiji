@@ -45,6 +45,24 @@ def test_benign_malicious_origin_blocked():
     assert resp.status_code == 400 or resp.headers.get("access-control-allow-origin") is None
 
 
+def test_legacy_vite_5173_origin_blocked():
+    """Wave 5A-1: Retired Vite origin http://localhost:5173 must not be allowed in CORS."""
+    from main import ALLOWED_ORIGINS
+
+    assert "http://localhost:5173" not in ALLOWED_ORIGINS
+    headers = {
+        "Origin": "http://localhost:5173",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type"
+    }
+    resp = client.options("/api/mcp", headers=headers)
+    assert resp.status_code == 400
+    assert resp.headers.get("access-control-allow-origin") is None
+
+    get_resp = client.get("/health", headers={"Origin": "http://localhost:5173"})
+    assert get_resp.headers.get("access-control-allow-origin") is None
+
+
 def test_benign_forged_forwarded_host_injection_rejected():
     """Mantis Block G: Forged X-Forwarded-Host header must not poison discovery metadata"""
     forged_headers = {

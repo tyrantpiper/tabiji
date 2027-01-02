@@ -372,18 +372,49 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
         expect(sitemapRes.some((e) => e.url === 'https://www.tabijiapp.com/official')).toBe(true)
     })
 
-    it('package-lock.json locks Wave C maplibre-gl@6.23.1, tailwind-merge@3.7.3, next@16.5.1 and clears all security floors (incl. semver@6/7 & parse5@8) without breaking eslint/tailwind', async () => {
+    it('package-lock.json locks Wave C maplibre-gl@6.23.1, enforces stable semver floors for tailwind/next/ws/minimatch@11 (>=11.0.33) and clears all security floors (incl. semver@6/7 & parse5@8) without breaking eslint/tailwind', async () => {
+        const STABLE_SEMVER_RE = /^\d+\.\d+\.\d+$/
         const semverGte = (actual: string | undefined, min: string): boolean => {
-            if (!actual) return false
-            const a = actual.split('-')[0].split('.').map(Number)
-            const m = min.split('-')[0].split('.').map(Number)
+            if (!actual || !STABLE_SEMVER_RE.test(actual) || !STABLE_SEMVER_RE.test(min)) return false
+            const a = actual.split('.').map(Number)
+            const m = min.split('.').map(Number)
             for (let i = 0; i < 3; i++) {
-                const av = a[i] ?? 0
-                const mv = m[i] ?? 0
-                if (av !== mv) return av > mv
+                if (a[i] !== m[i]) return a[i] > m[i]
             }
             return true
         }
+        // Reject prereleases, build metadata, missing values, and lower floors strictly
+        expect(semverGte('4.3.6-alpha.1', '4.3.5')).toBe(false)
+        expect(semverGte('11.0.33-rc.1', '11.0.33')).toBe(false)
+        expect(semverGte('8.23.2+build.1', '8.23.2')).toBe(false)
+        expect(semverGte('8.23.1', '8.23.2')).toBe(false)
+        expect(semverGte(undefined, '8.23.2')).toBe(false)
+
+        // Self-verify whole-tree ws scanner & Tailwind major/parity guards on synthetic regressions
+        const WS_TREE_RE = /(?:^|\/)node_modules\/ws$/
+        const checkWsTree = (map: Record<string, { version?: string }>) =>
+            Object.entries(map)
+                .filter(([k]) => WS_TREE_RE.test(k))
+                .every(([, meta]) => semverGte(meta.version, '8.23.2'))
+        expect(checkWsTree({})).toBe(true)
+        expect(checkWsTree({ 'node_modules/ws': { version: '8.23.4' }, 'node_modules/ws-extra': { version: '1.0.0' } })).toBe(true)
+        expect(checkWsTree({ 'node_modules/foo/node_modules/ws': { version: '8.23.1' } })).toBe(false)
+        expect(checkWsTree({ 'node_modules/foo/node_modules/ws': { version: '8.23.2-alpha.1' } })).toBe(false)
+
+        const checkTailwindPair = (tw: string | undefined, twPostcss: string | undefined) =>
+            Boolean(
+                tw &&
+                    twPostcss &&
+                    /^4\.\d+\.\d+$/.test(tw) &&
+                    /^4\.\d+\.\d+$/.test(twPostcss) &&
+                    semverGte(tw, '4.3.5') &&
+                    semverGte(twPostcss, '4.3.5') &&
+                    tw === twPostcss,
+            )
+        expect(checkTailwindPair('4.3.6', '4.3.6')).toBe(true)
+        expect(checkTailwindPair('5.0.0', '5.0.0')).toBe(false)
+        expect(checkTailwindPair('4.3.6', '4.3.5')).toBe(false)
+        expect(checkTailwindPair('4.3.6-rc.1', '4.3.6-rc.1')).toBe(false)
 
         const lock = JSON.parse(
             fs.readFileSync(path.resolve(__dirname, '../package-lock.json'), 'utf-8'),
@@ -395,11 +426,21 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
         expect(pkgs['node_modules/maplibre-gl']?.version).toBe('6.23.1')
         expect(pkgs['node_modules/react-map-gl']?.version).toBe('8.1.3')
         expect(pkgs['node_modules/@vis.gl/react-maplibre']?.version).toBe('8.1.3')
-        expect(pkgs['node_modules/tailwind-merge']?.version).toBe('3.7.3')
+
+        const twMergeVer = pkgs['node_modules/tailwind-merge']?.version
+        expect(twMergeVer).toMatch(/^3\.\d+\.\d+$/)
+        expect(semverGte(twMergeVer, '3.7.3')).toBe(true)
+
         expect(semverGte(pkgs['node_modules/next']?.version, '16.5.1')).toBe(true)
         expect(semverGte(pkgs['node_modules/eslint-config-next']?.version, '16.5.1')).toBe(true)
-        expect(pkgs['node_modules/tailwindcss']?.version).toBe('4.3.5')
-        expect(pkgs['node_modules/@tailwindcss/postcss']?.version).toBe('4.3.5')
+
+        const twVer = pkgs['node_modules/tailwindcss']?.version
+        const twPostcssVer = pkgs['node_modules/@tailwindcss/postcss']?.version
+        expect(twVer).toMatch(/^4\.\d+\.\d+$/)
+        expect(twPostcssVer).toMatch(/^4\.\d+\.\d+$/)
+        expect(semverGte(twVer, '4.3.5')).toBe(true)
+        expect(semverGte(twPostcssVer, '4.3.5')).toBe(true)
+        expect(twVer).toBe(twPostcssVer)
 
         // Preserved eslint-plugin-react-hooks@7.0.1 override and eslint@9 minimatch@3.1.5
         const reactHooksVer =
@@ -408,8 +449,11 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
         expect(reactHooksVer).toBe('7.0.1')
         expect(pkgs['node_modules/minimatch']?.version).toBe('3.1.5')
 
-        // 12 transitive security advisories cleared
-        expect(semverGte(pkgs['node_modules/ws']?.version, '8.23.2')).toBe(true)
+        // 12 transitive security advisories cleared (whole-tree ws scan prevents nested vulnerable ws)
+        const wsEntries = Object.entries(pkgs).filter(([k]) => WS_TREE_RE.test(k))
+        for (const [pkgPath, meta] of wsEntries) {
+            expect(semverGte(meta.version, '8.23.2'), `${pkgPath} was ${meta.version}`).toBe(true)
+        }
         expect(semverGte(pkgs['node_modules/js-yaml']?.version, '4.3.3')).toBe(true)
         expect(semverGte(pkgs['node_modules/flatted']?.version, '3.5.0')).toBe(true)
         expect(semverGte(pkgs['node_modules/brace-expansion']?.version, '1.1.22')).toBe(true)
@@ -421,7 +465,7 @@ describe('Wave 2 Track D: SEO Robots/Sitemap (cacheComponents safe), Apple Icon 
         )
         expect(minimatch11Entries.length).toBeGreaterThan(0)
         for (const [pkgPath, meta] of minimatch11Entries) {
-            expect(semverGte(meta.version, '11.0.12'), `${pkgPath} was ${meta.version}`).toBe(true)
+            expect(semverGte(meta.version, '11.0.33'), `${pkgPath} was ${meta.version}`).toBe(true)
         }
 
         // Wave B1 dev advisory closures: dual-scoped semver@6 (>=6.3.2) & semver@7 (>=7.8.6), parse5@8 (>=8.1.1), orphan dotenv removed
